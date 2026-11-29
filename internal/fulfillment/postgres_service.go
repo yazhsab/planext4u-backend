@@ -620,6 +620,13 @@ func (service *PostgresService) DeclineOffer(actor Actor, key, taskID string, re
 	if value.Revision != revision || value.Status != "OFFERED" || value.AssignedRiderID != "" {
 		return OfferDecline{}, false, ErrConflict
 	}
+	var reasonAllowed bool
+	if err := tx.QueryRow(ctx, `SELECT admin.lock_rider_decline_reason($1,$2,$3)`, actor.TenantID, actor.Country, request.ReasonCode).Scan(&reasonAllowed); err != nil {
+		return OfferDecline{}, false, mapFulfillmentError(err)
+	}
+	if !reasonAllowed {
+		return OfferDecline{}, false, ErrConflict
+	}
 	now := service.Now()
 	decline := OfferDecline{TaskID: taskID, TaskRevision: revision, ReasonCode: request.ReasonCode, Note: request.Note, DeclinedAt: now, tenantID: actor.TenantID, country: actor.Country, riderID: actor.Subject}
 	_, err = tx.Exec(ctx, `INSERT INTO fulfillment.offer_declines (tenant_id,country,task_id,rider_identity_id,task_revision,reason_code,note,declined_at) VALUES ($1,$2,$3,$4,$5,$6,nullif($7,''),$8)`, actor.TenantID, actor.Country, taskID, actor.Subject, revision, request.ReasonCode, request.Note, now)

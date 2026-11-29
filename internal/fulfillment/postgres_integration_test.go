@@ -412,6 +412,26 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 	if tasks != 1 || conversations != 1 || earnings != 1 || claims != 1 || replayRows < 15 {
 		t.Fatalf("rows tasks=%d chats=%d earnings=%d claims=%d replays=%d", tasks, conversations, earnings, claims, replayRows)
 	}
+	for _, migration := range []struct{ check, path string }{
+		{`SELECT to_regclass('admin.master_data') IS NOT NULL`, "../../migrations/admin/000011_master_data.up.sql"},
+		{`SELECT to_regprocedure('admin.active_reasons(uuid,character,text,uuid)') IS NOT NULL`, "../../migrations/admin/000021_active_reasons.up.sql"},
+		{`SELECT to_regprocedure('admin.rider_decline_reasons_governed(uuid,character)') IS NOT NULL`, "../../migrations/admin/000022_rider_decline_reason_governance.up.sql"},
+		{`SELECT to_regprocedure('admin.lock_rider_decline_reason(uuid,character,text)') IS NOT NULL`, "../../migrations/admin/000023_rider_decline_reason_write.up.sql"},
+	} {
+		var exists bool
+		if err := pool.QueryRow(ctx, migration.check).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			body, readErr := os.ReadFile(migration.path)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if _, applyErr := pool.Exec(ctx, string(body)); applyErr != nil {
+				t.Fatalf("apply decline reason migration %s: %v", migration.path, applyErr)
+			}
+		}
+	}
 
 	declineTask, err := restarted.SeedTask(dispatch, postgresFulfillmentTaskSeed("80000000-0000-4000-8000-000000000011", "90000000-0000-4000-8000-000000000011"))
 	if err != nil {
@@ -443,6 +463,41 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 	acceptedByOther, _, err := afterDeclineRestart.AcceptOffer(riders[1], "rider-other-accept-postgres", declineTask.ID, declineTask.Revision)
 	if err != nil || acceptedByOther.AssignedRiderID != riders[1].Subject {
 		t.Fatalf("other rider acceptance=%#v err=%v", acceptedByOther, err)
+	}
+	const reasonID = "a6179c81-eaa6-46ee-b474-9552c12cf03c"
+	if _, err := pool.Exec(ctx, `INSERT INTO admin.master_data(tenant_id,country,id,kind,code,name_en,name_ta,active,revision) VALUES($1,'IN',$2,'REASON','TOO_FAR','Pickup is too far','தூரம் அதிகம்',true,1)`, fulfillmentTenantOne, reasonID); err != nil {
+		t.Fatal(err)
+	}
+	governedTask, err := restarted.SeedTask(dispatch, postgresFulfillmentTaskSeed("80000000-0000-4000-8000-000000000014", "90000000-0000-4000-8000-000000000014"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	governedTask, _, err = restarted.OfferTask(dispatch, "dispatch-governed-postgres-001", governedTask.ID, governedTask.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = restarted.DeclineOffer(riders[0], "rider-governed-unknown-pg", governedTask.ID, governedTask.Revision, OfferDeclineRequest{ReasonCode: "ENDING_DUTY"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unconfigured reason accepted: %v", err)
+	}
+	if _, _, err = restarted.DeclineOffer(riders[0], "rider-governed-allowed-pg", governedTask.ID, governedTask.Revision, declineRequest); err != nil {
+		t.Fatalf("current governed reason denied: %v", err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE admin.master_data SET active=false,revision=revision+1 WHERE tenant_id=$1 AND id=$2`, fulfillmentTenantOne, reasonID); err != nil {
+		t.Fatal(err)
+	}
+	if _, replay, err = restarted.DeclineOffer(riders[0], "rider-governed-allowed-pg", governedTask.ID, governedTask.Revision, declineRequest); err != nil || !replay {
+		t.Fatalf("acknowledged decline replay after retirement=%t err=%v", replay, err)
+	}
+	retiredTask, err := restarted.SeedTask(dispatch, postgresFulfillmentTaskSeed("80000000-0000-4000-8000-000000000015", "90000000-0000-4000-8000-000000000015"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retiredTask, _, err = restarted.OfferTask(dispatch, "dispatch-retired-postgres-001", retiredTask.ID, retiredTask.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = restarted.DeclineOffer(riders[0], "rider-retired-reason-pg", retiredTask.ID, retiredTask.Revision, declineRequest); !errors.Is(err, ErrConflict) {
+		t.Fatalf("retired reason accepted: %v", err)
 	}
 
 	expiredTask, _ := restarted.SeedTask(dispatch, postgresFulfillmentTaskSeed("80000000-0000-4000-8000-000000000012", "90000000-0000-4000-8000-000000000012"))

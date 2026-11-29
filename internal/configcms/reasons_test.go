@@ -21,7 +21,7 @@ type reasonStub struct {
 func (stub *reasonStub) Reasons(_ context.Context, tenant, country, search, after string) (ReasonPage, error) {
 	stub.calls++
 	stub.tenant, stub.country, stub.search, stub.after = tenant, country, search, after
-	return ReasonPage{Country: country, Items: []Reason{}}, stub.err
+	return ReasonPage{Country: country, Governed: true, Items: []Reason{}}, stub.err
 }
 
 func TestReasonDirectoryHTTPQueryIsolationAndFailure(t *testing.T) {
@@ -47,7 +47,7 @@ func TestReasonDirectoryHTTPQueryIsolationAndFailure(t *testing.T) {
 		t.Fatal("invalid scope reached reason directory")
 	}
 	got := call("/v1/reasons?search=%25", "IN")
-	if got.Code != 200 || got.Header().Get("Cache-Control") != "no-store" || stub.tenant != tenant || stub.country != "IN" || stub.search != "%" {
+	if got.Code != 200 || got.Header().Get("Cache-Control") != "no-store" || !strings.Contains(got.Body.String(), `"governed":true`) || stub.tenant != tenant || stub.country != "IN" || stub.search != "%" {
 		t.Fatalf("current scope: %d %+v", got.Code, stub)
 	}
 	stub.err = errors.New("synthetic private database details")

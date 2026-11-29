@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -19,6 +20,7 @@ type Reason struct {
 
 type ReasonPage struct {
 	Country   string   `json:"country"`
+	Governed  bool     `json:"governed"`
 	Items     []Reason `json:"items"`
 	NextAfter string   `json:"next_after,omitempty"`
 }
@@ -43,7 +45,15 @@ func (directory *PostgresReasonDirectory) Reasons(ctx context.Context, tenant, c
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	rows, err := directory.pool.Query(ctx, `SELECT id::text,code,name_en,name_ta,master_revision FROM admin.active_reasons($1,$2,$3,NULLIF($4,'')::uuid)`, tenant, country, search, after)
+	tx, err := directory.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return page, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err = tx.QueryRow(ctx, `SELECT admin.rider_decline_reasons_governed($1,$2)`, tenant, country).Scan(&page.Governed); err != nil {
+		return page, err
+	}
+	rows, err := tx.Query(ctx, `SELECT id::text,code,name_en,name_ta,master_revision FROM admin.active_reasons($1,$2,$3,NULLIF($4,'')::uuid)`, tenant, country, search, after)
 	if err != nil {
 		return page, err
 	}
@@ -58,9 +68,13 @@ func (directory *PostgresReasonDirectory) Reasons(ctx context.Context, tenant, c
 	if err = rows.Err(); err != nil {
 		return ReasonPage{}, err
 	}
+	rows.Close()
 	if len(page.Items) > 50 {
 		page.NextAfter = page.Items[49].ID
 		page.Items = page.Items[:50]
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return ReasonPage{}, err
 	}
 	return page, nil
 }

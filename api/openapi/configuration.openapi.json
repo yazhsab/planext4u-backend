@@ -940,9 +940,10 @@
       "ReasonPage": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["country", "items"],
+        "required": ["country", "governed", "items"],
         "properties": {
           "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+          "governed": {"type": "boolean", "description": "True once this tenant/country has any canonical rider decline reason reference, including retired entries."},
           "items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/components/schemas/ReasonRecord"}},
           "next_after": {"type": "string", "format": "uuid"}
         }
