@@ -1,5 +1,5 @@
-import {generateKeyPairSync, randomBytes} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync} from 'node:fs';
+import {generateKeyPairSync, randomBytes, createPrivateKey, X509Certificate} from 'node:crypto';
+import {existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync, renameSync, unlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn, spawnSync} from 'node:child_process';
@@ -90,14 +90,28 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const key = resolve(runtimeDirectory, 'localhost.key');
       const cert = resolve(runtimeDirectory, 'localhost.crt');
       if (existsSync(key) !== existsSync(cert)) throw new Error('Incomplete local TLS pair; restore the matching files.');
-      if (!existsSync(key)) {
+      const existing = existsSync(cert) ? new X509Certificate(readFileSync(cert)) : null;
+      if (existing && !existing.checkPrivateKey(createPrivateKey(readFileSync(key)))) throw new Error('Local TLS certificate does not match its private key.');
+      if (!existing || Date.parse(existing.validTo) - Date.now() < 24 * 60 * 60 * 1000) {
         const requested = process.argv.find(value => value.startsWith('--openssl='))?.slice(10);
         const gitOpenSSL = resolve(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/usr/bin/openssl.exe');
         const executable = requested || (process.platform === 'win32' && existsSync(gitOpenSSL) ? gitOpenSSL : 'openssl');
-        const result = spawnSync(executable, ['req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','30',
-          '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',key,'-out',cert],
-          {cwd: repositoryRoot, encoding: 'utf8', windowsHide: true, timeout: 30_000});
-        if (result.status !== 0) throw new Error('OpenSSL is required to create the local TLS certificate; pass --openssl=/path/to/openssl.');
+        const replacement = existing ? `${cert}.renewing-${process.pid}` : cert;
+        const args = ['req','-x509','-sha256','-days','30','-subj','/CN=localhost',
+          '-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'];
+        if (existing) args.push('-key',key,'-out',replacement);
+        else args.push('-newkey','rsa:2048','-nodes','-keyout',key,'-out',replacement);
+        try {
+          const result = spawnSync(executable, args, {cwd: repositoryRoot, encoding: 'utf8', windowsHide: true, timeout: 30_000});
+          if (result.status !== 0) throw new Error('OpenSSL is required to create or renew the local TLS certificate; pass --openssl=/path/to/openssl.');
+          const issued = new X509Certificate(readFileSync(replacement));
+          if (!issued.checkPrivateKey(createPrivateKey(readFileSync(key))) || Date.parse(issued.validTo) - Date.now() < 29 * 24 * 60 * 60 * 1000) {
+            throw new Error('The renewed local TLS certificate is invalid or mismatched.');
+          }
+          if (existing) renameSync(replacement, cert);
+        } finally {
+          if (existing && existsSync(replacement)) unlinkSync(replacement);
+        }
       }
       console.log('Local TLS files are available under .local/completion/runtime. Use HTTPS for administrator cookies and origins.');
     } else if (command === 'admin-web') {
