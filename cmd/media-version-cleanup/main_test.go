@@ -36,6 +36,9 @@ func TestLoadConfigRequiresExactExplicitScopeAndSeparateCredentials(t *testing.T
 	if _, err := loadConfig(base, lookup); err != nil {
 		t.Fatal(err)
 	}
+	if config, err := loadConfig([]string{"--request-id", "due-request-1", "--batch-limit", "25", "--execute"}, lookup); err != nil || config.batchLimit != 25 || config.assetID != "" {
+		t.Fatalf("bounded request batch was rejected: %+v, %v", config, err)
+	}
 	tests := []struct {
 		name string
 		args []string
@@ -45,6 +48,10 @@ func TestLoadConfigRequiresExactExplicitScopeAndSeparateCredentials(t *testing.T
 		{"no execute", base[:4], "", ""},
 		{"invalid request", []string{"--request-id", "bad/request", "--asset-id", testAsset, "--execute"}, "", ""},
 		{"invalid asset", []string{"--request-id", "due-request-1", "--asset-id", "neighbor", "--execute"}, "", ""},
+		{"batch without execute", []string{"--request-id", "due-request-1", "--batch-limit", "25"}, "", ""},
+		{"batch zero", []string{"--request-id", "due-request-1", "--batch-limit", "0", "--execute"}, "", ""},
+		{"batch oversized", []string{"--request-id", "due-request-1", "--batch-limit", "101", "--execute"}, "", ""},
+		{"batch with asset", []string{"--request-id", "due-request-1", "--asset-id", testAsset, "--batch-limit", "25", "--execute"}, "", ""},
 		{"extra argument", append(append([]string{}, base...), "neighbor"), "", ""},
 		{"missing database file", base, "MEDIA_CLEANUP_DATABASE_URL_FILE", ""},
 		{"shared login", base, "MEDIA_CLEANUP_DATABASE_URL_FILE", filepath.Join(t.TempDir(), "missing")},

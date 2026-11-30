@@ -30,6 +30,57 @@ type DueVersionPurgeResult struct {
 	MarkersDeleted  int
 }
 
+type DueVersionBatchResult struct {
+	Selected      int
+	Purged        int
+	AlreadyPurged int
+}
+
+// PurgeDueBatch processes at most 100 exact assets for one explicit request.
+// Discovery returns IDs only; each asset receives the complete fresh authority,
+// grant, reference and object-version proof in PurgeDueAsset. On the first
+// failure, the remaining assets are untouched and this batch is retryable.
+func (cleaner *DueVersionCleaner) PurgeDueBatch(ctx context.Context, requestID string, limit int) (DueVersionBatchResult, error) {
+	var result DueVersionBatchResult
+	if cleaner == nil || cleaner.pool == nil || cleaner.purger == nil || !safeID(requestID) || limit < 1 || limit > 100 {
+		return result, ErrInvalidRequest
+	}
+	rows, err := cleaner.pool.Query(ctx, `SELECT asset_id::text FROM media.due_version_purge_candidates($1,$2)`, requestID, limit)
+	if err != nil {
+		return result, fmt.Errorf("discover due media version purge candidates: %w", err)
+	}
+	ids := make([]string, 0, limit)
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return result, fmt.Errorf("read due media version purge candidate: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return result, fmt.Errorf("finish due media version purge discovery: %w", err)
+	}
+	if len(ids) > limit {
+		return result, fmt.Errorf("media cleanup candidate limit exceeded: %w", ErrDependency)
+	}
+	result.Selected = len(ids)
+	for _, id := range ids {
+		item, purgeErr := cleaner.PurgeDueAsset(ctx, requestID, id)
+		if purgeErr != nil {
+			return result, fmt.Errorf("purge selected due media asset: %w", purgeErr)
+		}
+		if item.AlreadyPurged {
+			result.AlreadyPurged++
+		} else {
+			result.Purged++
+		}
+	}
+	return result, nil
+}
+
 func NewDueVersionCleaner(pool *pgxpool.Pool, client *s3.Client, bucket string) (*DueVersionCleaner, error) {
 	if pool == nil || client == nil {
 		return nil, ErrInvalidRequest

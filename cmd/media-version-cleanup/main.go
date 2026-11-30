@@ -1,5 +1,5 @@
-// Command media-version-cleanup performs one explicitly selected, due identity
-// document version cleanup. It is intentionally separate from the media server.
+// Command media-version-cleanup performs explicitly scoped, due private-media
+// version cleanup. It is intentionally separate from the media server.
 package main
 
 import (
@@ -39,6 +39,7 @@ type cleanupConfig struct {
 	endpoint    *url.URL
 	requestID   string
 	assetID     string
+	batchLimit  int
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr)) }
@@ -90,16 +91,25 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "media cleanup scope is invalid")
 		return 2
 	}
-	result, err := cleaner.PurgeDueAsset(ctx, config.requestID, config.assetID)
-	if err != nil {
-		// SQL/provider errors can contain private object keys and endpoints.
-		fmt.Fprintln(stderr, "media cleanup did not complete; the exact asset remains retryable")
-		return 1
-	}
-	if result.AlreadyPurged {
-		fmt.Fprintln(stdout, "media cleanup already recorded for this asset")
+	if config.batchLimit > 0 {
+		result, batchErr := cleaner.PurgeDueBatch(ctx, config.requestID, config.batchLimit)
+		if batchErr != nil {
+			// SQL/provider errors can contain private object keys and endpoints.
+			fmt.Fprintf(stderr, "media cleanup batch stopped after %d of %d selected assets; the request remains retryable\n", result.Purged+result.AlreadyPurged, result.Selected)
+			return 1
+		}
+		fmt.Fprintf(stdout, "media cleanup batch recorded %d assets (%d already complete)\n", result.Purged, result.AlreadyPurged)
 	} else {
-		fmt.Fprintf(stdout, "media cleanup recorded: %d versions and %d markers removed\n", result.VersionsDeleted, result.MarkersDeleted)
+		result, purgeErr := cleaner.PurgeDueAsset(ctx, config.requestID, config.assetID)
+		if purgeErr != nil {
+			fmt.Fprintln(stderr, "media cleanup did not complete; the exact asset remains retryable")
+			return 1
+		}
+		if result.AlreadyPurged {
+			fmt.Fprintln(stdout, "media cleanup already recorded for this asset")
+		} else {
+			fmt.Fprintf(stdout, "media cleanup recorded: %d versions and %d markers removed\n", result.VersionsDeleted, result.MarkersDeleted)
+		}
 	}
 	return 0
 }
@@ -111,11 +121,13 @@ func loadConfig(args []string, getenv func(string) string) (cleanupConfig, error
 	var execute bool
 	flags.StringVar(&config.requestID, "request-id", "", "exact due deletion request")
 	flags.StringVar(&config.assetID, "asset-id", "", "exact media asset UUID")
+	flags.IntVar(&config.batchLimit, "batch-limit", 0, "maximum exact due assets for one request (1-100)")
 	flags.BoolVar(&execute, "execute", false, "authorize this one version purge")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || !execute ||
 		!regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`).MatchString(config.requestID) ||
-		uuid.Validate(config.assetID) != nil {
-		return config, errors.New("exact request ID, asset UUID and --execute are required")
+		!((config.batchLimit == 0 && uuid.Validate(config.assetID) == nil) ||
+			(config.batchLimit >= 1 && config.batchLimit <= 100 && config.assetID == "")) {
+		return config, errors.New("exact request ID, asset UUID or bounded batch limit, and --execute are required")
 	}
 	config.region = strings.TrimSpace(getenv("MEDIA_CLEANUP_S3_REGION"))
 	config.bucket = strings.TrimSpace(getenv("MEDIA_CLEANUP_S3_BUCKET"))

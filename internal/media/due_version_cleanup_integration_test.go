@@ -104,6 +104,7 @@ func dueVersionFixture(t *testing.T) (context.Context, *pgxpool.Pool, *pgxpool.P
 		"../../migrations/fulfillment/000014_media_cleanup_reference_check.up.sql",
 		"../../migrations/media/000008_due_version_cleanup.up.sql",
 		"../../migrations/media/000009_due_avatar_version_cleanup.up.sql",
+		"../../migrations/media/000010_due_version_cleanup_batch.up.sql",
 	} {
 		migration, err := os.ReadFile(path)
 		if err != nil {
@@ -242,6 +243,64 @@ func insertReadyMediaAsset(t *testing.T, ctx context.Context, owner *pgxpool.Poo
 		t.Fatal(err)
 	}
 	return id
+}
+
+func TestDueVersionCleanerDisposableBoundedBatch(t *testing.T) {
+	ctx, owner, cleanup, runtime, tenant, subject, request := dueVersionFixture(t)
+	readyAt := time.Now().Add(-15 * time.Minute)
+	first := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "IDENTITY_DOCUMENT", "AWS_SIGV4_IF_NONE_MATCH", readyAt)
+	second := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", readyAt)
+	otherPurpose := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "CATALOG_IMAGE", "AWS_SIGV4_IF_NONE_MATCH", readyAt)
+	otherOwner := insertDueMediaAsset(t, ctx, owner, tenant, uuid.NewString(), "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", readyAt)
+	proof := &proofPurger{result: versionPurgeSummary{versions: 1}}
+	cleaner := &DueVersionCleaner{pool: cleanup, purger: proof}
+	if _, err := cleaner.PurgeDueBatch(ctx, request, 101); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("oversized batch was accepted: %v", err)
+	}
+	if _, err := (&DueVersionCleaner{pool: runtime, purger: proof}).PurgeDueBatch(ctx, request, 2); err == nil {
+		t.Fatal("ordinary media runtime discovered cleanup candidates")
+	}
+	if _, err := (&DueVersionCleaner{pool: owner, purger: proof}).PurgeDueBatch(ctx, request, 2); err == nil {
+		t.Fatal("migration administrator discovered cleanup candidates")
+	}
+	if _, err := cleaner.PurgeDueBatch(ctx, request, 2); err == nil || proof.callCount() != 0 {
+		t.Fatal("batch entered object store before due retention")
+	}
+	if _, err := owner.Exec(ctx, `UPDATE identity.deletion_country_policies SET retention_interval=interval '0'
+	 WHERE tenant_id=$1 AND country='IN' AND owner='media'`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO identity.deletion_legal_holds
+	 (request_id,owner,reason_reference,recorded_at) VALUES($1,'media','synthetic batch hold',clock_timestamp())`, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cleaner.PurgeDueBatch(ctx, request, 2); err == nil || proof.callCount() != 0 {
+		t.Fatal("batch entered object store while held")
+	}
+	if _, err := owner.Exec(ctx, `UPDATE identity.deletion_legal_holds SET released_at=clock_timestamp()
+	 WHERE request_id=$1 AND released_at IS NULL`, request); err != nil {
+		t.Fatal(err)
+	}
+	firstBatch, err := cleaner.PurgeDueBatch(ctx, request, 1)
+	if err != nil || firstBatch.Selected != 1 || firstBatch.Purged != 1 || proof.callCount() != 1 {
+		t.Fatalf("bounded first batch: %+v, %v", firstBatch, err)
+	}
+	secondBatch, err := cleaner.PurgeDueBatch(ctx, request, 2)
+	if err != nil || secondBatch.Selected != 1 || secondBatch.Purged != 1 || proof.callCount() != 2 {
+		t.Fatalf("retry batch did not resume remaining asset: %+v, %v", secondBatch, err)
+	}
+	for _, id := range []string{first, second} {
+		var purged bool
+		if err := owner.QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM media.object_purge_state WHERE asset_id=$1`, id).Scan(&purged); err != nil || !purged {
+			t.Fatalf("due asset %s lacks purge evidence: %v", id, err)
+		}
+	}
+	for _, id := range []string{otherPurpose, otherOwner} {
+		var purged bool
+		if err := owner.QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM media.object_purge_state WHERE asset_id=$1`, id).Scan(&purged); err != nil || purged {
+			t.Fatalf("foreign or unsupported asset %s was purged: %v", id, err)
+		}
+	}
 }
 
 func TestDueVersionCleanerDisposableScopeAndEvidence(t *testing.T) {
