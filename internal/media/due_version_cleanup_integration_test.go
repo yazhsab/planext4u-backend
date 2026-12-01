@@ -105,6 +105,7 @@ func dueVersionFixture(t *testing.T) (context.Context, *pgxpool.Pool, *pgxpool.P
 		"../../migrations/media/000008_due_version_cleanup.up.sql",
 		"../../migrations/media/000009_due_avatar_version_cleanup.up.sql",
 		"../../migrations/media/000010_due_version_cleanup_batch.up.sql",
+		"../../migrations/media/000011_cleanup_batch_login_guard.up.sql",
 	} {
 		migration, err := os.ReadFile(path)
 		if err != nil {
@@ -263,6 +264,23 @@ func TestDueVersionCleanerDisposableBoundedBatch(t *testing.T) {
 	if _, err := (&DueVersionCleaner{pool: owner, purger: proof}).PurgeDueBatch(ctx, request, 2); err == nil {
 		t.Fatal("migration administrator discovered cleanup candidates")
 	}
+	connection, err := cleanup.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = connection.Exec(ctx, `RESET ROLE`); err != nil {
+		connection.Release()
+		t.Fatal(err)
+	}
+	_, directErr := connection.Exec(ctx, `SELECT asset_id FROM media.due_version_purge_candidates($1,1)`, request)
+	if _, err = connection.Exec(ctx, `SET ROLE planext4u_media_cleanup`); err != nil {
+		connection.Release()
+		t.Fatal(err)
+	}
+	connection.Release()
+	if directErr == nil {
+		t.Fatal("cleanup login discovered candidates without explicitly assuming its role")
+	}
 	if _, err := cleaner.PurgeDueBatch(ctx, request, 2); err == nil || proof.callCount() != 0 {
 		t.Fatal("batch entered object store before due retention")
 	}
@@ -279,6 +297,15 @@ func TestDueVersionCleanerDisposableBoundedBatch(t *testing.T) {
 	}
 	if _, err := owner.Exec(ctx, `UPDATE identity.deletion_legal_holds SET released_at=clock_timestamp()
 	 WHERE request_id=$1 AND released_at IS NULL`, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `GRANT planext4u_media_runtime TO planext4u_media_cleanup_login`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cleaner.PurgeDueBatch(ctx, request, 2); err == nil || proof.callCount() != 0 {
+		t.Fatal("privilege-drifted cleanup login discovered candidates or entered object store")
+	}
+	if _, err := owner.Exec(ctx, `REVOKE planext4u_media_runtime FROM planext4u_media_cleanup_login`); err != nil {
 		t.Fatal(err)
 	}
 	firstBatch, err := cleaner.PurgeDueBatch(ctx, request, 1)

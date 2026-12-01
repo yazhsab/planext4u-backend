@@ -139,14 +139,17 @@ func validateOwnership(migration Migration) error {
 	// one locked due-account scope and two legacy-document reference checks.
 	// Permit only the exact calls inside the reviewed SECURITY DEFINER
 	// function, including its narrow avatar update in migration 000009 and
-	// ID-only bounded candidate discovery in migration 000010.
+	// ID-only bounded candidate discovery in migration 000010 and the narrowed
+	// login guard that replaces exactly that function in migration 000011.
 	mediaDuePurgeMigration := migration.Service == "media" &&
 		((migration.Version == 8 && migration.Name == "due_version_cleanup" &&
 			strings.Count(up, "CREATE FUNCTION media.prepare_due_version_purge(") == 1) ||
 			(migration.Version == 9 && migration.Name == "due_avatar_version_cleanup" &&
 				strings.Count(up, "CREATE OR REPLACE FUNCTION media.prepare_due_version_purge(") == 1) ||
 			(migration.Version == 10 && migration.Name == "due_version_cleanup_batch" &&
-				strings.Count(up, "CREATE FUNCTION media.due_version_purge_candidates(") == 1))
+				strings.Count(up, "CREATE FUNCTION media.due_version_purge_candidates(") == 1) ||
+			(migration.Version == 11 && migration.Name == "cleanup_batch_login_guard" &&
+				strings.Count(up, "CREATE OR REPLACE FUNCTION media.due_version_purge_candidates(") == 1))
 	if mediaDuePurgeMigration && strings.Contains(up, "SECURITY DEFINER") {
 		calls := []string{
 			`(?m)^[ \t]*SELECT \* INTO scope FROM identity\.privacy_media_erasure_country_scope\(r\);[ \t]*\r?$`,

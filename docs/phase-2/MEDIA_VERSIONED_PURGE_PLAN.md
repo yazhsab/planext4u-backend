@@ -19,6 +19,8 @@ The command requires `MEDIA_CLEANUP_DATABASE_URL_FILE`, `MEDIA_CLEANUP_S3_ACCESS
 
 ## Acceptance tests
 
+The batch candidate function additionally requires an explicitly assumed cleanup role and a dedicated login without elevated attributes or other role memberships. Forward migration 000011 adds this guard without rewriting the already committed 000010 checksum; its rollback refuses to weaken a provisioned cleanup login. The per-asset worker retains its independent role check before S3 access.
+
 - A disposable **versioned** S3 bucket contains multiple versions and delete markers; the purge spans more than one listing page, ignores prefix-neighbor keys, and confirms zero exact-key entries.
 - An old signed PUT races the fence and later replays; neither attempt leaves personal bytes after accepted cleanup. An unknown legacy grant, an unexpired grant and a changed current fence fail closed.
 - Mid-page S3 failure, denied version deletion/Object Lock, process restart and repeated purge resume without a false success or lost pending work.
