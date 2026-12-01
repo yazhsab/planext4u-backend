@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -8,6 +10,34 @@ import (
 
 	platformconfig "github.com/yazhsab/planext4u-backend/internal/platform/config"
 )
+
+type startupScannerProbe struct {
+	failures int
+	calls    int
+}
+
+func (probe *startupScannerProbe) Ready(context.Context) error {
+	probe.calls++
+	if probe.calls <= probe.failures {
+		return errors.New("scanner temporarily unavailable")
+	}
+	return nil
+}
+
+func TestScannerStartupRetriesBriefReloadButFailsClosed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	transient := &startupScannerProbe{failures: 1}
+	if err := waitForScanner(ctx, transient, time.Millisecond); err != nil || transient.calls != 2 {
+		t.Fatalf("brief scanner reload did not recover: calls=%d err=%v", transient.calls, err)
+	}
+	stale := &startupScannerProbe{failures: 1000}
+	deadline, stop := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer stop()
+	if err := waitForScanner(deadline, stale, time.Millisecond); err == nil || stale.calls < 1 {
+		t.Fatalf("unavailable scanner was accepted: calls=%d err=%v", stale.calls, err)
+	}
+}
 
 func TestMediaRuntimeConfigurationFailsClosed(t *testing.T) {
 	t.Parallel()

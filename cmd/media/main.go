@@ -31,6 +31,28 @@ import (
 
 var version = "dev"
 
+type scannerReadiness interface{ Ready(context.Context) error }
+
+// A healthy private scanner can briefly close its socket while reloading a
+// fresh database. Retry only for a bounded startup window; stale signatures
+// and incompatible engines still keep media unavailable.
+func waitForScanner(ctx context.Context, scanner scannerReadiness, interval time.Duration) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := scanner.Ready(ctx)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(interval):
+		}
+	}
+}
+
 type runtimeConfig struct {
 	service             platformconfig.Config
 	databaseURLFile     string
@@ -108,9 +130,13 @@ func run() int {
 		logger.Error("configure malware scanner", "error", err)
 		return 2
 	}
-	if ready, ok := scanner.(interface{ Ready(context.Context) error }); ok && ready.Ready(startupContext) != nil {
-		logger.Error("check malware scanner", "error", "scanner is unavailable or incompatible")
-		return 1
+	if ready, ok := scanner.(scannerReadiness); ok {
+		scannerContext, cancelScanner := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancelScanner()
+		if waitForScanner(scannerContext, ready, time.Second) != nil {
+			logger.Error("check malware scanner", "error", "scanner is unavailable or incompatible")
+			return 1
+		}
 	}
 	service, err := media.NewService(repository, objectStore, objectStore, scanner, runtime.uploadTTL, time.Now)
 	if err != nil {
