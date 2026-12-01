@@ -31,15 +31,17 @@ import (
 const cleanupLogin = "planext4u_media_cleanup_login"
 
 type cleanupConfig struct {
-	databaseURL string
-	accessKey   string
-	secretKey   string
-	region      string
-	bucket      string
-	endpoint    *url.URL
-	requestID   string
-	assetID     string
-	batchLimit  int
+	databaseURL  string
+	accessKey    string
+	secretKey    string
+	region       string
+	bucket       string
+	endpoint     *url.URL
+	requestID    string
+	assetID      string
+	batchLimit   int
+	maxRequests  int
+	afterRequest string
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr)) }
@@ -52,7 +54,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	timeout := 2 * time.Minute
+	if config.maxRequests > 0 {
+		timeout = 15 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	poolConfig, err := pgxpool.ParseConfig(config.databaseURL)
 	if err != nil {
@@ -91,7 +97,18 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "media cleanup scope is invalid")
 		return 2
 	}
-	if config.batchLimit > 0 {
+	if config.maxRequests > 0 {
+		result, sweepErr := cleaner.SweepDueRequests(ctx, config.maxRequests, config.batchLimit, config.afterRequest)
+		if sweepErr != nil {
+			fmt.Fprintf(stderr, "media cleanup sweep stopped after %d requests and %d selected assets; failed_request=%s; remaining work is retryable\n", result.Requests, result.Selected, result.FailedRequest)
+			return 1
+		}
+		cursor := result.NextAfter
+		if cursor == "" {
+			cursor = "END"
+		}
+		fmt.Fprintf(stdout, "media cleanup sweep checked %d requests and recorded %d assets; next_after=%s\n", result.Requests, result.Purged, cursor)
+	} else if config.batchLimit > 0 {
 		result, batchErr := cleaner.PurgeDueBatch(ctx, config.requestID, config.batchLimit)
 		if batchErr != nil {
 			// SQL/provider errors can contain private object keys and endpoints.
@@ -122,12 +139,19 @@ func loadConfig(args []string, getenv func(string) string) (cleanupConfig, error
 	flags.StringVar(&config.requestID, "request-id", "", "exact due deletion request")
 	flags.StringVar(&config.assetID, "asset-id", "", "exact media asset UUID")
 	flags.IntVar(&config.batchLimit, "batch-limit", 0, "maximum exact due assets for one request (1-100)")
-	flags.BoolVar(&execute, "execute", false, "authorize this one version purge")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || !execute ||
-		!regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`).MatchString(config.requestID) ||
-		!((config.batchLimit == 0 && uuid.Validate(config.assetID) == nil) ||
-			(config.batchLimit >= 1 && config.batchLimit <= 100 && config.assetID == "")) {
-		return config, errors.New("exact request ID, asset UUID or bounded batch limit, and --execute are required")
+	flags.IntVar(&config.maxRequests, "max-requests", 0, "maximum due requests in one cleanup pass (1-25)")
+	flags.StringVar(&config.afterRequest, "after-request", "", "last completed due request cursor from the previous pass")
+	flags.BoolVar(&execute, "execute", false, "authorize the bounded version cleanup")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || !execute {
+		return config, errors.New("exact asset, request batch or bounded due sweep, and --execute are required")
+	}
+	exactRequest := regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`).MatchString(config.requestID)
+	single := config.maxRequests == 0 && config.afterRequest == "" && exactRequest && config.batchLimit == 0 && uuid.Validate(config.assetID) == nil
+	batch := config.maxRequests == 0 && config.afterRequest == "" && exactRequest && config.assetID == "" && config.batchLimit >= 1 && config.batchLimit <= 100
+	sweep := config.maxRequests >= 1 && config.maxRequests <= 25 && config.requestID == "" && config.assetID == "" && config.batchLimit >= 1 && config.batchLimit <= 100 &&
+		(config.afterRequest == "" || regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`).MatchString(config.afterRequest))
+	if !single && !batch && !sweep {
+		return config, errors.New("exact asset, request batch or bounded due sweep, and --execute are required")
 	}
 	config.region = strings.TrimSpace(getenv("MEDIA_CLEANUP_S3_REGION"))
 	config.bucket = strings.TrimSpace(getenv("MEDIA_CLEANUP_S3_BUCKET"))

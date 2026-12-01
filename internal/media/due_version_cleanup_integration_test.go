@@ -93,6 +93,7 @@ func dueVersionFixture(t *testing.T) (context.Context, *pgxpool.Pool, *pgxpool.P
 		"../../migrations/identity/000016_owner_erasure_capabilities.up.sql",
 		"../../migrations/identity/000017_deletion_governance_scope.up.sql",
 		"../../migrations/identity/000026_media_erasure_scope.up.sql",
+		"../../migrations/identity/000028_media_cleanup_sweep_scope.up.sql",
 		"../../migrations/media/000001_media.up.sql",
 		"../../migrations/media/000002_media_lifecycle.up.sql",
 		"../../migrations/media/000003_browser_presentations.up.sql",
@@ -106,6 +107,7 @@ func dueVersionFixture(t *testing.T) (context.Context, *pgxpool.Pool, *pgxpool.P
 		"../../migrations/media/000009_due_avatar_version_cleanup.up.sql",
 		"../../migrations/media/000010_due_version_cleanup_batch.up.sql",
 		"../../migrations/media/000011_cleanup_batch_login_guard.up.sql",
+		"../../migrations/media/000012_cleanup_batch_eligibility.up.sql",
 	} {
 		migration, err := os.ReadFile(path)
 		if err != nil {
@@ -253,6 +255,7 @@ func TestDueVersionCleanerDisposableBoundedBatch(t *testing.T) {
 	second := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", readyAt)
 	otherPurpose := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "CATALOG_IMAGE", "AWS_SIGV4_IF_NONE_MATCH", readyAt)
 	otherOwner := insertDueMediaAsset(t, ctx, owner, tenant, uuid.NewString(), "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", readyAt)
+	unknownGrant := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "AVATAR", "UNKNOWN", readyAt)
 	proof := &proofPurger{result: versionPurgeSummary{versions: 1}}
 	cleaner := &DueVersionCleaner{pool: cleanup, purger: proof}
 	if _, err := cleaner.PurgeDueBatch(ctx, request, 101); !errors.Is(err, ErrInvalidRequest) {
@@ -322,11 +325,96 @@ func TestDueVersionCleanerDisposableBoundedBatch(t *testing.T) {
 			t.Fatalf("due asset %s lacks purge evidence: %v", id, err)
 		}
 	}
-	for _, id := range []string{otherPurpose, otherOwner} {
+	for _, id := range []string{otherPurpose, otherOwner, unknownGrant} {
 		var purged bool
 		if err := owner.QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM media.object_purge_state WHERE asset_id=$1`, id).Scan(&purged); err != nil || purged {
 			t.Fatalf("foreign or unsupported asset %s was purged: %v", id, err)
 		}
+	}
+}
+
+func TestDueVersionCleanerDisposableDueSweep(t *testing.T) {
+	ctx, owner, cleanup, runtime, tenant, subject, request := dueVersionFixture(t)
+	asset := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", time.Now().Add(-15*time.Minute))
+	proof := &proofPurger{result: versionPurgeSummary{versions: 1}}
+	cleaner := &DueVersionCleaner{pool: cleanup, purger: proof}
+	if _, err := cleaner.SweepDueRequests(ctx, 26, 2, ""); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("oversized request sweep accepted: %v", err)
+	}
+	if _, err := (&DueVersionCleaner{pool: runtime, purger: proof}).SweepDueRequests(ctx, 1, 2, ""); err == nil {
+		t.Fatal("ordinary media runtime enumerated due requests")
+	}
+	before, err := cleaner.SweepDueRequests(ctx, 1, 2, "")
+	if err != nil || before.Requests != 0 || proof.callCount() != 0 {
+		t.Fatalf("retention did not hide due request: %+v, %v", before, err)
+	}
+	if _, err := owner.Exec(ctx, `UPDATE identity.deletion_country_policies SET retention_interval=interval '0'
+	 WHERE tenant_id=$1 AND country='IN' AND owner='media'`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO identity.deletion_legal_holds
+	 (request_id,owner,reason_reference,recorded_at) VALUES($1,'media','synthetic sweep hold',clock_timestamp())`, request); err != nil {
+		t.Fatal(err)
+	}
+	held, err := cleaner.SweepDueRequests(ctx, 1, 2, "")
+	if err != nil || held.Requests != 0 || proof.callCount() != 0 {
+		t.Fatalf("held request entered sweep: %+v, %v", held, err)
+	}
+	if _, err := owner.Exec(ctx, `UPDATE identity.deletion_legal_holds SET released_at=clock_timestamp()
+	 WHERE request_id=$1 AND released_at IS NULL`, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `GRANT planext4u_media_runtime TO planext4u_media_cleanup_login`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cleaner.SweepDueRequests(ctx, 1, 2, ""); err == nil || proof.callCount() != 0 {
+		t.Fatal("privilege-drifted cleanup login enumerated due requests")
+	}
+	if _, err := owner.Exec(ctx, `REVOKE planext4u_media_runtime FROM planext4u_media_cleanup_login`); err != nil {
+		t.Fatal(err)
+	}
+	secondSubject, secondRequest := uuid.NewString(), "zz-"+uuid.NewString()
+	if _, err := owner.Exec(ctx, `INSERT INTO identity.identities(id,tenant_id,provider,provider_subject,created_at)
+	 VALUES($1,$2,'local',$1,clock_timestamp())`, secondSubject, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO identity.account_deletion_requests
+	 (id,identity_id,status,reason,requested_at,effective_at,country)
+	 VALUES($1,$2,'SCHEDULED','disposable sweep proof',clock_timestamp()-interval '3 hours',clock_timestamp()-interval '2 hours','IN')`, secondRequest, secondSubject); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO identity.deletion_owner_tasks(request_id,owner,status,updated_at)
+	 VALUES($1,'media','READY',clock_timestamp())`, secondRequest); err != nil {
+		t.Fatal(err)
+	}
+	secondAsset := insertDueMediaAsset(t, ctx, owner, tenant, secondSubject, "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", time.Now().Add(-15*time.Minute))
+	failing := &DueVersionCleaner{pool: cleanup, purger: &proofPurger{err: errors.New("synthetic object-store failure")}}
+	failed, err := failing.SweepDueRequests(ctx, 1, 2, "")
+	if err == nil || failed.FailedRequest != request || failed.NextAfter != "" || failed.Purged != 0 {
+		t.Fatalf("failed request did not remain retryable at its cursor: %+v, %v", failed, err)
+	}
+	result, err := cleaner.SweepDueRequests(ctx, 1, 2, "")
+	if err != nil || result.Requests != 1 || result.Selected != 1 || result.Purged != 1 || result.NextAfter != request || proof.callCount() != 1 {
+		t.Fatalf("due sweep did not purge one exact asset: %+v, %v", result, err)
+	}
+	var purged bool
+	if err := owner.QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM media.object_purge_state WHERE asset_id=$1`, asset).Scan(&purged); err != nil || !purged {
+		t.Fatalf("swept asset lacks exact purge evidence: %v", err)
+	}
+	secondPage, err := cleaner.SweepDueRequests(ctx, 1, 2, result.NextAfter)
+	if err != nil || secondPage.Requests != 1 || secondPage.Selected != 1 || secondPage.Purged != 1 || secondPage.NextAfter != secondRequest || proof.callCount() != 2 {
+		t.Fatalf("cursor did not reach the next due account: %+v, %v", secondPage, err)
+	}
+	if err := owner.QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM media.object_purge_state WHERE asset_id=$1`, secondAsset).Scan(&purged); err != nil || !purged {
+		t.Fatalf("second account asset lacks purge evidence: %v", err)
+	}
+	end, err := cleaner.SweepDueRequests(ctx, 1, 2, secondPage.NextAfter)
+	if err != nil || end.Requests != 0 || end.NextAfter != "" {
+		t.Fatalf("completed cursor cycle did not terminate: %+v, %v", end, err)
+	}
+	var receipts int
+	if err := owner.QueryRow(ctx, `SELECT count(*) FROM identity.deletion_owner_receipts WHERE request_id=$1 AND owner='media'`, request).Scan(&receipts); err != nil || receipts != 0 {
+		t.Fatalf("sweep forged terminal erasure receipt: %d, %v", receipts, err)
 	}
 }
 

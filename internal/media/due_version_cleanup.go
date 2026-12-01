@@ -36,6 +36,60 @@ type DueVersionBatchResult struct {
 	AlreadyPurged int
 }
 
+type DueVersionSweepResult struct {
+	Requests      int
+	Selected      int
+	Purged        int
+	AlreadyPurged int
+	NextAfter     string
+	FailedRequest string
+}
+
+// SweepDueRequests performs one bounded pass over currently due media tasks.
+// Discovery grants no terminal receipt. Each request and asset is rechecked
+// under its own locks; an error stops the pass and leaves remaining work for
+// the next invocation.
+func (cleaner *DueVersionCleaner) SweepDueRequests(ctx context.Context, maxRequests, batchLimit int, afterRequest string) (DueVersionSweepResult, error) {
+	var result DueVersionSweepResult
+	if cleaner == nil || cleaner.pool == nil || cleaner.purger == nil || maxRequests < 1 || maxRequests > 25 || batchLimit < 1 || batchLimit > 100 || (afterRequest != "" && !safeID(afterRequest)) {
+		return result, ErrInvalidRequest
+	}
+	rows, err := cleaner.pool.Query(ctx, `SELECT request_id FROM identity.privacy_media_due_cleanup_requests($1,$2)`, maxRequests, afterRequest)
+	if err != nil {
+		return result, fmt.Errorf("discover due media cleanup requests: %w", err)
+	}
+	ids := make([]string, 0, maxRequests)
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return result, fmt.Errorf("read due media cleanup request: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return result, fmt.Errorf("finish due media cleanup discovery: %w", err)
+	}
+	if len(ids) > maxRequests {
+		return result, fmt.Errorf("media cleanup request limit exceeded: %w", ErrDependency)
+	}
+	for _, id := range ids {
+		batch, batchErr := cleaner.PurgeDueBatch(ctx, id, batchLimit)
+		result.Requests++
+		result.Selected += batch.Selected
+		result.Purged += batch.Purged
+		result.AlreadyPurged += batch.AlreadyPurged
+		if batchErr != nil {
+			result.FailedRequest = id
+			return result, fmt.Errorf("clean due media request: %w", batchErr)
+		}
+		result.NextAfter = id
+	}
+	return result, nil
+}
+
 // PurgeDueBatch processes at most 100 exact assets for one explicit request.
 // Discovery returns IDs only; each asset receives the complete fresh authority,
 // grant, reference and object-version proof in PurgeDueAsset. On the first

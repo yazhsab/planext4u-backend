@@ -140,7 +140,7 @@ func validateOwnership(migration Migration) error {
 	// Permit only the exact calls inside the reviewed SECURITY DEFINER
 	// function, including its narrow avatar update in migration 000009 and
 	// ID-only bounded candidate discovery in migration 000010 and the narrowed
-	// login guard that replaces exactly that function in migration 000011.
+	// login guard in 000011 and the read-only eligibility prefilter in 000012.
 	mediaDuePurgeMigration := migration.Service == "media" &&
 		((migration.Version == 8 && migration.Name == "due_version_cleanup" &&
 			strings.Count(up, "CREATE FUNCTION media.prepare_due_version_purge(") == 1) ||
@@ -149,12 +149,16 @@ func validateOwnership(migration Migration) error {
 			(migration.Version == 10 && migration.Name == "due_version_cleanup_batch" &&
 				strings.Count(up, "CREATE FUNCTION media.due_version_purge_candidates(") == 1) ||
 			(migration.Version == 11 && migration.Name == "cleanup_batch_login_guard" &&
+				strings.Count(up, "CREATE OR REPLACE FUNCTION media.due_version_purge_candidates(") == 1) ||
+			(migration.Version == 12 && migration.Name == "cleanup_batch_eligibility" &&
 				strings.Count(up, "CREATE OR REPLACE FUNCTION media.due_version_purge_candidates(") == 1))
 	if mediaDuePurgeMigration && strings.Contains(up, "SECURITY DEFINER") {
 		calls := []string{
 			`(?m)^[ \t]*SELECT \* INTO scope FROM identity\.privacy_media_erasure_country_scope\(r\);[ \t]*\r?$`,
 			`(?m)^[ \t]*OR supply\.private_identity_evidence_referenced\(asset\.tenant_id,asset\.country,asset\.owner_id,a\)[ \t]*\r?$`,
 			`(?m)^[ \t]*OR fulfillment\.private_identity_evidence_referenced\(asset\.tenant_id,asset\.country,asset\.owner_id,a\)\)? THEN[ \t]*\r?$`,
+			`(?m)^[ \t]*\(NOT supply\.private_identity_evidence_referenced\(a\.tenant_id,a\.country,a\.owner_id,a\.id\)[ \t]*\r?$`,
+			`(?m)^[ \t]*AND NOT fulfillment\.private_identity_evidence_referenced\(a\.tenant_id,a\.country,a\.owner_id,a\.id\)\)\)[ \t]*\r?$`,
 		}
 		for _, expression := range calls {
 			call := regexp.MustCompile(expression)

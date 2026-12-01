@@ -39,6 +39,12 @@ func TestLoadConfigRequiresExactExplicitScopeAndSeparateCredentials(t *testing.T
 	if config, err := loadConfig([]string{"--request-id", "due-request-1", "--batch-limit", "25", "--execute"}, lookup); err != nil || config.batchLimit != 25 || config.assetID != "" {
 		t.Fatalf("bounded request batch was rejected: %+v, %v", config, err)
 	}
+	if config, err := loadConfig([]string{"--max-requests", "5", "--batch-limit", "25", "--execute"}, lookup); err != nil || config.maxRequests != 5 || config.batchLimit != 25 || config.requestID != "" {
+		t.Fatalf("bounded due sweep was rejected: %+v, %v", config, err)
+	}
+	if config, err := loadConfig([]string{"--max-requests", "5", "--batch-limit", "25", "--after-request", "due-request-1", "--execute"}, lookup); err != nil || config.afterRequest != "due-request-1" {
+		t.Fatalf("cursor-paged due sweep was rejected: %+v, %v", config, err)
+	}
 	tests := []struct {
 		name string
 		args []string
@@ -52,6 +58,13 @@ func TestLoadConfigRequiresExactExplicitScopeAndSeparateCredentials(t *testing.T
 		{"batch zero", []string{"--request-id", "due-request-1", "--batch-limit", "0", "--execute"}, "", ""},
 		{"batch oversized", []string{"--request-id", "due-request-1", "--batch-limit", "101", "--execute"}, "", ""},
 		{"batch with asset", []string{"--request-id", "due-request-1", "--asset-id", testAsset, "--batch-limit", "25", "--execute"}, "", ""},
+		{"sweep without execute", []string{"--max-requests", "5", "--batch-limit", "25"}, "", ""},
+		{"sweep without batch", []string{"--max-requests", "5", "--execute"}, "", ""},
+		{"sweep oversized", []string{"--max-requests", "26", "--batch-limit", "25", "--execute"}, "", ""},
+		{"sweep with request", []string{"--max-requests", "5", "--request-id", "due-request-1", "--batch-limit", "25", "--execute"}, "", ""},
+		{"sweep with asset", []string{"--max-requests", "5", "--asset-id", testAsset, "--batch-limit", "25", "--execute"}, "", ""},
+		{"sweep with invalid cursor", []string{"--max-requests", "5", "--batch-limit", "25", "--after-request", "other/request", "--execute"}, "", ""},
+		{"asset with cursor", []string{"--request-id", "due-request-1", "--asset-id", testAsset, "--after-request", "older-request", "--execute"}, "", ""},
 		{"extra argument", append(append([]string{}, base...), "neighbor"), "", ""},
 		{"missing database file", base, "MEDIA_CLEANUP_DATABASE_URL_FILE", ""},
 		{"shared login", base, "MEDIA_CLEANUP_DATABASE_URL_FILE", filepath.Join(t.TempDir(), "missing")},
