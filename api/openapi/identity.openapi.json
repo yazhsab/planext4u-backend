@@ -559,13 +559,14 @@
             "name": "schema",
             "in": "query",
             "required": false,
-            "description": "Omit for legacy identity-only schema 1; 2 adds contact snapshot metadata, 3 adds deletion history, and 4 adds safe current vendor/rider onboarding metadata across countries.",
+            "description": "Omit for legacy identity-only schema 1; 2 adds contact snapshot metadata, 3 adds deletion history, 4 adds safe current vendor/rider onboarding metadata, and 5 adds the saved customer address book across countries.",
             "schema": {
               "type": "integer",
               "enum": [
                 2,
                 3,
-                4
+                4,
+                5
               ]
             }
           }
@@ -588,7 +589,7 @@
             "$ref": "#/components/responses/Problem"
           }
         },
-        "description": "Default schema 1 preserves the legacy identity-only export. Schema 2 adds safe contact snapshot metadata; schema 3 adds own deletion request history; schema 4 adds current vendor and rider onboarding metadata from owner-scoped database functions. Schema 4 excludes bank, phone, private evidence, review, and submission history. All schemas include profile, roles, own sessions and consent history across countries. No provider credentials, raw device identifiers, access/refresh tokens, phone HMACs, key IDs or credential digests. Current session is checked again before returning; no-store. Oversized synchronous snapshots fail without truncation. Other owner services remain outside coverage."
+        "description": "Default schema 1 preserves the legacy identity-only export. Schema 2 adds safe contact snapshot metadata; schema 3 adds own deletion request history; schema 4 adds current vendor and rider onboarding metadata; schema 5 adds the customer's saved address book through owner-scoped database functions. Bank, phone, private evidence, review, submission history, checkout quotes and order address snapshots remain excluded. All schemas include profile, roles, own sessions and consent history across countries. No provider credentials, raw device identifiers, access/refresh tokens, phone HMACs, key IDs or credential digests. Current session is checked again before returning; no-store. Oversized synchronous snapshots fail without truncation. Other owner services remain outside coverage."
       }
     },
     "/v1/me/deletion-requests": {
@@ -1558,7 +1559,8 @@
               1,
               2,
               3,
-              4
+              4,
+              5
             ]
           },
           "coverage": {
@@ -1574,7 +1576,7 @@
           "contact_snapshots": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Present for schemas 2, 3 and 4. Safe metadata only; no phone numbers, hashes, key IDs or request fingerprints.",
+            "description": "Present for schemas 2 through 5. Safe metadata only; no phone numbers, hashes, key IDs or request fingerprints.",
             "items": {
               "$ref": "#/components/schemas/ExportContactSnapshot"
             }
@@ -1582,7 +1584,7 @@
           "deletion_history": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Present for schemas 3 and 4. Only the authenticated owner's identity-service deletion requests.",
+            "description": "Present for schemas 3 through 5. Only the authenticated owner's identity-service deletion requests.",
             "items": {
               "$ref": "#/components/schemas/ExportDeletionRequest"
             }
@@ -1593,19 +1595,25 @@
             "items": {
               "$ref": "#/components/schemas/OccupationSelection"
             },
-            "description": "Schemas 3 and 4: own country-scoped occupation selections, including cleared selections."
+            "description": "Schemas 3 through 5: own country-scoped occupation selections, including cleared selections."
           },
           "vendor_applications": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Schema 4 only: current subject-owned vendor onboarding metadata across countries.",
+            "description": "Schemas 4 and 5: current subject-owned vendor onboarding metadata across countries.",
             "items": { "$ref": "#/components/schemas/ExportVendorApplication" }
           },
           "rider_profiles": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Schema 4 only: current subject-owned rider onboarding metadata across countries.",
+            "description": "Schemas 4 and 5: current subject-owned rider onboarding metadata across countries.",
             "items": { "$ref": "#/components/schemas/ExportRiderProfile" }
+          },
+          "customer_addresses": {
+            "type": "array",
+            "maxItems": 10000,
+            "description": "Schema 5 only: own active and inactive saved customer addresses across countries; no checkout quotes or order snapshots.",
+            "items": { "$ref": "#/components/schemas/ExportCustomerAddress" }
           }
         }
       },
@@ -1668,6 +1676,29 @@
           "vehicle_type": {"type": "string"},
           "vehicle_number": {"type": "string"},
           "zones": {"type": "array", "items": {"type": "string"}},
+          "created_at": {"type": "string", "format": "date-time"},
+          "updated_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "ExportCustomerAddress": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "country", "label", "line1", "line2", "postal_code", "locality", "serviceable", "default", "active", "revision", "created_at", "updated_at"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+          "label": {"type": "string"},
+          "line1": {"type": "string"},
+          "line2": {"type": "string"},
+          "postal_code": {"type": "string"},
+          "locality": {"type": "string"},
+          "latitude": {"type": "number", "minimum": -90, "maximum": 90},
+          "longitude": {"type": "number", "minimum": -180, "maximum": 180},
+          "serviceable": {"type": "boolean"},
+          "default": {"type": "boolean"},
+          "active": {"type": "boolean"},
+          "revision": {"type": "integer", "minimum": 1},
+          "geography_area_id": {"type": "string"},
           "created_at": {"type": "string", "format": "date-time"},
           "updated_at": {"type": "string", "format": "date-time"}
         }

@@ -377,7 +377,7 @@ func (service *Service) ExportData(ctx context.Context, trusted TrustedIdentity)
 }
 
 func (service *Service) ExportDataVersion(ctx context.Context, trusted TrustedIdentity, version int) (DataExport, error) {
-	if version != 1 && version != 2 && version != 3 && version != 4 {
+	if version != 1 && version != 2 && version != 3 && version != 4 && version != 5 {
 		return DataExport{}, ErrInvalidInput
 	}
 	if _, _, err := service.Principal(ctx, trusted); err != nil {
@@ -385,7 +385,15 @@ func (service *Service) ExportDataVersion(ctx context.Context, trusted TrustedId
 	}
 	var value DataExport
 	var err error
-	if version == 4 {
+	if version == 5 {
+		versioned, ok := service.repository.(interface {
+			ExportSnapshotV5(context.Context, TrustedIdentity, time.Time) (DataExport, error)
+		})
+		if !ok {
+			return DataExport{}, ErrProviderUnavailable
+		}
+		value, err = versioned.ExportSnapshotV5(ctx, trusted, service.now().UTC())
+	} else if version == 4 {
 		versioned, ok := service.repository.(interface {
 			ExportSnapshotV4(context.Context, TrustedIdentity, time.Time) (DataExport, error)
 		})

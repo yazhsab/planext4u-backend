@@ -128,6 +128,8 @@ func validateOwnership(migration Migration) error {
 		exportFunction = "supply.privacy_export_vendor_applications"
 	case migration.Service == "fulfillment" && migration.Version == 10 && migration.Name == "privacy_rider_export":
 		exportFunction = "fulfillment.privacy_export_rider_profiles"
+	case migration.Service == "commerce" && migration.Version == 8 && migration.Name == "customer_address_export":
+		exportFunction = "commerce.privacy_export_customer_addresses"
 	}
 	if exportFunction != "" && strings.Count(up, "CREATE FUNCTION "+exportFunction+"(") == 1 && strings.Contains(up, "SECURITY DEFINER") {
 		call := regexp.MustCompile(`(?m)^[ \t]*IF NOT identity\.privacy_export_session\(t,c,s,sid\) THEN RETURN; END IF;[ \t]*\r?$`)

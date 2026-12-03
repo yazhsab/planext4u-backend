@@ -70,6 +70,27 @@ type ExportRiderProfile struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+// Schema 5 adds the customer's own saved address book across countries.
+// Checkout quotes, order address snapshots and delivery traces remain separate.
+type ExportCustomerAddress struct {
+	ID              string    `json:"id"`
+	Country         string    `json:"country"`
+	Label           string    `json:"label"`
+	Line1           string    `json:"line1"`
+	Line2           string    `json:"line2"`
+	PostalCode      string    `json:"postal_code"`
+	Locality        string    `json:"locality"`
+	Latitude        *float64  `json:"latitude,omitempty"`
+	Longitude       *float64  `json:"longitude,omitempty"`
+	Serviceable     bool      `json:"serviceable"`
+	Default         bool      `json:"default"`
+	Active          bool      `json:"active"`
+	Revision        int64     `json:"revision"`
+	GeographyAreaID *string   `json:"geography_area_id,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
 func newDataExport(account Identity, session Session, now time.Time) DataExport {
 	return DataExport{
 		SchemaVersion: 1,
@@ -130,8 +151,19 @@ func newDataExportV4(account Identity, session Session, now time.Time) DataExpor
 	return value
 }
 
+func newDataExportV5(account Identity, session Session, now time.Time) DataExport {
+	value := newDataExportV4(account, session, now)
+	value.SchemaVersion = 5
+	addresses := []ExportCustomerAddress{}
+	value.CustomerAddresses = &addresses
+	value.Coverage.Included = append(value.Coverage.Included, "commerce.customer_address_book")
+	value.Coverage.Excluded = append(value.Coverage.Excluded,
+		"checkout_quotes_and_order_address_snapshots")
+	return value
+}
+
 func finishDataExport(value *DataExport) error {
-	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords {
+	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords || value.CustomerAddresses != nil && len(*value.CustomerAddresses) > maxExportRecords {
 		return ErrExportTooLarge
 	}
 	sort.Slice(value.Sessions, func(i, j int) bool {
@@ -185,6 +217,10 @@ func (repository *MemoryRepository) ExportSnapshotV4(ctx context.Context, truste
 	return repository.exportSnapshot(ctx, trusted, now, 4)
 }
 
+func (repository *MemoryRepository) ExportSnapshotV5(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 5)
+}
+
 func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
@@ -200,7 +236,9 @@ func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted Tr
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 2 {
+	if version == 5 {
+		value = newDataExportV5(account, session, now)
+	} else if version == 2 {
 		value = newDataExportV2(account, session, now)
 	} else if version == 3 {
 		value = newDataExportV3(account, session, now)

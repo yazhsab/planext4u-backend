@@ -148,6 +148,20 @@ func TestDataExportV4RejectsOversizedOwnerRows(t *testing.T) {
 	}
 }
 
+func TestDataExportV5AddressSectionAndBudget(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	owner := f.exchange(t, "provider-export-v5-owner", "device-export-v5-owner")
+	value, err := f.service.ExportDataVersion(context.Background(), trustedFor(owner), 5)
+	if err != nil || value.SchemaVersion != 5 || value.CustomerAddresses == nil || len(*value.CustomerAddresses) != 0 {
+		t.Fatalf("incomplete schema 5: %#v, %v", value, err)
+	}
+	*value.CustomerAddresses = make([]ExportCustomerAddress, maxExportRecords+1)
+	if err := finishDataExport(&value); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("oversized address export = %v", err)
+	}
+}
+
 type revokingExportRepository struct {
 	Repository
 	revoke func() error

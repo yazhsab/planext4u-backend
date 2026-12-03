@@ -28,7 +28,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	// This environment variable points at the disposable identity integration
 	// database. Do not run this test against a shared or production database.
-	for _, schema := range []string{"identity", "supply", "fulfillment", "admin"} {
+	for _, schema := range []string{"identity", "supply", "fulfillment", "admin", "commerce"} {
 		if _, err = pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
 			t.Fatal(err)
 		}
@@ -36,7 +36,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
 		defer done()
-		for _, schema := range []string{"identity", "supply", "fulfillment", "admin"} {
+		for _, schema := range []string{"identity", "supply", "fulfillment", "admin", "commerce"} {
 			_, _ = pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
 		}
 		pool.Close()
@@ -45,6 +45,11 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/platform/000001_service_roles.up.sql",
 		"../../migrations/platform/000005_phase4_roles.up.sql",
 		"../../migrations/platform/000008_admin_roles.up.sql",
+		"../../migrations/commerce/000001_commerce.up.sql",
+		"../../migrations/commerce/000002_checkout_pricing.up.sql",
+		"../../migrations/commerce/000003_customer_address_book.up.sql",
+		"../../migrations/commerce/000007_address_geography.up.sql",
+		"../../migrations/commerce/000008_customer_address_export.up.sql",
 		"../../migrations/platform/000019_customer_web_roles.up.sql",
 		"../../migrations/platform/000020_bankverification_roles.up.sql",
 		"../../migrations/admin/000001_admin_control_plane.up.sql",
@@ -85,6 +90,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/identity/000022_bankverification_erasure_scope.up.sql",
 		"../../migrations/identity/000023_notification_erasure_scope.up.sql",
 		"../../migrations/identity/000024_customer_web_erasure_scope.up.sql",
+		"../../migrations/identity/000029_commerce_address_export_authority.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -114,6 +120,18 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	if _, err = pool.Exec(ctx, `INSERT INTO identity.sessions(id,identity_id,tenant_id,country,device_id,device_reference,refresh_expires_at,authenticated_at,last_seen_at)
 	 VALUES($1,$2,$3,'IN','private-device','safe-device',$4,$5,$5)`, session, subject, tenant, now.Add(time.Hour), now); err != nil {
 		t.Fatal(err)
+	}
+	for _, row := range []struct{ id, tenant, country, owner, label string }{
+		{"15151515-1515-4151-8151-151515151515", tenant, "IN", subject, "Home"},
+		{"16161616-1616-4161-8161-161616161616", tenant, "NG", subject, "Office"},
+		{"17171717-1717-4171-8171-171717171717", foreignTenant, "IN", foreign, "foreign-secret-address"},
+	} {
+		if _, err = pool.Exec(ctx, `INSERT INTO commerce.customer_addresses(id,tenant_id,country,customer_identity_id,label,
+		 postal_code,locality,line1,line2,active,created_at,updated_at)
+		 VALUES($1,$2,$3,$4,$5,'600001','City','1 Main Road','',true,$6,$6)`,
+			row.id, row.tenant, row.country, row.owner, row.label, now); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, row := range []struct{ id, tenant, country, owner, marker string }{
 		{"66666666-6666-4666-8666-666666666666", tenant, "IN", subject, "owner-vendor-in"},
@@ -172,6 +190,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	var broadPrivilege bool
 	if err = runtime.QueryRow(ctx, `SELECT has_table_privilege(current_user,'supply.vendor_applications','SELECT')
 	 OR has_table_privilege(current_user,'fulfillment.rider_profiles','SELECT')
+	 OR has_table_privilege(current_user,'commerce.customer_addresses','SELECT')
 	 OR has_table_privilege(current_user,'identity.deletion_retention_policies','INSERT')
 	 OR has_table_privilege(current_user,'identity.deletion_owner_receipts','INSERT')
 	 OR has_table_privilege(current_user,'identity.deletion_legal_holds','INSERT')`).Scan(&broadPrivilege); err != nil || broadPrivilege {
@@ -188,6 +207,23 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if value.SchemaVersion != 4 || len(*value.VendorApplications) != 2 || len(*value.RiderProfiles) != 2 || (*value.VendorApplications)[1].Country != "NG" || (*value.RiderProfiles)[1].Country != "NG" {
 		t.Fatalf("missing owner cross-country rows: %#v", value)
+	}
+	addressExport, err := repository.ExportSnapshotV5(ctx, trusted, now)
+	if err != nil || addressExport.SchemaVersion != 5 || addressExport.CustomerAddresses == nil ||
+		len(*addressExport.CustomerAddresses) != 2 || (*addressExport.CustomerAddresses)[0].Label != "Home" ||
+		(*addressExport.CustomerAddresses)[1].Country != "NG" || (*addressExport.CustomerAddresses)[1].Label != "Office" {
+		t.Fatalf("missing scoped cross-country address export: %#v, %v", addressExport, err)
+	}
+	addressJSON, err := json.Marshal(addressExport)
+	if err != nil || strings.Contains(string(addressJSON), "foreign-secret-address") {
+		t.Fatalf("address export leaked foreign subject: %v", err)
+	}
+	var unsafeAddressRows int
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM commerce.privacy_export_customer_addresses($1,$2,'wrong-session','IN',10001)`, tenant, subject).Scan(&unsafeAddressRows); err != nil || unsafeAddressRows != 0 {
+		t.Fatalf("unbound source session exposed addresses: %d, %v", unsafeAddressRows, err)
+	}
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM commerce.privacy_export_customer_addresses($1,$2,$3,'IN',10002)`, tenant, subject, session).Scan(&unsafeAddressRows); err == nil {
+		t.Fatal("unbounded direct address export was accepted")
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -208,6 +244,9 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	if _, err = repository.ExportSnapshotV4(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("revoked source export = %v", err)
 	}
+	if _, err = repository.ExportSnapshotV5(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked source address export = %v", err)
+	}
 	requestID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	if _, err = pool.Exec(ctx, `INSERT INTO identity.account_deletion_requests(id,identity_id,status,reason,requested_at,effective_at,country)
 	 VALUES($1,$2,'SCHEDULED','test fixture',$3,$4,'IN')`, requestID, subject, now.Add(-3*time.Hour), now.Add(-2*time.Hour)); err != nil {
@@ -218,6 +257,9 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = repository.ExportSnapshotV4(ctx, trusted, now); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("due deletion export = %v", err)
+	}
+	if _, err = repository.ExportSnapshotV5(ctx, trusted, now); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("due deletion address export = %v", err)
 	}
 	if err = repository.DeletionReady(ctx); err != nil {
 		t.Fatal(err)

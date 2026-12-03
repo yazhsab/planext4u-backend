@@ -25,6 +25,10 @@ func (repository *PostgresRepository) ExportSnapshotV4(ctx context.Context, trus
 	return repository.exportSnapshot(ctx, trusted, now, 4)
 }
 
+func (repository *PostgresRepository) ExportSnapshotV5(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 5)
+}
+
 func (repository *PostgresRepository) exportSnapshot(ctx context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	// Profile, sessions, consent withdrawals and their history come from one
 	// committed snapshot, with authorization checked inside that same snapshot.
@@ -54,7 +58,9 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 2 {
+	if version == 5 {
+		value = newDataExportV5(account, session, now)
+	} else if version == 2 {
 		value = newDataExportV2(account, session, now)
 	} else if version == 3 {
 		value = newDataExportV3(account, session, now)
@@ -194,6 +200,31 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 				return DataExport{}, err
 			}
 			*value.RiderProfiles = append(*value.RiderProfiles, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return DataExport{}, err
+		}
+	}
+	if value.CustomerAddresses != nil {
+		rows, err = tx.Query(ctx, `SELECT id::text,country,label,line1,line2,postal_code,locality,
+		 latitude,longitude,serviceable,is_default,active,revision,geography_area_id,
+		 created_at,updated_at FROM commerce.privacy_export_customer_addresses($1,$2,$3,$4,$5)`,
+			account.TenantID, account.ID, session.ID, session.Country, maxExportRecords+1)
+		if err != nil {
+			return DataExport{}, err
+		}
+		for rows.Next() {
+			var item ExportCustomerAddress
+			if err = rows.Scan(&item.ID, &item.Country, &item.Label, &item.Line1, &item.Line2,
+				&item.PostalCode, &item.Locality, &item.Latitude, &item.Longitude,
+				&item.Serviceable, &item.Default, &item.Active, &item.Revision,
+				&item.GeographyAreaID, &item.CreatedAt, &item.UpdatedAt); err != nil {
+				rows.Close()
+				return DataExport{}, err
+			}
+			*value.CustomerAddresses = append(*value.CustomerAddresses, item)
 		}
 		err = rows.Err()
 		rows.Close()
