@@ -43,6 +43,7 @@ type DueVersionSweepResult struct {
 	AlreadyPurged int
 	NextAfter     string
 	FailedRequest string
+	RepeatCurrent bool
 }
 
 // SweepDueRequests performs one bounded pass over currently due media tasks.
@@ -84,6 +85,12 @@ func (cleaner *DueVersionCleaner) SweepDueRequests(ctx context.Context, maxReque
 		if batchErr != nil {
 			result.FailedRequest = id
 			return result, fmt.Errorf("clean due media request: %w", batchErr)
+		}
+		// A full batch may leave more assets on this request. Keep the prior
+		// cursor so the next pass revisits it instead of skipping its tail.
+		if batch.Selected == batchLimit {
+			result.RepeatCurrent = true
+			return result, nil
 		}
 		result.NextAfter = id
 	}

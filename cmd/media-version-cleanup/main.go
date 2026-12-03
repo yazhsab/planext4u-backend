@@ -104,10 +104,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			return 1
 		}
 		cursor := result.NextAfter
-		if cursor == "" {
+		if cursor == "" && result.RepeatCurrent {
+			cursor = "START"
+		} else if cursor == "" {
 			cursor = "END"
 		}
-		fmt.Fprintf(stdout, "media cleanup sweep checked %d requests and recorded %d assets; next_after=%s\n", result.Requests, result.Purged, cursor)
+		fmt.Fprintf(stdout, "media cleanup sweep checked %d requests and recorded %d assets; next_after=%s; repeat_current=%t\n", result.Requests, result.Purged, cursor, result.RepeatCurrent)
 	} else if config.batchLimit > 0 {
 		result, batchErr := cleaner.PurgeDueBatch(ctx, config.requestID, config.batchLimit)
 		if batchErr != nil {

@@ -418,6 +418,35 @@ func TestDueVersionCleanerDisposableDueSweep(t *testing.T) {
 	}
 }
 
+func TestDueVersionCleanerSweepRepeatsFullRequestBatch(t *testing.T) {
+	ctx, owner, cleanup, _, tenant, subject, request := dueVersionFixture(t)
+	if _, err := owner.Exec(ctx, `UPDATE identity.deletion_country_policies SET retention_interval=interval '0'
+	 WHERE tenant_id=$1 AND country='IN' AND owner='media'`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	firstAsset := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", time.Now().Add(-15*time.Minute))
+	secondAsset := insertDueMediaAsset(t, ctx, owner, tenant, subject, "IN", "AVATAR", "AWS_SIGV4_IF_NONE_MATCH", time.Now().Add(-15*time.Minute))
+	proof := &proofPurger{result: versionPurgeSummary{versions: 1}}
+	cleaner := &DueVersionCleaner{pool: cleanup, purger: proof}
+	for pass := 0; pass < 2; pass++ {
+		result, err := cleaner.SweepDueRequests(ctx, 1, 1, "")
+		if err != nil || result.Requests != 1 || result.Selected != 1 || result.Purged != 1 ||
+			result.NextAfter != "" || !result.RepeatCurrent {
+			t.Fatalf("full request batch skipped its tail on pass %d: %+v, %v", pass, result, err)
+		}
+	}
+	completed, err := cleaner.SweepDueRequests(ctx, 1, 1, "")
+	if err != nil || completed.Requests != 1 || completed.Selected != 0 ||
+		completed.NextAfter != request || completed.RepeatCurrent || proof.callCount() != 2 {
+		t.Fatalf("drained request did not advance its cursor: %+v, %v", completed, err)
+	}
+	var purged int
+	if err := owner.QueryRow(ctx, `SELECT count(*) FROM media.object_purge_state
+	 WHERE asset_id IN ($1,$2) AND purged_at IS NOT NULL`, firstAsset, secondAsset).Scan(&purged); err != nil || purged != 2 {
+		t.Fatalf("full-batch repeat left an object unpurged: count=%d err=%v", purged, err)
+	}
+}
+
 func TestDueVersionCleanerDisposableScopeAndEvidence(t *testing.T) {
 	ctx, owner, cleanup, runtime, tenant, subject, request := dueVersionFixture(t)
 	closed := time.Now().Add(-15 * time.Minute)
