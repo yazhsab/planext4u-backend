@@ -76,8 +76,18 @@ migrate-local:
 test:
 	$(GO) test $(GO_PACKAGES)
 
+.PHONY: test-financial-coverage
+test-financial-coverage:
+	@mkdir -p coverage
+	$(GO) test -race -count=1 -coverprofile=coverage/financial.out ./internal/financial
+	$(GO) run ./cmd/coveragecheck -profile coverage/financial.out -min 95 -strict
+
 test-integration:
 	cd tests/integration && DOCKER_AUTH_CONFIG='{"auths":{}}' $(GO) test -tags=integration -count=1 -timeout=10m .
+
+.PHONY: test-authority-integration
+test-authority-integration:
+	GO="$(GO)" python3 scripts/verify-authority-integration.py
 
 test-gateway-integration:
 	REDIS_TEST_URL="$${REDIS_TEST_URL:-redis://127.0.0.1:63790/0}" $(GO) test -tags=integration -count=1 ./internal/gateway
@@ -111,7 +121,11 @@ test-food-integration:
 	FOOD_DATABASE_TEST_URL="$${FOOD_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" $(GO) test -tags=integration -count=1 ./internal/food
 
 test-emergency-integration:
-	EMERGENCY_DATABASE_TEST_URL="$${EMERGENCY_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" $(GO) test -tags=integration -count=1 ./internal/emergency
+	@if [ -n "$$EMERGENCY_DATABASE_TEST_URL" ]; then \
+		$(GO) test -tags=integration -count=1 ./internal/emergency; \
+	else \
+		AUTHORITY_DATABASE_TEST_URL="$${AUTHORITY_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" GO="$(GO)" python3 scripts/verify-authority-integration.py --case EMERGENCY_RETRY_PRIVACY; \
+	fi
 
 test-fulfillment-integration:
 	FULFILLMENT_DATABASE_TEST_URL="$${FULFILLMENT_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" $(GO) test -tags=integration -count=1 ./internal/fulfillment
@@ -136,14 +150,18 @@ test-identity-integration:
 test-inventory-integration:
 	INVENTORY_DATABASE_TEST_URL="$${INVENTORY_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" $(GO) test -tags=integration -count=1 ./internal/inventory
 
-test-media-integration:
+.PHONY: test-media-s3-integration
+test-media-s3-integration:
+	GO_BINARY="$(GO)" ./scripts/test-media-s3-integration.sh
+
+test-media-integration: test-media-s3-integration
 	MEDIA_DATABASE_TEST_URL="$${MEDIA_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" $(GO) test -tags=integration -count=1 ./internal/media
 
 test-messaging-integration:
 	MESSAGING_DATABASE_TEST_URL="$${MESSAGING_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" NATS_TEST_URL="$${NATS_TEST_URL:-nats://127.0.0.1:42220}" $(GO) test -tags=integration -count=1 ./internal/messaging
 
 test-notification-integration:
-	NOTIFICATION_DATABASE_TEST_URL="$${NOTIFICATION_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" $(GO) test -tags=integration -count=1 ./internal/notification
+	AUTHORITY_DATABASE_TEST_URL="$${AUTHORITY_DATABASE_TEST_URL:-$${NOTIFICATION_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}}" GO="$(GO)" python3 scripts/verify-authority-integration.py --case NOTIFICATION --case NOTIFICATION_CONTACTABILITY --case PARTICIPANT_NOTIFICATION --case NOTIFICATION_EMAIL_DISPATCH --case NOTIFICATION_REVIEW --case ORDER_EMAIL_TEMPLATE --case SEGMENTED_PUSH --case QCOMMERCE_NOTIFICATION
 
 test-order-integration:
 	ORDER_DATABASE_TEST_URL="$${ORDER_DATABASE_TEST_URL:-postgres://planext4u_local:local-only-password@127.0.0.1:54320/planext4u_local?sslmode=disable}" $(GO) test -tags=integration -count=1 ./internal/order
@@ -166,4 +184,4 @@ test-race:
 vet:
 	$(GO) vet $(GO_PACKAGES)
 
-verify: fmt contract-check migration-check vet test test-race build
+verify: fmt contract-check migration-check vet test test-financial-coverage test-race build

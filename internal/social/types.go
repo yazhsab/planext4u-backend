@@ -19,6 +19,7 @@ type Actor struct {
 	Country         string
 	Subject         string
 	DeviceReference string
+	SessionID       string
 	Roles           []string
 	MFAVerified     bool
 }
@@ -273,6 +274,8 @@ type Presence struct {
 }
 
 type CallSession struct {
+	offerSeen      bool
+	answerSeen     bool
 	ID             string    `json:"id"`
 	ConversationID string    `json:"conversation_id"`
 	InitiatorID    string    `json:"initiator_id"`

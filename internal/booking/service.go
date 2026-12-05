@@ -2,11 +2,13 @@ package booking
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 	"strings"
 	"sync"
@@ -55,6 +57,7 @@ type Service struct {
 	reserved        map[string]int
 	holdRequests    map[string]holdReplay
 	bookingRequests map[string]bookingReplay
+	addresses       map[string]ServiceAddress
 }
 
 func NewService(payments PaymentService, walletService WalletService, configuration Configuration, clock func() time.Time) (*Service, error) {
@@ -65,7 +68,10 @@ func NewService(payments PaymentService, walletService WalletService, configurat
 		payments: payments, wallet: walletService, clock: clock,
 		offerings: map[string]Offering{}, slots: map[string]Slot{}, policies: map[string]Policy{},
 		holds: map[string]SlotHold{}, bookings: map[string]Booking{}, reserved: map[string]int{},
-		holdRequests: map[string]holdReplay{}, bookingRequests: map[string]bookingReplay{},
+		holdRequests: map[string]holdReplay{}, bookingRequests: map[string]bookingReplay{}, addresses: map[string]ServiceAddress{},
+	}
+	for _, saved := range configuration.Addresses {
+		service.addresses[scopeKey(saved.Scope)+":"+saved.Address.AddressID] = saved.Address
 	}
 	for _, offering := range configuration.Offerings {
 		offering.ServicePostalCodes = append([]string(nil), offering.ServicePostalCodes...)
@@ -179,7 +185,8 @@ func (service *Service) Hold(scope Scope, idempotencyKey, slotID, postalCode str
 	now := service.clock().UTC()
 	hold := SlotHold{
 		ID: deterministicID("service-hold", requestKey), SlotID: slotID, OfferingID: slot.OfferingID,
-		Status: HoldActive, ExpiresAt: now.Add(policy.HoldTTL), CreatedAt: now,
+		PostalCode: strings.ToUpper(strings.TrimSpace(postalCode)),
+		Status:     HoldActive, ExpiresAt: now.Add(policy.HoldTTL), CreatedAt: now,
 		AllowedActions: []string{"CREATE_BOOKING", "RELEASE"}, scope: scope,
 	}
 	service.holds[hold.ID] = hold
@@ -216,8 +223,11 @@ func (service *Service) Create(ctx context.Context, scope Scope, idempotencyKey 
 	if !validScope(scope) || !validIdempotencyKey(idempotencyKey) || !safeID(request.HoldID) || !validBookingMethod(request.PaymentMethod) {
 		return Booking{}, false, ErrInvalidRequest
 	}
+	if !safeID(request.AddressID) {
+		return Booking{}, false, ErrAddressRequired
+	}
 	requestKey := "booking-create\x00" + scopeKey(scope) + "\x00" + idempotencyKey
-	fingerprint := request.HoldID + "\x00" + string(request.PaymentMethod)
+	fingerprint := request.HoldID + "\x00" + string(request.PaymentMethod) + "\x00" + request.AddressID
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	service.expireLocked()
@@ -238,6 +248,10 @@ func (service *Service) Create(ctx context.Context, scope Scope, idempotencyKey 
 		return Booking{}, false, ErrInvalidTransition
 	}
 	offering := service.offerings[hold.OfferingID]
+	address, found := service.addresses[scopeKey(scope)+":"+request.AddressID]
+	if !found || !validServiceAddress(address, scope.Country, hold.PostalCode, offering) {
+		return Booking{}, false, ErrAddressRequired
+	}
 	slot := service.slotLocked(hold.SlotID)
 	amountDue := offering.Price
 	if offering.PaymentMode == PaymentAdvance {
@@ -272,7 +286,7 @@ func (service *Service) Create(ctx context.Context, scope Scope, idempotencyKey 
 	policy := service.policies[scope.Country]
 	value := Booking{
 		ID: bookingID, Revision: 1, Status: status, Offering: cloneOffering(offering), Slot: slot,
-		Price: offering.Price, AmountDue: amountDue, Payment: paymentValue,
+		Price: offering.Price, AmountDue: amountDue, Payment: paymentValue, ServiceAddress: cloneServiceAddress(&address),
 		RescheduleCount: 0, FreeReschedulesLeft: policy.MaximumFreeReschedules,
 		Timeline:  []TimelineEvent{{Status: status, Actor: "CUSTOMER", CreatedAt: now}},
 		CreatedAt: now, UpdatedAt: now, scope: scope, walletDebit: walletDebit,
@@ -385,6 +399,9 @@ func (service *Service) ProviderTransition(actor Actor, idempotencyKey, bookingI
 		return Booking{}, false, ErrInvalidRequest
 	}
 	reason = strings.TrimSpace(reason)
+	if target == StatusDeclined && (len(reason) < 3 || len(reason) > 500) {
+		return Booking{}, false, ErrInvalidRequest
+	}
 	requestKey := "provider-transition\x00" + actorKey(actor) + "\x00" + idempotencyKey
 	fingerprint := fmt.Sprintf("%s\x00%d\x00%s\x00%s", bookingID, expectedRevision, target, reason)
 	service.mu.Lock()
@@ -394,7 +411,15 @@ func (service *Service) ProviderTransition(actor Actor, idempotencyKey, bookingI
 		if replay.fingerprint != fingerprint {
 			return Booking{}, false, ErrIdempotencyConflict
 		}
-		return cloneBooking(replay.value), true, nil
+		if target == StatusDeclined {
+			if current, ok := service.bookings[bookingID]; ok {
+				if current.Status == StatusDeclineRequested {
+					service.finishDeclineLocked(&current)
+				}
+				return service.actorBookingLocked(actor, current), true, nil
+			}
+		}
+		return service.actorBookingLocked(actor, replay.value), true, nil
 	}
 	value, exists := service.bookings[bookingID]
 	if !exists || value.scope.TenantID != actor.TenantID || value.scope.Country != actor.Country {
@@ -409,8 +434,22 @@ func (service *Service) ProviderTransition(actor Actor, idempotencyKey, bookingI
 	if !validProviderTransition(value.Status, target) {
 		return Booking{}, false, ErrInvalidTransition
 	}
+	if target != StatusAccepted && target != StatusDeclined && value.ServiceAddress == nil {
+		return Booking{}, false, ErrAddressRequired
+	}
+	if target == StatusDeclined {
+		service.transitionLocked(&value, StatusDeclineRequested, "PROVIDER", reason)
+		service.releaseSlotLocked(value.Slot.ID)
+		service.bookings[value.ID] = cloneBooking(value)
+		service.finishDeclineLocked(&value)
+		service.bookingRequests[requestKey] = bookingReplay{fingerprint: fingerprint, value: cloneBooking(value)}
+		return service.actorBookingLocked(actor, value), false, nil
+	}
 	if target == StatusAccepted {
-		otp := deterministicOTP(value.ID, service.clock().UTC())
+		otp, err := secureStartOTP()
+		if err != nil {
+			return Booking{}, false, err
+		}
 		value.StartOTP = otp
 		value.startOTPDigest = sha256.Sum256([]byte(otp))
 		value.otpExpiresAt = service.clock().UTC().Add(service.policies[value.scope.Country].StartOTPValidity)
@@ -421,7 +460,7 @@ func (service *Service) ProviderTransition(actor Actor, idempotencyKey, bookingI
 	service.transitionLocked(&value, target, "PROVIDER", reason)
 	service.bookings[value.ID] = cloneBooking(value)
 	service.bookingRequests[requestKey] = bookingReplay{fingerprint: fingerprint, value: cloneBooking(value)}
-	return cloneBooking(value), false, nil
+	return service.actorBookingLocked(actor, value), false, nil
 }
 
 func (service *Service) Start(actor Actor, idempotencyKey, bookingID string, expectedRevision int64, otp string) (Booking, bool, error) {
@@ -436,7 +475,7 @@ func (service *Service) Start(actor Actor, idempotencyKey, bookingID string, exp
 		if replay.fingerprint != fingerprint {
 			return Booking{}, false, ErrIdempotencyConflict
 		}
-		return cloneBooking(replay.value), true, nil
+		return service.actorBookingLocked(actor, replay.value), true, nil
 	}
 	value, exists := service.bookings[bookingID]
 	if !exists || !providerOwns(actor, value) {
@@ -444,6 +483,9 @@ func (service *Service) Start(actor Actor, idempotencyKey, bookingID string, exp
 	}
 	if value.Status != StatusStartOTPRequired {
 		return Booking{}, false, ErrInvalidTransition
+	}
+	if value.ServiceAddress == nil {
+		return Booking{}, false, ErrAddressRequired
 	}
 	if value.Revision != expectedRevision {
 		return Booking{}, false, ErrRevisionConflict
@@ -456,7 +498,7 @@ func (service *Service) Start(actor Actor, idempotencyKey, bookingID string, exp
 	service.transitionLocked(&value, StatusInProgress, "PROVIDER", "Start OTP verified")
 	service.bookings[value.ID] = cloneBooking(value)
 	service.bookingRequests[requestKey] = bookingReplay{fingerprint: fingerprint, value: cloneBooking(value)}
-	return cloneBooking(value), false, nil
+	return service.actorBookingLocked(actor, value), false, nil
 }
 
 func (service *Service) Complete(actor Actor, idempotencyKey, bookingID string, expectedRevision int64, photoAssetID string) (Booking, bool, error) {
@@ -471,7 +513,7 @@ func (service *Service) Complete(actor Actor, idempotencyKey, bookingID string, 
 		if replay.fingerprint != fingerprint {
 			return Booking{}, false, ErrIdempotencyConflict
 		}
-		return cloneBooking(replay.value), true, nil
+		return service.actorBookingLocked(actor, replay.value), true, nil
 	}
 	value, exists := service.bookings[bookingID]
 	if !exists || !providerOwns(actor, value) {
@@ -488,7 +530,7 @@ func (service *Service) Complete(actor Actor, idempotencyKey, bookingID string, 
 	service.transitionLocked(&value, StatusCompletedPendingConfirmation, "PROVIDER", "Completion evidence submitted")
 	service.bookings[value.ID] = cloneBooking(value)
 	service.bookingRequests[requestKey] = bookingReplay{fingerprint: fingerprint, value: cloneBooking(value)}
-	return cloneBooking(value), false, nil
+	return service.actorBookingLocked(actor, value), false, nil
 }
 
 func (service *Service) ConfirmCompletion(scope Scope, idempotencyKey, bookingID string, expectedRevision int64) (Booking, bool, error) {
@@ -514,7 +556,7 @@ func (service *Service) NoShow(actor Actor, idempotencyKey, bookingID string, ex
 		if replay.fingerprint != fingerprint {
 			return Booking{}, false, ErrIdempotencyConflict
 		}
-		return cloneBooking(replay.value), true, nil
+		return service.actorBookingLocked(actor, replay.value), true, nil
 	}
 	value, exists := service.bookings[bookingID]
 	if !exists || value.scope.TenantID != actor.TenantID || value.scope.Country != actor.Country {
@@ -535,7 +577,7 @@ func (service *Service) NoShow(actor Actor, idempotencyKey, bookingID string, ex
 	service.transitionLocked(&value, target, roleLabel(actor), reason)
 	service.bookings[value.ID] = cloneBooking(value)
 	service.bookingRequests[requestKey] = bookingReplay{fingerprint: fingerprint, value: cloneBooking(value)}
-	return cloneBooking(value), false, nil
+	return service.actorBookingLocked(actor, value), false, nil
 }
 
 func (service *Service) Dispute(actor Actor, idempotencyKey, bookingID string, expectedRevision int64, reason string) (Booking, bool, error) {
@@ -551,7 +593,7 @@ func (service *Service) Dispute(actor Actor, idempotencyKey, bookingID string, e
 		if replay.fingerprint != fingerprint {
 			return Booking{}, false, ErrIdempotencyConflict
 		}
-		return cloneBooking(replay.value), true, nil
+		return service.actorBookingLocked(actor, replay.value), true, nil
 	}
 	value, exists := service.bookings[bookingID]
 	if !exists || (!customerOwns(actor, value) && !providerOwns(actor, value)) {
@@ -566,7 +608,7 @@ func (service *Service) Dispute(actor Actor, idempotencyKey, bookingID string, e
 	service.transitionLocked(&value, StatusDisputed, roleLabel(actor), reason)
 	service.bookings[value.ID] = cloneBooking(value)
 	service.bookingRequests[requestKey] = bookingReplay{fingerprint: fingerprint, value: cloneBooking(value)}
-	return cloneBooking(value), false, nil
+	return service.actorBookingLocked(actor, value), false, nil
 }
 
 func (service *Service) Get(actor Actor, bookingID string) (Booking, error) {
@@ -581,10 +623,11 @@ func (service *Service) Get(actor Actor, bookingID string) (Booking, error) {
 		return Booking{}, ErrBookingNotFound
 	}
 	copy := cloneBooking(value)
+	refreshDeclinedPayment(service.payments, &copy)
 	if !customerOwns(actor, value) {
 		copy.StartOTP = ""
 	}
-	return copy, nil
+	return projectServiceAddress(actor, copy, copy.Status), nil
 }
 
 func (service *Service) List(actor Actor) ([]Booking, error) {
@@ -600,10 +643,11 @@ func (service *Service) List(actor Actor) ([]Booking, error) {
 			continue
 		}
 		copy := cloneBooking(value)
+		refreshDeclinedPayment(service.payments, &copy)
 		if !customerOwns(actor, value) {
 			copy.StartOTP = ""
 		}
-		result = append(result, copy)
+		result = append(result, projectServiceAddress(actor, copy, copy.Status))
 	}
 	sort.Slice(result, func(left, right int) bool { return result[left].CreatedAt.After(result[right].CreatedAt) })
 	return result, nil
@@ -789,6 +833,8 @@ func customerActions(value Booking) []string {
 		return []string{"VIEW_DISPUTE", "CONTACT_SUPPORT"}
 	case StatusCancelled, StatusDeclined:
 		return []string{"VIEW_REFUND", "BOOK_AGAIN"}
+	case StatusDeclineRequested:
+		return []string{"VIEW_REFUND_STATUS", "CONTACT_SUPPORT"}
 	default:
 		return []string{"VIEW_STATUS"}
 	}
@@ -834,10 +880,12 @@ func deterministicID(prefix, source string) string {
 	return prefix + "-" + hex.EncodeToString(digest[:8])
 }
 
-func deterministicOTP(bookingID string, issuedAt time.Time) string {
-	digest := sha256.Sum256([]byte(bookingID + "\x00" + issuedAt.UTC().Format(time.RFC3339Nano)))
-	value := int(digest[0])<<16 | int(digest[1])<<8 | int(digest[2])
-	return fmt.Sprintf("%06d", value%1000000)
+func secureStartOTP() (string, error) {
+	value, err := rand.Int(rand.Reader, big.NewInt(999999))
+	if err != nil {
+		return "", fmt.Errorf("generate service start code: %w", err)
+	}
+	return fmt.Sprintf("%06d", value.Int64()+1), nil
 }
 
 func containsFold(values []string, candidate string) bool {
@@ -860,6 +908,7 @@ func cloneHold(value SlotHold) SlotHold {
 }
 
 func cloneBooking(value Booking) Booking {
+	value.ServiceAddress = cloneServiceAddress(value.ServiceAddress)
 	value.Offering = cloneOffering(value.Offering)
 	value.Slot.AllowedActions = append([]string(nil), value.Slot.AllowedActions...)
 	value.Payment.AllowedActions = append([]string(nil), value.Payment.AllowedActions...)

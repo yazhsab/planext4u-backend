@@ -1,6 +1,7 @@
 package social
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"time"
@@ -68,7 +69,36 @@ func (service *Service) ProcessMedia(actor Actor, key, mediaID string, request P
 		value.State, value.ScanStatus = MediaRejected, "REJECTED"
 		value.BlurStatus, value.TranscodeStatus = "NOT_RUN", "NOT_RUN"
 	}
+	for _, content := range service.ephemeral {
+		if content.MediaJobID != mediaID || content.Status != "PENDING_REVIEW" {
+			continue
+		}
+		if request.Clean {
+			content.Status = "PUBLISHED"
+			ttl := 24 * time.Hour
+			if content.Kind == "REEL" {
+				ttl = 30 * 24 * time.Hour
+			}
+			content.ExpiresAt = service.clock().UTC().Add(ttl)
+			content.AllowedActions = []string{"HIGHLIGHT", "DELETE"}
+		} else {
+			content.Status = "TOMBSTONED"
+		}
+	}
 	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: value.ID}
+	if value.Kind == "VOICE" {
+		status := "REMOVED"
+		if request.Clean {
+			status = "DELIVERED"
+		}
+		for id, messages := range service.messages {
+			for index, message := range messages {
+				if message.VoiceMediaID == mediaID && message.Status == "PENDING_REVIEW" {
+					service.messages[id][index].Status = status
+				}
+			}
+		}
+	}
 	return cloneMedia(*value), false, nil
 }
 
@@ -137,7 +167,7 @@ func (service *Service) CreateEphemeral(actor Actor, key string, request CreateE
 	defer service.mu.Unlock()
 	media := service.mediaJobs[request.MediaJobID]
 	profile := service.profiles[actor.Subject]
-	if profile == nil || media == nil || media.OwnerID != actor.Subject || media.State != MediaReady || media.tenantID != actor.TenantID || media.country != actor.Country {
+	if profile == nil || media == nil || media.OwnerID != actor.Subject || (media.State != MediaReady && media.State != MediaQuarantined) || (kind == "REEL" && media.Kind != "VIDEO") || (kind == "STORY" && media.Kind != "IMAGE" && media.Kind != "VIDEO") || media.tenantID != actor.TenantID || media.country != actor.Country {
 		return EphemeralContent{}, false, ErrForbidden
 	}
 	scope := idempotencyScope(actor, "ephemeral", key)
@@ -157,6 +187,10 @@ func (service *Service) CreateEphemeral(actor Actor, key string, request CreateE
 		ID: "social-content-" + sequenceID(service.next()), Author: cloneProfile(*profile), Kind: kind,
 		MediaJobID: request.MediaJobID, MediaAssetID: media.AssetID, Caption: caption, Status: "PUBLISHED", ExpiresAt: now.Add(ttl),
 		AllowedActions: []string{"HIGHLIGHT", "DELETE"}, CreatedAt: now, tenantID: actor.TenantID, country: actor.Country,
+	}
+	if media.State == MediaQuarantined {
+		value.Status = "PENDING_REVIEW"
+		value.AllowedActions = []string{}
 	}
 	service.ephemeral[value.ID] = value
 	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: value.ID}
@@ -247,7 +281,7 @@ func (service *Service) CreateCollection(actor Actor, key, name string) (Collect
 		if previous.fingerprint != fingerprint {
 			return Collection{}, false, ErrIdempotencyConflict
 		}
-		return cloneCollection(*service.collections[previous.resourceID]), true, nil
+		return service.presentCollectionLocked(actor, *service.collections[previous.resourceID]), true, nil
 	}
 	now := service.clock().UTC()
 	value := &Collection{ID: "social-collection-" + sequenceID(service.next()), Name: name, PostIDs: []string{}, CreatedAt: now, UpdatedAt: now, ownerID: actor.Subject, tenantID: actor.TenantID, country: actor.Country}
@@ -263,7 +297,7 @@ func (service *Service) SetCollectionPost(actor Actor, key, collectionID, postID
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	collection, post := service.collections[collectionID], service.posts[postID]
-	if collection == nil || collection.ownerID != actor.Subject || post == nil || !service.canViewPostLocked(actor, post) {
+	if collection == nil || collection.ownerID != actor.Subject || collection.tenantID != actor.TenantID || collection.country != actor.Country {
 		return Collection{}, false, ErrNotFound
 	}
 	scope := idempotencyScope(actor, "collection-post:"+collectionID, key)
@@ -272,7 +306,10 @@ func (service *Service) SetCollectionPost(actor Actor, key, collectionID, postID
 		if previous.fingerprint != fingerprint {
 			return Collection{}, false, ErrIdempotencyConflict
 		}
-		return cloneCollection(*collection), true, nil
+		return service.presentCollectionLocked(actor, *collection), true, nil
+	}
+	if active && (post == nil || post.Status != PostPublished || !service.canViewPostLocked(actor, post)) {
+		return Collection{}, false, ErrNotFound
 	}
 	found := false
 	for _, id := range collection.PostIDs {
@@ -292,7 +329,7 @@ func (service *Service) SetCollectionPost(actor Actor, key, collectionID, postID
 	}
 	collection.UpdatedAt = service.clock().UTC()
 	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: collection.ID}
-	return cloneCollection(*collection), false, nil
+	return service.presentCollectionLocked(actor, *collection), false, nil
 }
 
 func (service *Service) OpenConversation(actor Actor, key, profileID string) (Conversation, bool, error) {
@@ -301,12 +338,20 @@ func (service *Service) OpenConversation(actor Actor, key, profileID string) (Co
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	if service.profiles[profileID] == nil || service.isBlockedLocked(actor.Subject, profileID) {
+	if service.recipientIdentity != nil {
+		if _, err := service.messagingEntryLocked(context.Background(), actor, profileID); err != nil {
+			return Conversation{}, false, err
+		}
+	}
+	if target := service.profiles[profileID]; target == nil || target.tenantID != actor.TenantID || target.country != actor.Country || service.isBlockedLocked(actor.Subject, profileID) {
 		return Conversation{}, false, ErrNotFound
 	}
 	pair := participantKey(actor.Subject, profileID)
 	for _, value := range service.conversations {
-		if participantKey(value.ParticipantIDs[0], value.ParticipantIDs[1]) == pair {
+		if value.tenantID == actor.TenantID && value.country == actor.Country && participantKey(value.ParticipantIDs[0], value.ParticipantIDs[1]) == pair {
+			if value.Status == "BLOCKED" {
+				value.Status, value.RequestedBy, value.UpdatedAt = "REQUESTED", actor.Subject, service.clock().UTC()
+			}
 			return presentConversation(actor.Subject, *value), true, nil
 		}
 	}
@@ -352,8 +397,11 @@ func (service *Service) AcceptConversation(actor Actor, key, conversationID stri
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.conversations[conversationID]
-	if value == nil || value.Status != "REQUESTED" || value.RequestedBy == actor.Subject || !member(actor.Subject, value.ParticipantIDs) {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || value.RequestedBy == actor.Subject || !member(actor.Subject, value.ParticipantIDs) {
 		return Conversation{}, false, ErrNotFound
+	}
+	if err := service.guardRecipientConversationLocked(actor, value); err != nil {
+		return Conversation{}, false, err
 	}
 	other := otherParticipant(actor.Subject, value.ParticipantIDs)
 	if service.isBlockedLocked(actor.Subject, other) {
@@ -362,6 +410,9 @@ func (service *Service) AcceptConversation(actor Actor, key, conversationID stri
 	scope := idempotencyScope(actor, "accept-conversation:"+conversationID, key)
 	if _, exists := service.idempotency[scope]; exists {
 		return presentConversation(actor.Subject, *value), true, nil
+	}
+	if value.Status != "REQUESTED" {
+		return Conversation{}, false, ErrNotFound
 	}
 	value.Status, value.UpdatedAt = "ACCEPTED", service.clock().UTC()
 	service.idempotency[scope] = idempotentResult{fingerprint: digest(conversationID), resourceID: value.ID}
@@ -376,13 +427,20 @@ func (service *Service) SendMessage(actor Actor, key, conversationID string, req
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	conversation := service.conversations[conversationID]
-	if conversation == nil || conversation.Status != "ACCEPTED" || !member(actor.Subject, conversation.ParticipantIDs) || service.isBlockedLocked(conversation.ParticipantIDs[0], conversation.ParticipantIDs[1]) {
+	if conversation == nil || conversation.tenantID != actor.TenantID || conversation.country != actor.Country || conversation.Status != "ACCEPTED" || !member(actor.Subject, conversation.ParticipantIDs) || service.isBlockedLocked(conversation.ParticipantIDs[0], conversation.ParticipantIDs[1]) {
 		return DirectMessage{}, false, ErrForbidden
 	}
+	if err := service.guardRecipientConversationLocked(actor, conversation); err != nil {
+		return DirectMessage{}, false, err
+	}
+	messageStatus := "DELIVERED"
 	if request.VoiceMediaID != "" {
 		media := service.mediaJobs[request.VoiceMediaID]
-		if media == nil || media.OwnerID != actor.Subject || media.Kind != "VOICE" || media.State != MediaReady {
+		if media == nil || media.OwnerID != actor.Subject || media.Kind != "VOICE" || (media.State != MediaReady && media.State != MediaQuarantined) || !media.RetentionUntil.After(service.clock().UTC()) {
 			return DirectMessage{}, false, ErrForbidden
+		}
+		if media.State == MediaQuarantined {
+			messageStatus = "PENDING_REVIEW"
 		}
 	}
 	scope := idempotencyScope(actor, "message:"+conversationID, key)
@@ -397,7 +455,7 @@ func (service *Service) SendMessage(actor Actor, key, conversationID string, req
 			}
 		}
 	}
-	value := DirectMessage{ID: "social-message-" + sequenceID(service.next()), ConversationID: conversationID, SenderID: actor.Subject, Body: body, VoiceMediaID: request.VoiceMediaID, Status: "DELIVERED", CreatedAt: service.clock().UTC(), tenantID: actor.TenantID, country: actor.Country}
+	value := DirectMessage{ID: "social-message-" + sequenceID(service.next()), ConversationID: conversationID, SenderID: actor.Subject, Body: body, VoiceMediaID: request.VoiceMediaID, Status: messageStatus, CreatedAt: service.clock().UTC(), tenantID: actor.TenantID, country: actor.Country}
 	service.messages[conversationID] = append(service.messages[conversationID], value)
 	conversation.UpdatedAt = value.CreatedAt
 	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: value.ID}
@@ -411,10 +469,19 @@ func (service *Service) Messages(actor Actor, conversationID string) ([]DirectMe
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	conversation := service.conversations[conversationID]
-	if conversation == nil || conversation.Status != "ACCEPTED" || !member(actor.Subject, conversation.ParticipantIDs) {
+	if conversation == nil || conversation.tenantID != actor.TenantID || conversation.country != actor.Country || conversation.Status != "ACCEPTED" || !member(actor.Subject, conversation.ParticipantIDs) {
 		return nil, ErrNotFound
 	}
-	return append([]DirectMessage(nil), service.messages[conversationID]...), nil
+	if service.isBlockedLocked(conversation.ParticipantIDs[0], conversation.ParticipantIDs[1]) {
+		return nil, ErrNotFound
+	}
+	values := []DirectMessage{}
+	for _, message := range service.messages[conversationID] {
+		if message.Status == "DELIVERED" || message.Status == "READ" || message.SenderID == actor.Subject {
+			values = append(values, message)
+		}
+	}
+	return values, nil
 }
 
 func (service *Service) SetPresence(actor Actor, request PresenceRequest) (Presence, error) {
@@ -487,12 +554,36 @@ func (service *Service) SignalCall(actor Actor, callID string, request SignalReq
 	if value != nil {
 		conversation = service.conversations[value.ConversationID]
 	}
-	if value == nil || conversation == nil || !member(actor.Subject, conversation.ParticipantIDs) || !service.clock().UTC().Before(value.ExpiresAt) {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || conversation == nil || conversation.Status != "ACCEPTED" || len(conversation.ParticipantIDs) != 2 || !member(actor.Subject, conversation.ParticipantIDs) || service.isBlockedLocked(conversation.ParticipantIDs[0], conversation.ParticipantIDs[1]) || !service.clock().UTC().Before(value.ExpiresAt) {
 		return CallSession{}, ErrForbidden
+	}
+	if value.Status == "ENDED" {
+		return CallSession{}, ErrConflict
+	}
+	if typeName == "OFFER" {
+		if actor.Subject != value.InitiatorID {
+			return CallSession{}, ErrForbidden
+		}
+		if value.offerSeen {
+			return CallSession{}, ErrConflict
+		}
+		value.offerSeen = true
+	}
+	if typeName == "ANSWER" {
+		if actor.Subject == value.InitiatorID {
+			return CallSession{}, ErrForbidden
+		}
+		if !value.offerSeen || value.answerSeen {
+			return CallSession{}, ErrConflict
+		}
+		value.answerSeen = true
+	}
+	if typeName == "ICE" && !value.offerSeen {
+		return CallSession{}, ErrConflict
 	}
 	value.SignalCount++
 	if typeName == "ANSWER" {
-		value.Status = "CONNECTED"
+		value.Status = "ANSWERED"
 	}
 	if typeName == "END" {
 		value.Status = "ENDED"
@@ -509,7 +600,7 @@ func cloneEphemeral(value EphemeralContent) EphemeralContent {
 }
 
 func cloneCollection(value Collection) Collection {
-	value.PostIDs = append([]string(nil), value.PostIDs...)
+	value.PostIDs = append([]string{}, value.PostIDs...)
 	return value
 }
 

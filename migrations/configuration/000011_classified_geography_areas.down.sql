@@ -1,0 +1,4 @@
+SET ROLE planext4u_configuration_owner;
+DROP VIEW configuration.classified_geography_options,configuration.classified_city_geography;
+DROP TABLE configuration.classified_geo_commands,configuration.city_district_assignments,configuration.geography_areas;
+RESET ROLE;

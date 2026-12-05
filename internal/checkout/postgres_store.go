@@ -40,8 +40,12 @@ type stateStore interface {
 // side effects remain owned by their service schemas; this store retains the
 // durable links needed to resume/finalize those workflows after a restart.
 type PostgresStore struct {
-	pool  *pgxpool.Pool
-	clock func() time.Time
+	promotions  PromotionAuthority
+	newActivity bool
+	qcommerce   QCommerceAuthority
+	geography   GeographyAuthority
+	pool        *pgxpool.Pool
+	clock       func() time.Time
 }
 
 func NewPostgresStore(pool *pgxpool.Pool, clock func() time.Time) (*PostgresStore, error) {
@@ -52,12 +56,27 @@ func NewPostgresStore(pool *pgxpool.Pool, clock func() time.Time) (*PostgresStor
 }
 
 func (store *PostgresStore) Ready(ctx context.Context) error {
+	if store.promotions != nil {
+		if e := store.promotions.ReaderReady(ctx); e != nil {
+			return e
+		}
+	}
+	if store.newActivity {
+		if e := store.newActivityReady(ctx); e != nil {
+			return e
+		}
+	}
 	var ready bool
 	if err := store.pool.QueryRow(ctx, `
 		SELECT to_regclass('commerce.checkout_commands') IS NOT NULL
 		   AND to_regclass('commerce.checkout_processes') IS NOT NULL
 		   AND to_regclass('commerce.checkout_quotes') IS NOT NULL
-		   AND to_regclass('commerce.customer_addresses') IS NOT NULL`).Scan(&ready); err != nil {
+		   AND to_regclass('commerce.checkout_place_intents') IS NOT NULL
+		   AND to_regclass('commerce.wallet_refill_intents') IS NOT NULL
+		   AND to_regclass('commerce.customer_addresses') IS NOT NULL
+		   AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='commerce' AND table_name='checkout_processes' AND column_name='recovery_next_at')
+		   AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='commerce' AND table_name='checkout_commands' AND column_name='address_replay_retired_at')
+		   AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='commerce' AND table_name='checkout_quotes' AND column_name='address_retired_at')`).Scan(&ready); err != nil {
 		return fmt.Errorf("check checkout schema readiness: %w", err)
 	}
 	if !ready {
@@ -77,6 +96,7 @@ func (store *PostgresStore) Addresses(scope Scope) ([]Address, error) {
 		       COALESCE(latitude,0),COALESCE(longitude,0),serviceable,is_default,revision
 		FROM commerce.customer_addresses
 		WHERE tenant_id=$1 AND country=$2 AND customer_identity_id=$3 AND active
+		  AND NOT commerce.saved_address_erased(tenant_id,country,customer_identity_id)
 		ORDER BY is_default DESC,id`, scope.TenantID, scope.Country, scope.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("load checkout addresses: %w", err)
@@ -264,7 +284,9 @@ func (store *PostgresStore) Quote(scope Scope, id string) (Quote, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), checkoutStoreTimeout)
 	defer cancel()
 	var payload []byte
-	err := store.pool.QueryRow(ctx, `SELECT snapshot FROM commerce.checkout_quotes WHERE id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4`, id, scope.TenantID, scope.Country, scope.CustomerID).Scan(&payload)
+	err := store.pool.QueryRow(ctx, `SELECT snapshot FROM commerce.checkout_quotes
+		WHERE id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4 AND address_retired_at IS NULL
+		  AND NOT commerce.saved_address_erased(tenant_id,country,customer_identity_id)`, id, scope.TenantID, scope.Country, scope.CustomerID).Scan(&payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Quote{}, false, nil
 	}
@@ -308,6 +330,9 @@ func (store *PostgresStore) SaveQuote(scope Scope, key, fingerprint string, valu
 	} else if found {
 		replay.scope = scope
 		return replay, true, nil
+	}
+	if err := store.authorizeNewActivity(ctx, tx, scope, value); err != nil {
+		return Quote{}, false, err
 	}
 	if !checkoutUUID(value.cartID) {
 		return Quote{}, false, ErrInvalidRequest
@@ -365,8 +390,8 @@ func (store *PostgresStore) SavePlace(scope Scope, key, fingerprint string, valu
 	now := store.clock().UTC()
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO commerce.checkout_processes
-			(payment_id,tenant_id,country,customer_identity_id,process_type,reservation_id,order_id,wallet_debit_id,created_at)
-		VALUES ($1,$2,$3,$4,'CHECKOUT',$5,$6,$7,$8)
+			(payment_id,tenant_id,country,customer_identity_id,process_type,reservation_id,order_id,wallet_debit_id,created_at,recovery_next_at)
+		VALUES ($1,$2,$3,$4,'CHECKOUT',$5,$6,$7,$8,$8)
 		ON CONFLICT (payment_id) DO NOTHING`, value.Payment.ID, scope.TenantID, scope.Country, scope.CustomerID,
 		checkoutProcess.reservationID, checkoutProcess.orderID, nullableUUID(checkoutProcess.walletDebitID), now); err != nil {
 		return PlaceResult{}, false, fmt.Errorf("insert checkout process: %w", err)
@@ -408,12 +433,12 @@ func (store *PostgresStore) SaveRefill(scope Scope, key, fingerprint string, val
 	} else if found {
 		return replay, true, nil
 	}
-	offer, _ := json.Marshal(refill.offer)
+	offer, _ := json.Marshal(storedRefillOffer{RefillOffer: refill.offer, ExpiresAfterNanos: refill.offer.ExpiresAfter})
 	now := store.clock().UTC()
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO commerce.checkout_processes
-			(payment_id,tenant_id,country,customer_identity_id,process_type,refill_offer,created_at)
-		VALUES ($1,$2,$3,$4,'WALLET_REFILL',$5::jsonb,$6)
+			(payment_id,tenant_id,country,customer_identity_id,process_type,refill_offer,created_at,recovery_next_at)
+		VALUES ($1,$2,$3,$4,'WALLET_REFILL',$5::jsonb,$6,$6)
 		ON CONFLICT (payment_id) DO NOTHING`, value.Payment.ID, scope.TenantID, scope.Country, scope.CustomerID, offer, now); err != nil {
 		return WalletRefillResult{}, false, fmt.Errorf("insert wallet refill process: %w", err)
 	}
@@ -440,7 +465,17 @@ func (store *PostgresStore) Refill(paymentID string) (refillProcess, bool, error
 	if err != nil || !found || kind != "WALLET_REFILL" {
 		return refillProcess{}, false, err
 	}
-	return refillProcess{scope: value.scope, offer: offer}, true, nil
+	var expiry *time.Time
+	ctx, cancel := context.WithTimeout(context.Background(), checkoutStoreTimeout)
+	defer cancel()
+	if err := store.pool.QueryRow(ctx, `SELECT refill_credit_expires_at FROM commerce.checkout_processes WHERE payment_id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4 AND process_type='WALLET_REFILL'`, paymentID, value.scope.TenantID, value.scope.Country, value.scope.CustomerID).Scan(&expiry); err != nil {
+		return refillProcess{}, false, err
+	}
+	refill := refillProcess{scope: value.scope, offer: offer}
+	if expiry != nil {
+		refill.creditExpiresAt = *expiry
+	}
+	return refill, true, nil
 }
 
 func (store *PostgresStore) loadProcess(paymentID string) (process, string, wallet.RefillOffer, bool, error) {
@@ -475,11 +510,12 @@ func (store *PostgresStore) loadProcess(paymentID string) (process, string, wall
 	if debitID != nil {
 		value.walletDebitID = *debitID
 	}
-	var offer wallet.RefillOffer
-	if len(offerPayload) > 0 && json.Unmarshal(offerPayload, &offer) != nil {
+	var storedOffer storedRefillOffer
+	if len(offerPayload) > 0 && json.Unmarshal(offerPayload, &storedOffer) != nil {
 		return process{}, "", wallet.RefillOffer{}, false, fmt.Errorf("decode wallet refill process: %w", ErrInvalidRequest)
 	}
-	return value, kind, offer, true, nil
+	storedOffer.RefillOffer.ExpiresAfter = storedOffer.ExpiresAfterNanos
+	return value, kind, storedOffer.RefillOffer, true, nil
 }
 
 func (store *PostgresStore) loadRawCommand(scope Scope, commandType, key, fingerprint string) ([]byte, bool, error) {
@@ -487,15 +523,24 @@ func (store *PostgresStore) loadRawCommand(scope Scope, commandType, key, finger
 	defer cancel()
 	var storedFingerprint string
 	var payload []byte
+	var retired bool
 	err := store.pool.QueryRow(ctx, `
-		SELECT request_fingerprint,response_payload FROM commerce.checkout_commands
+		SELECT request_fingerprint,response_payload,address_replay_retired_at IS NOT NULL OR
+		  (command_type IN ('ADDRESS_CREATE','ADDRESS_UPDATE','QUOTE') AND commerce.saved_address_erased(tenant_id,country,customer_identity_id))
+		FROM commerce.checkout_commands
 		WHERE tenant_id=$1 AND country=$2 AND customer_identity_id=$3 AND command_type=$4 AND idempotency_key=$5`,
-		scope.TenantID, scope.Country, scope.CustomerID, commandType, key).Scan(&storedFingerprint, &payload)
+		scope.TenantID, scope.Country, scope.CustomerID, commandType, key).Scan(&storedFingerprint, &payload, &retired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("load checkout command: %w", err)
+	}
+	if retired {
+		if commandType == "QUOTE" {
+			return nil, false, ErrQuoteExpired
+		}
+		return nil, false, ErrAddressNotFound
 	}
 	if storedFingerprint != checkoutFingerprint(fingerprint) {
 		return nil, false, ErrIdempotencyConflict
@@ -509,7 +554,8 @@ type checkoutAddressQuerier interface {
 
 func loadCheckoutAddress(ctx context.Context, querier checkoutAddressQuerier, scope Scope, id string, lock bool) (Address, bool, error) {
 	query := `SELECT id::text,label,line1,line2,postal_code,locality,COALESCE(latitude,0),COALESCE(longitude,0),serviceable,is_default,revision
-		FROM commerce.customer_addresses WHERE id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4 AND active`
+		FROM commerce.customer_addresses WHERE id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4 AND active
+		  AND NOT commerce.saved_address_erased(tenant_id,country,customer_identity_id)`
 	if lock {
 		query += ` FOR UPDATE`
 	}
@@ -548,15 +594,24 @@ func loadCheckoutCommand[T any](ctx context.Context, tx pgx.Tx, scope Scope, com
 	var zero T
 	var storedFingerprint string
 	var payload []byte
+	var retired bool
 	err := tx.QueryRow(ctx, `
-		SELECT request_fingerprint,response_payload FROM commerce.checkout_commands
+		SELECT request_fingerprint,response_payload,address_replay_retired_at IS NOT NULL OR
+		  (command_type IN ('ADDRESS_CREATE','ADDRESS_UPDATE','QUOTE') AND commerce.saved_address_erased(tenant_id,country,customer_identity_id))
+		FROM commerce.checkout_commands
 		WHERE tenant_id=$1 AND country=$2 AND customer_identity_id=$3 AND command_type=$4 AND idempotency_key=$5`,
-		scope.TenantID, scope.Country, scope.CustomerID, commandType, key).Scan(&storedFingerprint, &payload)
+		scope.TenantID, scope.Country, scope.CustomerID, commandType, key).Scan(&storedFingerprint, &payload, &retired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return zero, false, nil
 	}
 	if err != nil {
 		return zero, false, fmt.Errorf("load checkout command: %w", err)
+	}
+	if retired {
+		if commandType == "QUOTE" {
+			return zero, false, ErrQuoteExpired
+		}
+		return zero, false, ErrAddressNotFound
 	}
 	if storedFingerprint != checkoutFingerprint(fingerprint) {
 		return zero, false, ErrIdempotencyConflict

@@ -1,0 +1,37 @@
+{
+  "calculated_with": "Python hashlib over documented existing fixed-order UTC claim JSON independently of Go and SQL",
+  "publisher_claims": {
+    "scope": {
+      "tenant_id": "tenant-a",
+      "country_code": "IN",
+      "provider": "ADMOB",
+      "publisher_id": "pub-123",
+      "settlement_account_id": "settlement-alias-a"
+    },
+    "authority_id": "publisher-remittances",
+    "reference": "split-adjustment-351",
+    "currency": "INR",
+    "amount_minor": 3200,
+    "finalized_at": "2025-11-20T10:15:00.123456789Z",
+    "original_remittance_reference": "remittance-split-349"
+  },
+  "publisher_sha256": "8d774b75a8e0d46c46489b645d4d65ac31e24c6e449684fd9b30728480f39ae0",
+  "bank_claims": {
+    "scope": {
+      "tenant_id": "tenant-a",
+      "country_code": "IN",
+      "provider": "ADMOB",
+      "publisher_id": "pub-123",
+      "settlement_account_id": "settlement-alias-a"
+    },
+    "authority_id": "bank-credits",
+    "reference": "split-debit-351",
+    "currency": "INR",
+    "amount_minor": 3200,
+    "remittance_authority_id": "publisher-remittances",
+    "remittance_reference": "split-adjustment-351",
+    "settled_at": "2025-11-20T11:15:00.987654321Z",
+    "original_bank_movement_reference": "credit-split-a"
+  },
+  "bank_sha256": "3408bf401b080ea955cabdba066675a0dd24ee807e785949d845d00166f5fd9a"
+}

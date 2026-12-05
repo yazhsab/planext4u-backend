@@ -38,6 +38,8 @@ func TestPostgresOrderLifecycleReplayNotificationsAndIsolation(t *testing.T) {
 		"../../migrations/platform/000003_transaction_roles.up.sql",
 		"../../migrations/ordering/000001_ordering.up.sql",
 		"../../migrations/ordering/000002_durable_lifecycle.up.sql",
+		"../../migrations/ordering/000003_rejection_compensation.up.sql",
+		"../../migrations/ordering/000004_merchant_shipments.up.sql", "../../migrations/ordering/000005_return_recovery.up.sql", "../../migrations/ordering/000006_cancellation_recovery.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -136,6 +138,49 @@ func TestPostgresOrderLifecycleReplayNotificationsAndIsolation(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM ordering.notification_intents WHERE order_id=$1`, created.ID).Scan(&intentCount); err != nil || intentCount != 2 {
 		t.Fatalf("notification rows=%d err=%v", intentCount, err)
 	}
+	rejectedOrder, _, err := restarted.Create(scope, "order-rejection-durable-001", orderSnapshot(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `CREATE FUNCTION ordering.reject_test_compensation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated intent failure'; END $$; CREATE TRIGGER reject_test_compensation BEFORE INSERT ON ordering.rejection_compensations FOR EACH ROW EXECUTE FUNCTION ordering.reject_test_compensation()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = restarted.Transition(scope, "reject-atomic-failure-001", rejectedOrder.ID, rejectedOrder.Revision, StatusRejected, "VENDOR", "Vendor cannot fulfill"); err == nil {
+		t.Fatal("rejection escaped without compensation intent")
+	}
+	if current, err := restarted.Get(scope, rejectedOrder.ID); err != nil || current.Status != StatusPlaced || current.Revision != rejectedOrder.Revision {
+		t.Fatalf("failed intent changed source: %+v %v", current, err)
+	}
+	if _, err = pool.Exec(ctx, `DROP TRIGGER reject_test_compensation ON ordering.rejection_compensations; DROP FUNCTION ordering.reject_test_compensation()`); err != nil {
+		t.Fatal(err)
+	}
+	rejectedOrder, _, err = restarted.Transition(scope, "reject-durable-intent-001", rejectedOrder.ID, rejectedOrder.Revision, StatusRejected, "VENDOR", "Vendor cannot fulfill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, found, err := restarted.ClaimRejection(ctx)
+	if err != nil || !found || first.OrderID != rejectedOrder.ID || first.Scope != scope {
+		t.Fatalf("rejection claim: %+v %v", first, err)
+	}
+	afterRestart, _ := NewPostgresService(pool, func() time.Time { return now })
+	if _, found, err := afterRestart.ClaimRejection(ctx); err != nil || found {
+		t.Fatalf("live lease stolen: %v", err)
+	}
+	now = now.Add(61 * time.Second)
+	recovered, found, err := afterRestart.ClaimRejection(ctx)
+	if err != nil || !found || recovered.Attempts != 2 || recovered.Token == first.Token {
+		t.Fatalf("crash lease recovery: %+v %v", recovered, err)
+	}
+	if err := afterRestart.FinishRejection(ctx, first, true); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale lease ack accepted: %v", err)
+	}
+	if err := afterRestart.FinishRejection(ctx, recovered, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := afterRestart.ClaimRejection(ctx); err != nil || found {
+		t.Fatalf("completed intent repeated: %v", err)
+	}
+
 }
 
 type postgresOrderNotifier struct {

@@ -191,7 +191,7 @@ func (service *PostgresService) transition(scope Scope, reservationID string, ta
 	}
 	now := service.clock().UTC()
 	if !value.ExpiresAt.After(now) {
-		if err := restorePostgresStock(ctx, tx, scope, value.Lines, now); err != nil {
+		if err := restoreReservationStock(ctx, tx, scope, value, value.Lines, now); err != nil {
 			return Reservation{}, err
 		}
 		value.State, value.UpdatedAt = StateReleased, now
@@ -207,7 +207,7 @@ func (service *PostgresService) transition(scope Scope, reservationID string, ta
 		return Reservation{}, ErrInvalidTransition
 	}
 	if target == StateReleased {
-		if err := restorePostgresStock(ctx, tx, scope, value.Lines, now); err != nil {
+		if err := restoreReservationStock(ctx, tx, scope, value, value.Lines, now); err != nil {
 			return Reservation{}, err
 		}
 	}
@@ -264,7 +264,7 @@ func (service *PostgresService) Restock(scope Scope, idempotencyKey, reservation
 		}
 	}
 	now := service.clock().UTC()
-	if err := restorePostgresStock(ctx, tx, scope, normalized, now); err != nil {
+	if err := restoreReservationStock(ctx, tx, scope, value, normalized, now); err != nil {
 		return Reservation{}, false, err
 	}
 	for _, line := range normalized {
@@ -354,7 +354,7 @@ func (service *PostgresService) expireBatch(limit int) (int, error) {
 			}
 			return 0, err
 		}
-		if err := restorePostgresStock(ctx, tx, scope, value.Lines, now); err != nil {
+		if err := restoreReservationStock(ctx, tx, scope, value, value.Lines, now); err != nil {
 			return 0, err
 		}
 		value.State, value.UpdatedAt = StateReleased, now
@@ -410,6 +410,11 @@ func loadPostgresReservation(ctx context.Context, querier inventoryQuerier, scop
 	}
 	if err := rows.Err(); err != nil {
 		return Reservation{}, false, fmt.Errorf("iterate inventory reservation lines: %w", err)
+	}
+	rows.Close()
+	value.FacilityID, err = loadFacilitySource(ctx, querier, scope, value.ID)
+	if err != nil {
+		return Reservation{}, false, err
 	}
 	return value, true, nil
 }

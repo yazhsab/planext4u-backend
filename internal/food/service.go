@@ -155,6 +155,9 @@ func (service *Service) SetCart(actor Actor, key string, request CartRequest) (C
 }
 
 func (service *Service) CreateOrder(actor Actor, key string, request CreateOrderRequest) (Order, bool, error) {
+	if hasFoodTenderRequest(request) {
+		return Order{}, false, ErrInvalidRequest
+	}
 	if !validActor(actor) || !hasRole(actor, "CUSTOMER") || !validKey(key) || !safeID(request.CartID) || (request.PaymentMethod != "WALLET" && request.PaymentMethod != "RAZORPAY" && request.PaymentMethod != "PAYSTACK") {
 		return Order{}, false, ErrInvalidRequest
 	}
@@ -284,7 +287,7 @@ func (service *Service) RestaurantTransition(actor Actor, key, orderID string, r
 }
 
 func (service *Service) DispatchTransition(actor Actor, key, orderID string, revision int64, status OrderStatus) (Order, bool, error) {
-	if !validActor(actor) || !hasAnyRole(actor, "DISPATCH", "RIDER", "OPS_ADMIN", "SUPER_ADMIN") || !validKey(key) {
+	if !validActor(actor) || !hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN") || !validKey(key) {
 		return Order{}, false, ErrForbidden
 	}
 	service.mu.Lock()
@@ -382,7 +385,7 @@ func (service *Service) authorizeOrder(actor Actor, value *Order) error {
 	if hasRole(actor, "RESTAURANT_VENDOR") && service.restaurants[value.RestaurantID].OwnerID == actor.Subject {
 		return nil
 	}
-	if hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN", "RIDER") {
+	if hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN") {
 		return nil
 	}
 	return ErrForbidden
@@ -493,7 +496,11 @@ func cloneMenuItem(value MenuItem) MenuItem {
 func cloneLines(values []CartLine) []CartLine {
 	result := append([]CartLine(nil), values...)
 	for index := range result {
-		result[index].Options = append([]PricedOption(nil), values[index].Options...)
+		// The purchased snapshot distinguishes an empty selection from null.
+		// Preserve its representation as well as copying option contents.
+		if values[index].Options != nil {
+			result[index].Options = append([]PricedOption{}, values[index].Options...)
+		}
 	}
 	return result
 }

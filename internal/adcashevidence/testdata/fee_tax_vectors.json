@@ -1,0 +1,78 @@
+{
+  "statement": {
+    "scope": {
+      "tenant_id": "tenant-a",
+      "country_code": "IN",
+      "provider": "ADMOB",
+      "publisher_id": "pub-123",
+      "settlement_account_id": "settlement-alias-a"
+    },
+    "authority_id": "publisher-remittances",
+    "reference": "fee-tax-statement-352",
+    "currency": "INR",
+    "original": {
+      "kind": "NETTED_DEPOSIT",
+      "publisher_authority_id": "publisher-remittances",
+      "publisher_reference": "original-ad-netted-351",
+      "publisher_evidence_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "account_authority_id": "bank-credits",
+      "account_reference": "bank-credit-351",
+      "account_evidence_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "cash_amount_minor": 500000,
+      "accounting_amount_minor": 550000,
+      "credit_count": 1,
+      "publisher_finalized_at": "2026-11-01T06:00:00.000000789Z",
+      "account_finalized_at": "2026-11-01T07:00:00.000000321Z"
+    },
+    "gross_amount_minor": 556360,
+    "charges": [
+      {
+        "reference": "fee-a",
+        "kind": "FEE",
+        "treatment": "EXPENSE",
+        "document_reference": "provider-fee-invoice",
+        "amount_minor": 2000,
+        "assessed_at": "2026-11-01T05:00:00Z"
+      },
+      {
+        "reference": "gst-b",
+        "kind": "TAX",
+        "treatment": "EXPENSE",
+        "document_reference": "tax-cost-evidence",
+        "tax_jurisdiction": "IN",
+        "amount_minor": 360,
+        "assessed_at": "2026-11-01T05:30:00Z"
+      },
+      {
+        "reference": "withholding-c",
+        "kind": "TAX",
+        "treatment": "RECOVERABLE_ASSET",
+        "document_reference": "verified-withholding-document",
+        "tax_jurisdiction": "IN",
+        "amount_minor": 4000,
+        "assessed_at": "2026-11-01T05:45:00Z"
+      }
+    ],
+    "finalized_at": "2026-11-01T08:00:00.123456789Z"
+  },
+  "statement_sha256": "f2523d9509bf895e45e89953e1e31e47545b53b20199bc86c432764496f7c040",
+  "confirmation": {
+    "scope": {
+      "tenant_id": "tenant-a",
+      "country_code": "IN",
+      "provider": "ADMOB",
+      "publisher_id": "pub-123",
+      "settlement_account_id": "settlement-alias-a"
+    },
+    "authority_id": "bank-credits",
+    "reference": "fee-tax-confirmation-352",
+    "publisher_authority_id": "publisher-remittances",
+    "statement_reference": "fee-tax-statement-352",
+    "statement_evidence_sha256": "f2523d9509bf895e45e89953e1e31e47545b53b20199bc86c432764496f7c040",
+    "accounting_policy_reference": "india-accounting-policy-2026-01",
+    "recognition_basis": "NET_SETTLED_CASH",
+    "currency": "INR",
+    "confirmed_at": "2026-11-01T09:00:00.987654321Z"
+  },
+  "confirmation_sha256": "804e7fd6f5ee93e5cbb1b2767d11225c98cfe35e1f4e9eaa070e286e52ea0adb"
+}

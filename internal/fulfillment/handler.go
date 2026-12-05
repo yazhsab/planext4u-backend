@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yazhsab/planext4u-backend/internal/bankverification"
+	"github.com/yazhsab/planext4u-backend/internal/media"
+	"github.com/yazhsab/planext4u-backend/internal/settlementsource"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -16,6 +20,7 @@ type Application interface {
 	ReviewRider(Actor, string, string, int64, bool, string) (RiderProfile, bool, error)
 	StartDuty(Actor, string, string) (DutySession, bool, error)
 	EndDuty(Actor, string, int64) (DutySession, bool, error)
+	EndDutyForSession(Actor, string, string, int64) (DutySession, bool, error)
 	Duty(Actor) (DutySession, error)
 	SeedTask(Actor, TaskSeed) (DeliveryTask, error)
 	OfferTask(Actor, string, string, int64) (DeliveryTask, bool, error)
@@ -23,10 +28,13 @@ type Application interface {
 	AcceptOffer(Actor, string, string, int64) (DeliveryTask, bool, error)
 	DeclineOffer(Actor, string, string, int64, OfferDeclineRequest) (OfferDecline, bool, error)
 	UpdateLocation(Actor, string, LocationUpdate) (RiderLocation, bool, error)
+	UpdateLocationForDuty(Actor, string, string, LocationUpdate) (RiderLocation, bool, error)
 	Location(Actor, string) (RiderLocation, error)
 	MarkPickedUp(Actor, string, string, int64) (DeliveryTask, bool, error)
 	CompleteDelivery(Actor, string, string, int64, CompletionRequest) (DeliveryTask, bool, error)
+	RecoverDeliveryCompletion(Actor, string, string, int64) (DeliveryCompletionRecovery, error)
 	Tasks(Actor) ([]DeliveryTask, error)
+	RiderTasksByID(Actor, string) ([]DeliveryTask, error)
 	Reassign(Actor, string, string, int64, string) (DeliveryTask, bool, error)
 	RecoverOffline(Actor, []OfflineCommand) ([]OfflineResult, error)
 	Conversation(Actor, string) (Conversation, error)
@@ -57,17 +65,21 @@ func NewHandler(service Application) (http.Handler, error) {
 	handler := &Handler{service: service}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/rider/applications", handler.registerRider)
+	mux.HandleFunc("POST /v1/rider/application/resubmission", handler.resubmitRider)
 	mux.HandleFunc("GET /v1/rider/profile", handler.rider)
 	mux.HandleFunc("POST /v1/rider/applications/{rider_id}/review", handler.reviewRider)
 	mux.HandleFunc("POST /v1/rider/duty/start", handler.startDuty)
 	mux.HandleFunc("GET /v1/rider/duty", handler.duty)
 	mux.HandleFunc("POST /v1/rider/duty/end", handler.endDuty)
+	mux.HandleFunc("POST /v1/rider/duties/{duty_id}/end", handler.endDuty)
+	mux.HandleFunc("POST /v1/rider/duties/{duty_id}/location", handler.location)
 	mux.HandleFunc("GET /v1/rider/offers", handler.offers)
 	mux.HandleFunc("POST /v1/rider/offers/{offer_id}/decline", handler.decline)
 	mux.HandleFunc("GET /v1/rider/tasks", handler.tasks)
 	mux.HandleFunc("POST /v1/rider/tasks/{task_id}/accept", handler.accept)
 	mux.HandleFunc("POST /v1/rider/tasks/{task_id}/pickup", handler.pickup)
 	mux.HandleFunc("POST /v1/rider/tasks/{task_id}/completion", handler.complete)
+	mux.HandleFunc("GET /v1/rider/tasks/{task_id}/completion", handler.recoverCompletion)
 	mux.HandleFunc("POST /v1/rider/location", handler.location)
 	mux.HandleFunc("GET /v1/rider/locations/{rider_id}", handler.getLocation)
 	mux.HandleFunc("POST /v1/rider/offline-recovery", handler.offlineRecovery)
@@ -76,6 +88,8 @@ func NewHandler(service Application) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/dispatch/tasks/{task_id}/reassign", handler.reassign)
 	mux.HandleFunc("POST /v1/dispatch/stale-assignment-sweep", handler.sweep)
 	mux.HandleFunc("GET /v1/order-chats/{order_id}", handler.conversation)
+	mux.HandleFunc("GET /v1/orders/{order_id}/shipments/{shipment_id}/conversation", handler.shipmentConversation)
+	mux.HandleFunc("GET /v1/orders/{order_id}/shipments/{shipment_id}/tracking", handler.shipmentTracking)
 	mux.HandleFunc("POST /v1/order-chats/{conversation_id}/messages", handler.sendMessage)
 	mux.HandleFunc("POST /v1/order-chats/{conversation_id}/messages/{message_id}/receipts", handler.receipt)
 	mux.HandleFunc("POST /v1/order-chats/{conversation_id}/block", handler.blockConversation)
@@ -181,7 +195,15 @@ func (handler *Handler) endDuty(writer http.ResponseWriter, request *http.Reques
 	if !ok {
 		return
 	}
-	value, replay, err := handler.service.EndDuty(actor, request.Header.Get("Idempotency-Key"), revision)
+	key := request.Header.Get("Idempotency-Key")
+	var value DutySession
+	var replay bool
+	var err error
+	if dutyID := request.PathValue("duty_id"); dutyID != "" {
+		value, replay, err = handler.service.EndDutyForSession(actor, key, dutyID, revision)
+	} else {
+		value, replay, err = handler.service.EndDuty(actor, key, revision)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -207,7 +229,21 @@ func (handler *Handler) tasks(writer http.ResponseWriter, request *http.Request)
 	if !ok {
 		return
 	}
-	values, err := handler.service.Tasks(actor)
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		handler.problem(writer, request, ErrInvalidRequest)
+		return
+	}
+	var values []DeliveryTask
+	if ids, exact := query["task_id"]; exact {
+		if len(ids) != 1 || !canonicalRiderTaskID(ids[0]) {
+			handler.problem(writer, request, ErrInvalidRequest)
+			return
+		}
+		values, err = handler.service.RiderTasksByID(actor, ids[0])
+	} else {
+		values, err = handler.service.Tasks(actor)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -275,6 +311,24 @@ func (handler *Handler) complete(writer http.ResponseWriter, request *http.Reque
 	writeTask(writer, http.StatusOK, value, replay)
 }
 
+func (handler *Handler) recoverCompletion(writer http.ResponseWriter, request *http.Request) {
+	actor, ok := fulfillmentActorFromRequest(writer, request)
+	if !ok {
+		return
+	}
+	revision, err := fulfillmentRevision(request.Header.Get("If-Match"))
+	if err != nil {
+		handler.problem(writer, request, err)
+		return
+	}
+	value, err := handler.service.RecoverDeliveryCompletion(actor, request.Header.Get("Completion-Command-Key"), request.PathValue("task_id"), revision)
+	if err != nil {
+		handler.problem(writer, request, err)
+		return
+	}
+	writeFulfillmentJSON(writer, http.StatusOK, value)
+}
+
 func (handler *Handler) location(writer http.ResponseWriter, request *http.Request) {
 	actor, ok := fulfillmentActorFromRequest(writer, request)
 	if !ok {
@@ -284,7 +338,15 @@ func (handler *Handler) location(writer http.ResponseWriter, request *http.Reque
 	if !decodeFulfillmentJSON(writer, request, &input) {
 		return
 	}
-	value, replay, err := handler.service.UpdateLocation(actor, request.Header.Get("Idempotency-Key"), input)
+	key := request.Header.Get("Idempotency-Key")
+	var value RiderLocation
+	var replay bool
+	var err error
+	if dutyID := request.PathValue("duty_id"); dutyID != "" {
+		value, replay, err = handler.service.UpdateLocationForDuty(actor, key, dutyID, input)
+	} else {
+		value, replay, err = handler.service.UpdateLocation(actor, key, input)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -472,7 +534,15 @@ func (handler *Handler) ledger(writer http.ResponseWriter, request *http.Request
 	if accountID == "" {
 		accountID = actor.Subject
 	}
-	values, err := handler.service.Ledger(actor, accountID)
+	var values []LedgerEntry
+	var err error
+	if application, ok := handler.service.(interface {
+		LedgerForRole(Actor, string, string) ([]LedgerEntry, error)
+	}); ok && request.URL.Query().Get("application_role") != "" {
+		values, err = application.LedgerForRole(actor, accountID, request.URL.Query().Get("application_role"))
+	} else {
+		values, err = handler.service.Ledger(actor, accountID)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -525,12 +595,22 @@ func (handler *Handler) requestPayout(writer http.ResponseWriter, request *http.
 		return
 	}
 	var input struct {
-		EntryIDs []string `json:"entry_ids"`
+		EntryIDs        []string `json:"entry_ids"`
+		ApplicationRole string   `json:"application_role,omitempty"`
 	}
 	if !decodeFulfillmentJSON(writer, request, &input) {
 		return
 	}
-	value, replay, err := handler.service.RequestPayout(actor, request.Header.Get("Idempotency-Key"), input.EntryIDs)
+	var value Payout
+	var replay bool
+	var err error
+	if application, ok := handler.service.(interface {
+		RequestPayoutForRole(Actor, string, string, []string) (Payout, bool, error)
+	}); ok && input.ApplicationRole != "" {
+		value, replay, err = application.RequestPayoutForRole(actor, request.Header.Get("Idempotency-Key"), input.ApplicationRole, input.EntryIDs)
+	} else {
+		value, replay, err = handler.service.RequestPayout(actor, request.Header.Get("Idempotency-Key"), input.EntryIDs)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -558,23 +638,11 @@ func (handler *Handler) approvePayout(writer http.ResponseWriter, request *http.
 }
 
 func (handler *Handler) executePayout(writer http.ResponseWriter, request *http.Request) {
-	actor, revision, ok := fulfillmentMutation(writer, request)
+	_, _, ok := fulfillmentMutation(writer, request)
 	if !ok {
 		return
 	}
-	var input struct {
-		ProviderReference string `json:"provider_reference"`
-		Success           bool   `json:"success"`
-	}
-	if !decodeFulfillmentJSON(writer, request, &input) {
-		return
-	}
-	value, replay, err := handler.service.ExecutePayout(actor, request.Header.Get("Idempotency-Key"), request.PathValue("payout_id"), revision, input.ProviderReference, input.Success)
-	if err != nil {
-		handler.problem(writer, request, err)
-		return
-	}
-	writePayout(writer, http.StatusOK, value, replay)
+	writeFulfillmentProblem(writer, request, http.StatusGone, "PAYOUT_PROVIDER_AUTHORITY_REQUIRED", "Payout outcomes are confirmed by the payment provider. Refresh the payout status.")
 }
 
 func (handler *Handler) reconcile(writer http.ResponseWriter, request *http.Request) {
@@ -668,6 +736,26 @@ func (handler *Handler) audits(writer http.ResponseWriter, request *http.Request
 func (handler *Handler) problem(writer http.ResponseWriter, request *http.Request, err error) {
 	status, code, detail := http.StatusInternalServerError, "FULFILLMENT_INTERNAL", "The fulfillment request could not be completed."
 	switch {
+	case errors.Is(err, ErrPayoutUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "PAYOUT_UNAVAILABLE", "Payouts are temporarily unavailable. Your earnings remain recorded."
+	case errors.Is(err, ErrPayoutAuthority), errors.Is(err, settlementsource.ErrIneligible):
+		status, code, detail = http.StatusConflict, "PAYOUT_REQUIRES_REVIEW", "The payout account or earned amount requires verification before it can be paid."
+	case errors.Is(err, settlementsource.ErrInvalid):
+		status, code, detail = http.StatusUnprocessableEntity, "PAYOUT_REQUEST_INVALID", "The payout request is invalid."
+	case errors.Is(err, ErrSourceUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "DELIVERY_SOURCE_UNAVAILABLE", "The source order cannot be checked right now. Retry later."
+	case errors.Is(err, bankverification.ErrUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "BANK_VERIFICATION_UNAVAILABLE", "Bank verification is temporarily unavailable."
+	case errors.Is(err, bankverification.ErrUnverified), errors.Is(err, bankverification.ErrNotFound):
+		status, code, detail = http.StatusUnprocessableEntity, "BANK_ACCOUNT_NOT_VERIFIED", "A provider-verified bank account matching the onboarding name is required."
+
+	case errors.Is(err, media.ErrDependency):
+		status, code, detail = http.StatusServiceUnavailable, "PRIVATE_MEDIA_UNAVAILABLE", "Private media verification is temporarily unavailable."
+	case errors.Is(err, media.ErrNotFound) || errors.Is(err, media.ErrConflict) || errors.Is(err, media.ErrInvalidRequest):
+		status, code, detail = http.StatusUnprocessableEntity, "PRIVATE_MEDIA_REFERENCE_INVALID", "A ready, owned media asset of the required purpose is required."
+
+	case errors.Is(err, ErrDutyRequired):
+		status, code, detail = http.StatusUnprocessableEntity, dutyRequiredCode, "This command requires the exact rider duty session."
 	case errors.Is(err, ErrInvalidRequest):
 		status, code, detail = http.StatusUnprocessableEntity, "FULFILLMENT_REQUEST_INVALID", "The fulfillment request is invalid."
 	case errors.Is(err, ErrNotFound):
@@ -741,6 +829,9 @@ func writeDuty(writer http.ResponseWriter, status int, value DutySession, replay
 	writeFulfillmentReplay(writer, status, value, replay)
 }
 func writeTask(writer http.ResponseWriter, status int, value DeliveryTask, replay bool) {
+	if value.AllowedActions == nil {
+		value.AllowedActions = []string{}
+	}
 	writer.Header().Set("ETag", fmt.Sprintf(`"%d"`, value.Revision))
 	writeFulfillmentReplay(writer, status, value, replay)
 }
@@ -767,4 +858,28 @@ func writeFulfillmentProblem(writer http.ResponseWriter, request *http.Request, 
 		correlationID = "corr-unavailable"
 	}
 	writeFulfillmentJSON(writer, status, map[string]any{"error": map[string]any{"code": code, "message": message, "correlation_id": correlationID, "retryable": status >= 500, "field_errors": []any{}, "details": map[string]any{}}})
+}
+
+func (handler *Handler) resubmitRider(writer http.ResponseWriter, request *http.Request) {
+	actor, revision, ok := fulfillmentMutation(writer, request)
+	if !ok {
+		return
+	}
+	service, ok := handler.service.(interface {
+		ResubmitRider(Actor, string, int64, RiderRegistrationRequest) (RiderProfile, bool, error)
+	})
+	if !ok {
+		handler.problem(writer, request, ErrForbidden)
+		return
+	}
+	var input RiderRegistrationRequest
+	if !decodeFulfillmentJSON(writer, request, &input) {
+		return
+	}
+	value, replay, err := service.ResubmitRider(actor, request.Header.Get("Idempotency-Key"), revision, input)
+	if err != nil {
+		handler.problem(writer, request, err)
+		return
+	}
+	writeRider(writer, http.StatusOK, value, replay)
 }

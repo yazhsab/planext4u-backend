@@ -48,8 +48,14 @@ func (provider *FCMProvider) Send(ctx context.Context, message ProviderMessage) 
 		return ProviderReceipt{}, &ProviderError{Code: "INVALID_MESSAGE"}
 	}
 	endpoint, err := provider.resolver.Device(ctx, message.TenantID, message.RecipientRef)
-	if err != nil || !endpoint.Enabled || endpoint.Token == "" {
-		return ProviderReceipt{}, &ProviderError{Code: "INVALID_RECIPIENT"}
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ProviderReceipt{}, &recipientDeniedError{reason: "RECIPIENT_ENDPOINT_UNAVAILABLE"}
+		}
+		return ProviderReceipt{}, ErrAuthorityUnavailable
+	}
+	if !endpoint.Enabled || endpoint.Token == "" {
+		return ProviderReceipt{}, &recipientDeniedError{reason: "RECIPIENT_ENDPOINT_UNAVAILABLE"}
 	}
 	for key, value := range message.Data {
 		if !regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`).MatchString(key) || len(value) > 2000 || strings.ContainsRune(value, '\x00') {
@@ -60,6 +66,19 @@ func (provider *FCMProvider) Send(ctx context.Context, message ProviderMessage) 
 	accessToken = strings.TrimSpace(accessToken)
 	if err != nil || len(accessToken) < 20 || len(accessToken) > 8192 || strings.ContainsAny(accessToken, "\r\n") {
 		return ProviderReceipt{}, &ProviderError{Code: "AUTH_UNAVAILABLE", Retryable: true}
+	}
+	// Device unregister, country changes and token rotation do not share the
+	// identity lock. Resolve again after the potentially slow OAuth operation;
+	// only this final current endpoint may supply the outgoing token.
+	endpoint, err = provider.resolver.Device(ctx, message.TenantID, message.RecipientRef)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ProviderReceipt{}, &recipientDeniedError{reason: "RECIPIENT_ENDPOINT_UNAVAILABLE"}
+		}
+		return ProviderReceipt{}, ErrAuthorityUnavailable
+	}
+	if !endpoint.Enabled || endpoint.Token == "" {
+		return ProviderReceipt{}, &recipientDeniedError{reason: "RECIPIENT_ENDPOINT_UNAVAILABLE"}
 	}
 	payload := map[string]any{"message": map[string]any{
 		"token":        endpoint.Token,
@@ -76,6 +95,19 @@ func (provider *FCMProvider) Send(ctx context.Context, message ProviderMessage) 
 	}
 	request.Header.Set("Authorization", "Bearer "+accessToken)
 	request.Header.Set("Content-Type", "application/json")
+	if err := providerAdmission(ctx, endpoint); err != nil {
+		return ProviderReceipt{}, err
+	}
+	if checkpoint, ok := ctx.Value(pushDispatchCheckpointKey{}).(pushDispatchCheckpoint); ok {
+		if err := checkpoint(ctx); err != nil {
+			return ProviderReceipt{}, err
+		}
+		// A cancellation or lease lock can delay the checkpoint. Check the
+		// current preference again before the actual provider request.
+		if err := providerAdmission(ctx, endpoint); err != nil {
+			return ProviderReceipt{}, err
+		}
+	}
 	response, err := provider.client.Do(request)
 	if err != nil {
 		return ProviderReceipt{}, &ProviderError{Code: "PROVIDER_UNAVAILABLE", Retryable: true}

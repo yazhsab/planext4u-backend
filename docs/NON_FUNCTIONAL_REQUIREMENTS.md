@@ -27,3 +27,21 @@ These baselines come from the supplied product and technical documents. Phase 1 
 - SAST, SCA, SBOM, secret, IaC, container, DAST and independent penetration tests.
 - Financial, wallet, inventory and migration reconciliation with zero unexplained variance.
 - Disaster-recovery game day and production rollback rehearsal before launch.
+
+## Admin, Media and Transaction readiness
+
+These services run live dependency checks within the one-second
+`/readyz` deadline. A single readiness probe uses up to four workers and leaves
+one connection available in the primary pool when the pool has at least two.
+Concurrent probes wait for their own fresh checks and return 503 if their
+deadline expires. A canceled group holds its permit until unfinished checks
+return. Media uses that same budget for PostgreSQL checks, object storage and
+each configured codec command. Failed checks use dependency labels in the
+service log. Public readiness gives the generic service status.
+
+Account-export checks share that worker limit. Each export role still opens
+its own read-only transaction, sets the restricted role and checks the real
+projection and session predicate. Validate changes against a restored
+database with latency, a revoked export grant and a missing schema constraint.
+Verify that restoring the grant or constraint recovers readiness on a new
+probe.

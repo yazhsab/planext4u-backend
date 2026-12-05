@@ -409,6 +409,51 @@ func TestOrderNotifierFansOutRegisteredDevicesWithIdempotentOutbox(t *testing.T)
 	}
 }
 
+func TestOrderConfirmationQueuesDuringPushFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	repository := NewMemoryRepository()
+	for _, template := range []Template{
+		{Key: "order-status", Channel: ChannelPush, Body: "Order {{order_id}} is {{status}}.", Variables: []string{"order_id", "status"}},
+		{Key: "order-confirmation", Channel: ChannelEmail, Subject: "Order placed", Body: "Order {{order_id}} has been placed.", Variables: []string{"order_id"}},
+	} {
+		template.TenantID, template.Country, template.Locale, template.Version, template.Status = testTenant, "IN", "en", 1, TemplatePublished
+		template.PublishedAt = &now
+		repository.PutTemplate(template)
+	}
+	push := &scriptedProvider{results: []providerResult{
+		{err: &ProviderError{Code: "RATE_LIMITED", Retryable: true}},
+		{receipt: ProviderReceipt{ProviderMessageID: "push-acknowledged", Status: DeliverySent}},
+	}}
+	email := &scriptedProvider{}
+	service := mustService(t, repository, map[Channel]Provider{ChannelPush: push, ChannelEmail: email}, time.Now)
+	if _, err := service.RegisterDevice(ctx, testTenant, "IN", "customer-1", "device-1", DeviceAndroid, "en", "fcm_registration_token_synthetic_000000000002"); err != nil {
+		t.Fatal(err)
+	}
+	notifier, err := NewOrderNotifier(service, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := order.Notification{ID: "notification-order-002", TenantID: testTenant, Country: "IN", CustomerID: "customer-1",
+		OrderID: "order-002", Status: order.StatusPlaced, Revision: 1, CreatedAt: now}
+	if err := notifier.Send(ctx, value); !errors.Is(err, ErrProviderRetryable) {
+		t.Fatal("test push did not enter recovery", err)
+	}
+	if err := notifier.Send(ctx, value); err != nil {
+		t.Fatal("replayed order did not recover", err)
+	}
+	emailOutbox := 0
+	for _, event := range repository.PendingMessages() {
+		if event.Data["channel"] == string(ChannelEmail) {
+			emailOutbox++
+		}
+	}
+	if emailOutbox != 1 || email.calls != 0 || push.calls != 2 {
+		t.Fatalf("outbox email=%d email calls=%d push calls=%d", emailOutbox, email.calls, push.calls)
+	}
+}
+
 type providerResult struct {
 	receipt ProviderReceipt
 	err     error

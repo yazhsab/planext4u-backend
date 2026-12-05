@@ -173,21 +173,34 @@ func (provider *RazorpayProvider) Verify(ctx context.Context, payment Payment) (
 	endpoint := provider.base.ResolveReference(&url.URL{Path: "/v1/payments/" + url.PathEscape(payment.ProviderTransactionReference)})
 	response, err := providerHTTPRequest(ctx, provider.client, http.MethodGet, endpoint, provider.timeout, nil, map[string]string{
 		"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(provider.publicKey+":"+string(provider.secret))),
+		"Cache-Control": "no-cache",
 	})
 	if err != nil {
 		return ProviderVerification{}, err
 	}
 	var payload struct {
-		ID       string `json:"id"`
-		OrderID  string `json:"order_id"`
-		Status   string `json:"status"`
-		Amount   int64  `json:"amount"`
-		Currency string `json:"currency"`
+		ID             string `json:"id"`
+		OrderID        string `json:"order_id"`
+		Status         string `json:"status"`
+		Amount         int64  `json:"amount"`
+		Currency       string `json:"currency"`
+		Captured       *bool  `json:"captured"`
+		AmountRefunded int64  `json:"amount_refunded"`
+		RefundStatus   string `json:"refund_status"`
 	}
-	if decodeProviderResponse(response, &payload) != nil || payload.Status != "captured" || !safeID(payload.ID) || !safeID(payload.OrderID) {
+	if decodeProviderResponse(response, &payload) != nil || (payload.Status != "captured" && payload.Status != "refunded") ||
+		!safeID(payload.ID) || !safeID(payload.OrderID) {
 		return ProviderVerification{}, ErrProviderResponse
 	}
-	return ProviderVerification{ProviderReference: payload.OrderID, ProviderTransactionReference: payload.ID, Status: StatusCaptured, Amount: Money{AmountMinor: payload.Amount, Currency: strings.ToUpper(payload.Currency)}}, nil
+	result := ProviderVerification{ProviderReference: payload.OrderID, ProviderTransactionReference: payload.ID, Status: StatusCaptured, Amount: Money{AmountMinor: payload.Amount, Currency: strings.ToUpper(payload.Currency)}}
+	if payload.Status == "refunded" || payload.AmountRefunded != 0 || payload.RefundStatus != "" {
+		result.Status = StatusRefunded
+	} else if payload.Captured != nil && !*payload.Captured {
+		result.Status = StatusAuthorised
+	} else if payload.ID == payment.ProviderTransactionReference && payload.OrderID == payment.ProviderReference {
+		result.hostedCaptureDigest = paymentFingerprint(string(response))
+	}
+	return result, nil
 }
 
 func (provider *PaystackProvider) Verify(ctx context.Context, payment Payment) (ProviderVerification, error) {
@@ -197,6 +210,7 @@ func (provider *PaystackProvider) Verify(ctx context.Context, payment Payment) (
 	endpoint := provider.base.ResolveReference(&url.URL{Path: "/transaction/verify/" + url.PathEscape(payment.ProviderReference)})
 	response, err := providerHTTPRequest(ctx, provider.client, http.MethodGet, endpoint, provider.timeout, nil, map[string]string{
 		"Authorization": "Bearer " + string(provider.secret),
+		"Cache-Control": "no-cache",
 	})
 	if err != nil {
 		return ProviderVerification{}, err
@@ -211,10 +225,18 @@ func (provider *PaystackProvider) Verify(ctx context.Context, payment Payment) (
 			Currency  string      `json:"currency"`
 		} `json:"data"`
 	}
-	if decodeProviderResponse(response, &payload) != nil || !payload.Status || payload.Data.Status != "success" || !safeID(payload.Data.Reference) || payload.Data.ID.String() == "" {
+	if decodeProviderResponse(response, &payload) != nil || !payload.Status ||
+		(payload.Data.Status != "success" && payload.Data.Status != "reversed") ||
+		!safeID(payload.Data.Reference) || payload.Data.ID.String() == "" {
 		return ProviderVerification{}, ErrProviderResponse
 	}
-	return ProviderVerification{ProviderReference: payload.Data.Reference, ProviderTransactionReference: "paystack-" + payload.Data.ID.String(), Status: StatusCaptured, Amount: Money{AmountMinor: payload.Data.Amount, Currency: strings.ToUpper(payload.Data.Currency)}}, nil
+	result := ProviderVerification{ProviderReference: payload.Data.Reference, ProviderTransactionReference: "paystack-" + payload.Data.ID.String(), Status: StatusCaptured, Amount: Money{AmountMinor: payload.Data.Amount, Currency: strings.ToUpper(payload.Data.Currency)}}
+	if payload.Data.Status == "reversed" {
+		result.Status = StatusRefunded
+	} else if payload.Data.Reference == payment.ProviderReference && validPaystackTransactionID(payload.Data.ID.String()) {
+		result.hostedCaptureDigest = paymentFingerprint(string(response))
+	}
+	return result, nil
 }
 
 func (provider *RazorpayProvider) Refund(ctx context.Context, input ProviderRefundRequest) (ProviderRefundSubmission, error) {

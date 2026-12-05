@@ -27,10 +27,12 @@ import (
 var version = "dev"
 
 type runtimeConfig struct {
+	geographicDiscovery bool
 	service             platformconfig.Config
 	databaseURLFile     string
 	databaseURL         string
 	zonesFile           string
+	googleMapsKeyFile   string
 	staleTTL            time.Duration
 	databaseMaxConns    int32
 	databaseMinConns    int32
@@ -92,11 +94,35 @@ func run() int {
 		logger.Error("configure catalog service", "error", err)
 		return 2
 	}
+	if runtime.geographicDiscovery {
+		if err := service.EnableGeographicDiscovery(startupContext); err != nil {
+			logger.Error("configure catalog geography", "error", "paired discovery authority unavailable")
+			return 2
+		}
+	}
+	if runtime.googleMapsKeyFile != "" {
+		key, readErr := readRegularFile(runtime.googleMapsKeyFile, 1024)
+		if readErr != nil {
+			logger.Error("Google Maps key is unavailable")
+			return 2
+		}
+		geocoder, providerErr := catalog.NewGoogleGeocoder(strings.TrimSpace(string(key)))
+		if providerErr != nil || service.UseGeocoder(geocoder) != nil {
+			logger.Error("Google Maps configuration is invalid")
+			return 2
+		}
+	}
 	application, err := catalog.NewHandler(service)
 	if err != nil {
 		logger.Error("configure catalog handler", "error", err)
 		return 2
 	}
+	exportSources, err := configureAccountExportSources(startupContext, pool, os.LookupEnv)
+	if err != nil {
+		logger.Error("configure account export sources", "error", "source authentication, owner schema or configuration unavailable")
+		return 2
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	traceRatio := 1.0
@@ -115,7 +141,7 @@ func run() int {
 			logger.Warn("flush telemetry", "error", err)
 		}
 	}()
-	httpServer := server.New(runtime.service, logger, version, server.WithTelemetry(observability), server.WithApplication(application, catalogRoute), server.WithReadiness(func(ctx context.Context) error { return repository.Ready(ctx) }))
+	httpServer := server.New(runtime.service, logger, version, server.WithTelemetry(observability), server.WithApplication(exportSources.Wrap(application), exportSources.Route(catalogRoute)), server.WithReadiness(exportSources.Readiness(repository.Ready)))
 	logger.Info("catalog service starting", "environment", runtime.service.Environment, "address", runtime.service.HTTPAddress)
 	if err := httpServer.Serve(ctx); err != nil {
 		logger.Error("catalog service stopped unexpectedly", "error", err)
@@ -149,7 +175,14 @@ func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error
 	result := runtimeConfig{
 		service: base, databaseURLFile: requiredValue(lookup, "DATABASE_URL_FILE"), databaseURL: requiredValue(lookup, "DATABASE_URL"),
 		zonesFile: requiredValue(lookup, "SERVICEABILITY_ZONES_FILE"), staleTTL: 5 * time.Minute,
-		databaseMaxConns: 50, databaseMinConns: 5, databaseMaxLifetime: 30 * time.Minute,
+		googleMapsKeyFile: requiredValue(lookup, "GOOGLE_MAPS_API_KEY_FILE"),
+		databaseMaxConns:  50, databaseMinConns: 5, databaseMaxLifetime: 30 * time.Minute,
+	}
+	if raw := requiredValue(lookup, "CATALOG_GEOGRAPHIC_DISCOVERY_ENABLED"); raw != "" {
+		if raw != "true" && raw != "false" {
+			return runtimeConfig{}, errors.New("CATALOG_GEOGRAPHIC_DISCOVERY_ENABLED must be true or false")
+		}
+		result.geographicDiscovery = raw == "true"
 	}
 	for key, destination := range map[string]*time.Duration{"CATALOG_STALE_TTL": &result.staleTTL, "DATABASE_MAX_LIFETIME": &result.databaseMaxLifetime} {
 		if value, ok := lookup(key); ok && strings.TrimSpace(value) != "" {
@@ -243,7 +276,7 @@ func requiredValue(lookup func(string) (string, bool), key string) string {
 
 func catalogRoute(request *http.Request) string {
 	switch request.URL.Path {
-	case "/v1/home", "/v1/catalog/categories", "/v1/catalog/items", "/v1/catalog/search", "/v1/catalog/suggestions", "/v1/geocoding/search", "/v1/serviceability/check":
+	case "/v1/home", "/v1/catalog/categories", "/v1/catalog/locations", "/v1/catalog/items", "/v1/catalog/search", "/v1/catalog/suggestions", "/v1/geocoding/search", "/v1/serviceability/check":
 		return request.URL.Path
 	default:
 		if strings.HasPrefix(request.URL.Path, "/v1/catalog/items/") {

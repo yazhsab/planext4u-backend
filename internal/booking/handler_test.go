@@ -2,11 +2,43 @@ package booking
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"github.com/yazhsab/planext4u-backend/internal/payment"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+func TestProviderMutationAndReplayNeverExposeCustomerStartCode(t *testing.T) {
+	service, _, _, _ := bookingFixture(t)
+	hold, _, err := service.Hold(testScope(), "otp-private-http-hold-001", "slot-cleaning-001", "600001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, _, err := service.Create(context.Background(), testScope(), "otp-private-http-create1", CreateBookingRequest{AddressID: "address-service-001", HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, _ := NewHandler(service)
+	for attempt := 0; attempt < 2; attempt++ {
+		request := authenticatedRequest(http.MethodPost, "/v1/service-bookings/"+value.ID+"/provider-status", []byte(`{"status":"ACCEPTED","reason":"Accepted appointment"}`))
+		request.Header.Set("X-Planext4u-Subject", testProviderActor().Subject)
+		request.Header.Set("X-Planext4u-Roles", "SERVICE_VENDOR")
+		request.Header.Set("Idempotency-Key", "otp-private-http-accept1")
+		request.Header.Set("If-Match", `"1"`)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || bytes.Contains(response.Body.Bytes(), []byte(`"start_otp"`)) {
+			t.Fatalf("provider start-code leak: %d %s", response.Code, response.Body.String())
+		}
+	}
+	customer, err := service.Get(Actor{TenantID: testScope().TenantID, Country: testScope().Country, Subject: testScope().CustomerID, Roles: []string{"CUSTOMER"}}, value.ID)
+	if err != nil || len(customer.StartOTP) != 6 {
+		t.Fatalf("customer cannot retrieve start code: %+v %v", customer, err)
+	}
+}
 
 func TestBEP4001BookingHTTPContractAndStaleRevision(t *testing.T) {
 	service, _, _, _ := bookingFixture(t)
@@ -35,7 +67,7 @@ func TestBEP4001BookingHTTPContractAndStaleRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	createBody := []byte(`{"hold_id":"` + hold.ID + `","payment_method":"WALLET"}`)
+	createBody := []byte(`{"hold_id":"` + hold.ID + `","address_id":"address-service-001","payment_method":"WALLET"}`)
 	createRequest := authenticatedRequest(http.MethodPost, "/v1/service-bookings", createBody)
 	createRequest.Header.Set("Idempotency-Key", "http-booking-command-01")
 	createResult := httptest.NewRecorder()
@@ -98,4 +130,16 @@ func authenticatedRequest(method, target string, body []byte) *http.Request {
 	request.Header.Set("X-Planext4u-Roles", "CUSTOMER")
 	request.Header.Set("X-Correlation-ID", "corr-synthetic-booking")
 	return request
+}
+
+func TestPendingCreationAlwaysPreservesRecoveryCodeDespiteJoinedTerminalErrors(t *testing.T) {
+	h := &Handler{}
+	for _, cause := range []error{ErrHoldExpired, ErrTenderChanged, ErrPriceChanged, payment.ErrProviderUnavailable} {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/service-bookings", nil)
+		h.problem(response, request, errors.Join(ErrCreationPending, cause))
+		if response.Code != http.StatusServiceUnavailable || !bytes.Contains(response.Body.Bytes(), []byte(`"code":"BOOKING_CREATION_PENDING"`)) {
+			t.Fatalf("pending error became terminal: %d %s", response.Code, response.Body.String())
+		}
+	}
 }

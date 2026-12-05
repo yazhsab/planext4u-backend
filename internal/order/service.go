@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -18,12 +19,16 @@ type replayRecord struct {
 }
 
 type Service struct {
-	clock         func() time.Time
-	notifier      Notifier
-	mu            sync.Mutex
-	orders        map[string]Order
-	requests      map[string]replayRecord
-	notifications map[string]Notification
+	clock              func() time.Time
+	notifier           Notifier
+	mu                 sync.Mutex
+	orders             map[string]Order
+	requests           map[string]replayRecord
+	notifications      map[string]Notification
+	rejections         map[string]memoryRejection
+	cancellations      map[string]memoryCancellation
+	shipmentRejections map[string]memoryShipmentRejection
+	returnRecoveries   map[string]memoryReturnRecovery
 }
 
 func NewService(clock func() time.Time) (*Service, error) {
@@ -34,14 +39,23 @@ func NewServiceWithNotifier(clock func() time.Time, notifier Notifier) (*Service
 	if clock == nil {
 		return nil, ErrInvalidRequest
 	}
-	return &Service{clock: clock, notifier: notifier, orders: map[string]Order{}, requests: map[string]replayRecord{}, notifications: map[string]Notification{}}, nil
+	return &Service{clock: clock, notifier: notifier, orders: map[string]Order{}, requests: map[string]replayRecord{}, notifications: map[string]Notification{}, rejections: map[string]memoryRejection{}, cancellations: map[string]memoryCancellation{}, shipmentRejections: map[string]memoryShipmentRejection{}, returnRecoveries: map[string]memoryReturnRecovery{}}, nil
 }
 
-func (service *Service) Create(scope Scope, idempotencyKey string, snapshot CheckoutSnapshot, paymentCaptured bool) (Order, bool, error) {
-	if !validScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !validSnapshot(snapshot) {
+func (service *Service) Create(scope Scope, key string, snapshot CheckoutSnapshot, paymentCaptured bool) (Order, bool, error) {
+	return service.createOrder(scope, key, snapshot, paymentCaptured, false)
+}
+func (service *Service) CreatePending(scope Scope, key string, snapshot CheckoutSnapshot) (Order, bool, error) {
+	return service.createOrder(scope, key, snapshot, false, true)
+}
+func (service *Service) createOrder(scope Scope, idempotencyKey string, snapshot CheckoutSnapshot, paymentCaptured bool, staged bool) (Order, bool, error) {
+	if !validScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !validSnapshot(snapshot) || !validQCommerceScope(scope, snapshot) {
 		return Order{}, false, ErrInvalidRequest
 	}
 	fingerprint := snapshotFingerprint(snapshot, paymentCaptured)
+	if staged {
+		fingerprint += "\x00STAGED_PENDING"
+	}
 	requestKey := scopeKey(scope) + "\x00" + idempotencyKey
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -51,13 +65,19 @@ func (service *Service) Create(scope Scope, idempotencyKey string, snapshot Chec
 	digest := sha256.Sum256([]byte(requestKey))
 	now := service.clock().UTC()
 	status := StatusPendingPayment
-	if paymentCaptured || snapshot.PaymentMethod == "COD" {
+	if !staged && (paymentCaptured || snapshot.PaymentMethod == "COD") {
 		status = StatusPlaced
 	}
 	value := Order{
 		ID: "order-" + hex.EncodeToString(digest[:8]), Revision: 1, Status: status, Snapshot: cloneSnapshot(snapshot),
 		AllowedActions: allowedActions(status, nil, nil), Timeline: []TimelineEvent{{Status: status, Actor: "PLATFORM", CreatedAt: now}}, CreatedAt: now, UpdatedAt: now, scope: scope,
 	}
+	shipments, err := PlanShipments(snapshot, value.ID, status, now)
+	if err != nil {
+		return Order{}, false, err
+	}
+	value.Shipments = shipments
+	applyPlannedWalletSnapshot(&value)
 	service.orders[value.ID] = cloneOrder(value)
 	service.requests[requestKey] = replayRecord{fingerprint: fingerprint, value: cloneOrder(value)}
 	service.queueNotificationLocked(value)
@@ -99,12 +119,7 @@ func (service *Service) Transition(scope Scope, idempotencyKey, orderID string, 
 	}
 	fingerprint := fmt.Sprintf("transition\x00%s\x00%d\x00%s\x00%s\x00%s", orderID, expectedRevision, target, actor, reason)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if !canTransition(value.Status, target, actor) {
-			return ErrInvalidTransition
-		}
-		value.Status = target
-		value.Timeline = append(value.Timeline, TimelineEvent{Status: target, Actor: actor, Reason: reason, CreatedAt: service.clock().UTC()})
-		return nil
+		return applyAggregateTransition(value, target, actor, reason, service.clock().UTC())
 	})
 }
 
@@ -115,18 +130,27 @@ func (service *Service) RequestReturn(scope Scope, idempotencyKey, orderID strin
 	}
 	fingerprint := fmt.Sprintf("return\x00%s\x00%d\x00%v\x00%s", orderID, expectedRevision, normalized, reason)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Status != StatusCompleted && value.Status != StatusDeliveredPendingConfirmation {
+		if len(value.Shipments) == 0 && value.Status != StatusCompleted && value.Status != StatusDeliveredPendingConfirmation && !(value.Snapshot.CashTender != nil && (value.Status == StatusRefunded || value.Status == StatusReturnRejected) && canOpenShipmentReturn(*value)) {
 			return ErrInvalidTransition
 		}
-		refund, err := refundable(value.Snapshot, normalized)
+		if len(value.Shipments) > 0 && !canOpenShipmentReturn(*value) {
+			return ErrInvalidTransition
+		}
+		if err := validateShipmentReturn(*value, normalized); err != nil {
+			return err
+		}
+		refund, err := refundableForOrder(*value, normalized)
 		if err != nil {
 			return err
 		}
 		digest := sha256.Sum256([]byte(value.ID + "\x00" + idempotencyKey))
 		now := service.clock().UTC()
+		syncReturnHistory(value)
 		value.Return = &ReturnCase{ID: "return-" + hex.EncodeToString(digest[:8]), Status: StatusReturnRequested, Lines: normalized, Reason: reason, RefundAmount: refund, CreatedAt: now, UpdatedAt: now}
-		value.Status = StatusReturnRequested
-		value.Timeline = append(value.Timeline, TimelineEvent{Status: value.Status, Actor: "CUSTOMER", Reason: reason, CreatedAt: now})
+		if len(value.Shipments) == 0 {
+			value.Status = StatusReturnRequested
+		}
+		value.Timeline = append(value.Timeline, TimelineEvent{Status: StatusReturnRequested, Actor: "CUSTOMER", Reason: reason, CreatedAt: now})
 		return nil
 	})
 }
@@ -138,11 +162,13 @@ func (service *Service) DecideReturn(scope Scope, idempotencyKey, orderID string
 	}
 	fingerprint := fmt.Sprintf("return-decision\x00%s\x00%d\x00%t\x00%s", orderID, expectedRevision, approved, reason)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Status != StatusReturnRequested || value.Return == nil {
+		if value.Return == nil || (len(value.Shipments) == 0 && value.Status != StatusReturnRequested) || (len(value.Shipments) > 0 && value.Return.Status != StatusReturnRequested) {
 			return ErrInvalidTransition
 		}
 		now := service.clock().UTC()
-		value.Status = target
+		if len(value.Shipments) == 0 {
+			value.Status = target
+		}
 		value.Return.Status = target
 		value.Return.UpdatedAt = now
 		value.Timeline = append(value.Timeline, TimelineEvent{Status: target, Actor: "ADMIN", Reason: reason, CreatedAt: now})
@@ -156,7 +182,7 @@ func (service *Service) RecordPOD(scope Scope, idempotencyKey, orderID string, e
 	}
 	fingerprint := fmt.Sprintf("pod\x00%s\x00%d\x00%+v", orderID, expectedRevision, proof)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Status != StatusOutForDelivery {
+		if len(value.Shipments) > 0 || value.Status != StatusOutForDelivery {
 			return ErrInvalidTransition
 		}
 		now := service.clock().UTC()
@@ -174,15 +200,17 @@ func (service *Service) RecordRefund(scope Scope, idempotencyKey, orderID string
 	}
 	fingerprint := fmt.Sprintf("refund\x00%s\x00%d\x00%s\x00%d", orderID, expectedRevision, refundReference, amount.AmountMinor)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Return == nil || value.Status != StatusReturned || amount != value.Return.RefundAmount {
+		if value.Return == nil || (len(value.Shipments) == 0 && value.Status != StatusReturned) || (len(value.Shipments) > 0 && value.Return.Status != StatusReturned) || amount != value.Return.RefundAmount {
 			return ErrInvalidTransition
 		}
 		now := service.clock().UTC()
 		value.Return.RefundReference = refundReference
 		value.Return.Status = StatusRefunded
 		value.Return.UpdatedAt = now
-		value.Status = StatusRefunded
-		value.Timeline = append(value.Timeline, TimelineEvent{Status: value.Status, Actor: "PLATFORM", CreatedAt: now})
+		if len(value.Shipments) == 0 {
+			value.Status = StatusRefunded
+		}
+		value.Timeline = append(value.Timeline, TimelineEvent{Status: StatusRefunded, Actor: "PLATFORM", CreatedAt: now})
 		return nil
 	})
 }
@@ -221,10 +249,14 @@ func (service *Service) mutate(scope Scope, idempotencyKey, fingerprint, orderID
 	if err := apply(&value); err != nil {
 		return Order{}, false, err
 	}
+	syncReturnHistory(&value)
 	value.Revision++
 	value.UpdatedAt = service.clock().UTC()
-	value.AllowedActions = allowedActions(value.Status, value.Return, value.Rating)
+	value.AllowedActions = orderActions(value)
 	service.orders[orderID] = cloneOrder(value)
+	service.queueReturnRecoveryLocked(value)
+	service.queueRejectionLocked(value)
+	service.queueCancellationLocked(value)
 	service.requests[requestKey] = replayRecord{fingerprint: fingerprint, value: cloneOrder(value)}
 	service.queueNotificationLocked(value)
 	return cloneOrder(value), false, nil
@@ -330,6 +362,8 @@ func canTransition(current, target Status, actor string) bool {
 
 func allowedActions(status Status, returnCase *ReturnCase, rating *Rating) []string {
 	switch status {
+	case StatusRejected:
+		return []string{"VIEW_REFUND", "CONTACT_SUPPORT"}
 	case StatusPendingPayment:
 		return []string{"CHECK_PAYMENT", "RETRY_PAYMENT", "CANCEL"}
 	case StatusPlaced, StatusAccepted, StatusPacking:
@@ -357,6 +391,23 @@ func allowedActions(status Status, returnCase *ReturnCase, rating *Rating) []str
 }
 
 func validSnapshot(value CheckoutSnapshot) bool {
+	if !validCashTender(value, true) || !validQCommerceSnapshot(value) {
+		return false
+	}
+	if value.WalletAllocationVersion != "" {
+		if value.WalletAllocationVersion != WalletAllocationPerUnit || value.WalletPointValueMinor < 1 || value.WalletApplied.AmountMinor < 0 || value.WalletApplied.AmountMinor%value.WalletPointValueMinor != 0 {
+			return false
+		}
+		allocated, err := AllocateWalletPoints(value.Lines, value.WalletApplied.AmountMinor/value.WalletPointValueMinor, value.WalletPointValueMinor, value.ProductTaxTreatment)
+		if err != nil {
+			return false
+		}
+		for i := range allocated {
+			if allocated[i].WalletPoints != value.Lines[i].WalletPoints {
+				return false
+			}
+		}
+	}
 	if value.CartRevision < 0 || len(value.Lines) == 0 || !safeID(value.Address.AddressID) || !safeID(value.Delivery.SlotID) || !value.Delivery.WindowEnd.After(value.Delivery.WindowStart) || !safeID(value.PricingPolicyVersion) || !safeID(value.CommercialPolicyVersion) || !safeID(value.ReservationID) || !safeID(value.PaymentID) || !safeID(value.PaymentMethod) || (value.ProductTaxTreatment != "INCLUSIVE" && value.ProductTaxTreatment != "EXCLUSIVE") {
 		return false
 	}
@@ -402,6 +453,12 @@ func validSnapshot(value CheckoutSnapshot) bool {
 		return false
 	}
 	total -= value.WalletApplied.AmountMinor
+	if value.CashTender != nil {
+		if value.CashTender.Amount.AmountMinor > total {
+			return false
+		}
+		total -= value.CashTender.Amount.AmountMinor
+	}
 	return subtotal == value.Subtotal.AmountMinor && productTax == chargedProductTax && commission == value.MarketplaceCommission.AmountMinor &&
 		value.DeliveryFee == value.Delivery.Fee && value.Fees.AmountMinor == fees && value.Tax.AmountMinor == tax && value.Total.AmountMinor == total
 }
@@ -428,26 +485,7 @@ func checkedBasisPoints(amount, basisPoints int64) (int64, bool) {
 }
 
 func refundable(snapshot CheckoutSnapshot, lines []ReturnLine) (Money, error) {
-	requested := map[string]int{}
-	for _, line := range lines {
-		requested[line.VariantID] = line.Quantity
-	}
-	var amount int64
-	for _, line := range snapshot.Lines {
-		quantity := requested[line.VariantID]
-		if quantity == 0 {
-			continue
-		}
-		if quantity > line.Quantity {
-			return Money{}, ErrInvalidRequest
-		}
-		amount += line.UnitPrice.AmountMinor*int64(quantity) - (line.DiscountMinor*int64(quantity))/int64(line.Quantity) + (line.TaxMinor*int64(quantity))/int64(line.Quantity)
-		delete(requested, line.VariantID)
-	}
-	if len(requested) != 0 || amount < 0 {
-		return Money{}, ErrInvalidRequest
-	}
-	return Money{AmountMinor: amount, Currency: snapshot.Total.Currency}, nil
+	return refundableWithPrior(snapshot, lines, nil)
 }
 
 func normalizeReturn(lines []ReturnLine) ([]ReturnLine, error) {
@@ -503,14 +541,82 @@ func scopeKey(scope Scope) string {
 	return scope.TenantID + "\x00" + scope.Country + "\x00" + scope.CustomerID
 }
 func snapshotFingerprint(value CheckoutSnapshot, paid bool) string {
-	return fmt.Sprintf("%+v\x00%t", value, paid)
+	// Preserve pre-shipment successful creation receipts when the historical
+	// snapshot had no wallet denomination. New nonzero values remain bound.
+	var formatted strings.Builder
+	formatted.WriteByte('{')
+	typeOf, fields := reflect.TypeOf(value), reflect.ValueOf(value)
+	first := true
+	for i := 0; i < fields.NumField(); i++ {
+		name := typeOf.Field(i).Name
+		if name == "CashTender" && value.CashTender == nil {
+			continue
+		}
+		if name == "QCommerceRoute" && value.QCommerceRoute == nil || name == "FulfillmentMode" && (value.FulfillmentMode == "" || value.FulfillmentMode == "STANDARD") {
+			continue
+		}
+		if name == "WalletPointValueMinor" && value.WalletPointValueMinor == 0 {
+			continue
+		}
+		if (name == "CheckoutReference" || name == "WalletAllocationVersion") && fields.Field(i).Kind() == reflect.String && fields.Field(i).String() == "" {
+			continue
+		}
+		if !first {
+			formatted.WriteByte(' ')
+		}
+		first = false
+		if name == "Lines" {
+			formatted.WriteString("Lines:[")
+			for index, line := range value.Lines {
+				if index > 0 {
+					formatted.WriteByte(' ')
+				}
+				formatted.WriteByte('{')
+				lineType, lineFields := reflect.TypeOf(line), reflect.ValueOf(line)
+				firstLine := true
+				for j := 0; j < lineFields.NumField(); j++ {
+					fieldName := lineType.Field(j).Name
+					if fieldName == "WalletPoints" && line.WalletPoints == 0 {
+						continue
+					}
+					if !firstLine {
+						formatted.WriteByte(' ')
+					}
+					firstLine = false
+					_, _ = fmt.Fprintf(&formatted, "%s:%+v", fieldName, lineFields.Field(j).Interface())
+				}
+				formatted.WriteByte('}')
+			}
+			formatted.WriteByte(']')
+			continue
+		}
+		_, _ = fmt.Fprintf(&formatted, "%s:%+v", name, fields.Field(i).Interface())
+	}
+	formatted.WriteByte('}')
+	return fmt.Sprintf("%s\x00%t", formatted.String(), paid)
 }
 
 func cloneSnapshot(value CheckoutSnapshot) CheckoutSnapshot {
+	value.QCommerceRoute = cloneQCommerceRoute(value.QCommerceRoute)
+	value.CashTender = cloneCashTender(value.CashTender)
 	value.Lines = append([]LineSnapshot(nil), value.Lines...)
 	return value
 }
 func cloneOrder(value Order) Order {
+	if value.Returns != nil {
+		history := make([]ReturnCase, len(value.Returns))
+		for i := range value.Returns {
+			history[i] = cloneReturnCase(value.Returns[i])
+		}
+		value.Returns = history
+	}
+	if value.Shipments != nil {
+		shipments := make([]Shipment, len(value.Shipments))
+		for i := range value.Shipments {
+			shipments[i] = cloneShipment(value.Shipments[i])
+		}
+		value.Shipments = shipments
+	}
 	value.Snapshot = cloneSnapshot(value.Snapshot)
 	value.AllowedActions = append([]string(nil), value.AllowedActions...)
 	value.Timeline = append([]TimelineEvent(nil), value.Timeline...)

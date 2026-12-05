@@ -30,16 +30,18 @@ type ServiceConfig struct {
 }
 
 type Service struct {
-	tenantID         string
-	allowedCountries map[string]struct{}
-	sessionTTL       time.Duration
-	repository       Repository
-	providerVerifier ProviderVerifier
-	tokenIssuer      AccessTokenIssuer
-	refreshFactory   RefreshTokenFactory
-	refreshHasher    RefreshTokenHasher
-	now              func() time.Time
-	newID            IDFactory
+	rewardObserver           func(context.Context, TrustedIdentity, bool)
+	requiredConsentValidator RequiredConsentValidator
+	tenantID                 string
+	allowedCountries         map[string]struct{}
+	sessionTTL               time.Duration
+	repository               Repository
+	providerVerifier         ProviderVerifier
+	tokenIssuer              AccessTokenIssuer
+	refreshFactory           RefreshTokenFactory
+	refreshHasher            RefreshTokenHasher
+	now                      func() time.Time
+	newID                    IDFactory
 }
 
 func NewService(config ServiceConfig) (*Service, error) {
@@ -130,11 +132,12 @@ func (service *Service) Exchange(ctx context.Context, input ExchangeInput) (Auth
 	if err != nil {
 		return Authentication{}, err
 	}
-	result, err := service.authentication(account, session, refreshToken)
+	result, err := service.currentAuthentication(ctx, account, session, refreshToken)
 	if err != nil {
 		_ = service.repository.RevokeSession(ctx, account.ID, session.ID, now)
 		return Authentication{}, err
 	}
+	service.observeReward(ctx, TrustedIdentity{Subject: account.ID, TenantID: account.TenantID, Country: session.Country, Session: session.ID}, false)
 	return result, nil
 }
 
@@ -185,11 +188,12 @@ func (service *Service) Refresh(ctx context.Context, presentedToken string) (Aut
 	if err != nil {
 		return Authentication{}, err
 	}
-	result, err := service.authentication(account, session, nextToken)
+	result, err := service.currentAuthentication(ctx, account, session, nextToken)
 	if err != nil {
 		_ = service.repository.RevokeSession(ctx, account.ID, session.ID, now)
 		return Authentication{}, err
 	}
+	service.observeReward(ctx, TrustedIdentity{Subject: account.ID, TenantID: account.TenantID, Country: session.Country, Session: session.ID}, false)
 	return result, nil
 }
 
@@ -286,7 +290,11 @@ func (service *Service) UpdateProfile(ctx context.Context, trusted TrustedIdenti
 	if _, err := time.LoadLocation(update.TimeZone); err != nil {
 		return Profile{}, ErrInvalidInput
 	}
-	return service.repository.UpdateProfile(ctx, principal.Subject, update, service.now().UTC())
+	profile, err := service.repository.UpdateProfile(ctx, principal.Subject, update, service.now().UTC())
+	if err == nil {
+		service.observeReward(ctx, trusted, true)
+	}
+	return profile, err
 }
 
 func validProfileEmail(value string) bool {
@@ -332,18 +340,37 @@ func (service *Service) RecordConsent(ctx context.Context, trusted TrustedIdenti
 		!validSafeIdentifier(update.PolicyVersion, 64) {
 		return Consent{}, ErrInvalidInput
 	}
+	trustedRepository, hasTrustedRepository := service.repository.(TrustedConsentRepository)
+	if update.Granted && mandatoryConsent(update.Purpose) && !hasTrustedRepository {
+		if service.requiredConsentValidator == nil {
+			return Consent{}, ErrProviderUnavailable
+		}
+		if err := service.requiredConsentValidator(ctx, trusted, update.Purpose, update.PolicyVersion); err != nil {
+			return Consent{}, err
+		}
+	}
 	evidenceID, err := service.newID("consent")
 	if err != nil {
 		return Consent{}, fmt.Errorf("create consent evidence ID: %w", err)
 	}
 	now := service.now().UTC()
-	return service.repository.RecordConsent(ctx, principal.Subject, Consent{
+	input := Consent{
 		EvidenceID:    evidenceID,
 		Purpose:       update.Purpose,
 		Granted:       update.Granted,
 		PolicyVersion: update.PolicyVersion,
 		RecordedAt:    now,
-	}, now)
+	}
+	var consent Consent
+	if hasTrustedRepository {
+		consent, err = trustedRepository.RecordTrustedConsent(ctx, trusted, input, now)
+	} else {
+		consent, err = service.repository.RecordConsent(ctx, principal.Subject, input, now)
+	}
+	if err == nil && mandatoryConsent(update.Purpose) {
+		service.observeReward(ctx, trusted, true)
+	}
+	return consent, err
 }
 
 func (service *Service) ExportData(ctx context.Context, trusted TrustedIdentity) (DataExport, error) {
@@ -380,7 +407,25 @@ func (service *Service) RequestDeletion(ctx context.Context, trusted TrustedIden
 		return DeletionRequest{}, fmt.Errorf("create deletion request ID: %w", err)
 	}
 	now := service.now().UTC()
-	return service.repository.CreateDeletionRequest(ctx, DeletionRequest{ID: id, IdentityID: principal.Subject, Status: "SCHEDULED", Reason: reason, RequestedAt: now, EffectiveAt: now.Add(30 * 24 * time.Hour)})
+	repository, ok := service.repository.(TrustedDeletionRepository)
+	if !ok {
+		return DeletionRequest{}, ErrProviderUnavailable
+	}
+	return repository.RequestTrustedDeletion(ctx, trusted, DeletionRequest{ID: id, IdentityID: principal.Subject, Status: "SCHEDULED", Reason: reason, RequestedAt: now, EffectiveAt: now.Add(30 * 24 * time.Hour)})
+}
+
+// Revalidate after the token issuer returns as well. A deadline or revocation
+// can become effective after the repository commits but before a token is sent.
+func (service *Service) currentAuthentication(ctx context.Context, account Identity, session Session, refreshToken string) (Authentication, error) {
+	result, err := service.authentication(account, session, refreshToken)
+	if err != nil {
+		return Authentication{}, err
+	}
+	_, _, err = service.repository.Authenticate(ctx, TrustedIdentity{Subject: account.ID, TenantID: account.TenantID, Country: session.Country, Session: session.ID}, service.now().UTC())
+	if err != nil {
+		return Authentication{}, err
+	}
+	return result, nil
 }
 
 func (service *Service) authentication(account Identity, session Session, refreshToken string) (Authentication, error) {
@@ -446,7 +491,7 @@ func sessionView(session Session, current bool) SessionView {
 
 func validConsentPurpose(purpose ConsentPurpose) bool {
 	switch purpose {
-	case ConsentAnalytics, ConsentMarketing, ConsentLocationServiceability, ConsentLocationDelivery:
+	case ConsentTermsOfService, ConsentPrivacyPolicy, ConsentAnalytics, ConsentAdvertising, ConsentMarketing, ConsentLocationServiceability, ConsentLocationDelivery:
 		return true
 	default:
 		return false

@@ -3,7 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "engines": {"node": ">=22.12.0"},
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "dev:fixture-api": "node e2e/fixture-api.mjs",
@@ -29,7 +31,7 @@
     "react-hook-form": "7.86.0",
     "react-router": "8.3.0",
     "tailwind-merge": "3.6.0",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.13.0",
@@ -44,7 +46,7 @@
     "@types/react-dom": "19.2.5",
     "@types/node": "26.4.0",
     "@vitejs/plugin-react": "6.1.0",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "4.1.12",
     "eslint": "10.9.1",
     "globals": "17.11.0",
     "jsdom": "29.1.1",
@@ -52,7 +54,10 @@
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
     "typescript-eslint": "8.68.0",
-    "vite": "8.2.2",
-    "vitest": "4.1.11"
+    "vite": "8.3.5",
+    "vitest": "4.1.12"
+  },
+  "overrides": {
+    "minimatch@>=10.0.0 <11.0.0": "11.0.1"
   }
 }

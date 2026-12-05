@@ -1,0 +1,35 @@
+{
+  "generator": "Independent Python hashlib/json; original FINAL and SETTLED_CREDIT protocol, fixed field order, nanosecond UTC strings.",
+  "publisher_claims": {
+    "scope": {
+      "tenant_id": "tenant-a",
+      "country_code": "IN",
+      "provider": "ADMOB",
+      "publisher_id": "pub-123",
+      "settlement_account_id": "settlement-alias-a"
+    },
+    "authority_id": "publisher-remittances",
+    "reference": "remittance-original",
+    "currency": "INR",
+    "amount_minor": 100000,
+    "finalized_at": "2026-11-01T06:00:00.000000789Z"
+  },
+  "bank_claims": {
+    "scope": {
+      "tenant_id": "tenant-a",
+      "country_code": "IN",
+      "provider": "ADMOB",
+      "publisher_id": "pub-123",
+      "settlement_account_id": "settlement-alias-a"
+    },
+    "authority_id": "bank-credits",
+    "reference": "credit-original",
+    "currency": "INR",
+    "amount_minor": 100000,
+    "remittance_authority_id": "publisher-remittances",
+    "remittance_reference": "remittance-original",
+    "settled_at": "2026-11-01T07:00:00.000000321Z"
+  },
+  "publisher_sha256": "e8bb7adeae9c347d37a8e1da2387ce0dc2494a3703c2892e9b929be7abb4d0da",
+  "bank_sha256": "665e77d0a6fb138695b10a2d1629fae572efbee8bcbe07f620e0666e56724bfd"
+}

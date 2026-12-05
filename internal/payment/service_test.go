@@ -96,3 +96,39 @@ func paymentScope() Scope {
 	return Scope{TenantID: "tenant-synthetic-001", Country: "IN", CustomerID: "customer-synthetic-001"}
 }
 func paymentClock() time.Time { return time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC) }
+
+type refundCallbackProvider struct {
+	syntheticPaymentProvider
+	callback func(ProviderRefundRequest)
+}
+
+func (provider *refundCallbackProvider) Refund(_ context.Context, input ProviderRefundRequest) (ProviderRefundSubmission, error) {
+	provider.callback(input)
+	return ProviderRefundSubmission{}, errors.New("late HTTP timeout after provider callback")
+}
+func TestAuthoritativeRefundCallbackWinsLateHTTPTimeout(t *testing.T) {
+	secret := []byte("synthetic-provider-secret-32-bytes-minimum")
+	provider := &refundCallbackProvider{}
+	service, err := NewServiceWithProviders(paymentClock, map[Method][]byte{MethodRazorpay: secret}, map[Method]ProviderInitializer{MethodRazorpay: provider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, _, err := service.Create(paymentScope(), "payment-callback-race-0001", "order-callback-race-001", MethodRazorpay, Money{AmountMinor: 1000, Currency: "INR"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capturedBody, _ := json.Marshal(ProviderEvent{EventID: "capture-callback-race-001", PaymentID: created.ID, ProviderReference: created.ProviderReference, Status: StatusCaptured, AmountMinor: 1000, Currency: "INR"})
+	if _, _, err = service.HandleWebhook(MethodRazorpay, Sign(secret, capturedBody), capturedBody); err != nil {
+		t.Fatal(err)
+	}
+	provider.callback = func(input ProviderRefundRequest) {
+		body, _ := json.Marshal(ProviderEvent{EventID: "refund-callback-race-001", PaymentID: created.ID, ProviderReference: created.ProviderReference, Status: StatusRefunded, AmountMinor: input.Amount.AmountMinor, Currency: "INR"})
+		if _, _, err := service.HandleWebhook(MethodRazorpay, Sign(secret, body), body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refunded, err := service.RequestRefundOnce(t.Context(), paymentScope(), created.ID, created.Amount, "Vendor rejected order")
+	if err != nil || refunded.Status != StatusRefunded {
+		t.Fatalf("confirmed refund lost to late HTTP failure: %+v %v", refunded, err)
+	}
+}

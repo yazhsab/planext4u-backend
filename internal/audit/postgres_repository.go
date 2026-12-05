@@ -29,6 +29,8 @@ func (repository *PostgresRepository) Ready(ctx context.Context) error {
 	var ready bool
 	if err := repository.pool.QueryRow(ctx, `
 		SELECT to_regclass('audit.events') IS NOT NULL
+		   AND has_table_privilege(current_user,to_regclass('audit.events'),'SELECT')
+		   AND has_table_privilege(current_user,to_regclass('audit.events'),'INSERT')
 		   AND EXISTS (
 		       SELECT 1 FROM information_schema.columns
 		       WHERE table_schema = 'audit' AND table_name = 'events' AND column_name = 'tenant_sequence'

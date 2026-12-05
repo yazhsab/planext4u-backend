@@ -1,0 +1,3 @@
+SET ROLE planext4u_booking_owner;
+REVOKE SELECT ON booking.franchise_revenue_sources,booking.franchise_final_balance_receipts FROM planext4u_fulfillment_runtime;
+RESET ROLE;

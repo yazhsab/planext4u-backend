@@ -58,6 +58,7 @@ func main() {
 func run(root string, check bool) error {
 	for _, contractPath := range []string{
 		"api/openapi/admin.openapi.json",
+		"api/openapi/advertising.openapi.json",
 		"api/openapi/audit.openapi.json",
 		"api/openapi/booking.openapi.json",
 		"api/openapi/common.openapi.json",

@@ -23,6 +23,22 @@ func TestCatalogRuntimeConfigurationFailsClosed(t *testing.T) {
 	if err != nil || config.service.ServiceName != "planext4u-catalog" || config.service.HTTPAddress != ":8085" {
 		t.Fatalf("config=%#v err=%v", config, err)
 	}
+	if config.geographicDiscovery {
+		t.Fatal("geographic discovery defaults enabled")
+	}
+	values["CATALOG_GEOGRAPHIC_DISCOVERY_ENABLED"] = "true"
+	if current, err := loadRuntimeConfig(lookup); err != nil || !current.geographicDiscovery {
+		t.Fatal("geographic discovery flag", err)
+	}
+	values["CATALOG_GEOGRAPHIC_DISCOVERY_ENABLED"] = "yes"
+	if _, err := loadRuntimeConfig(lookup); err == nil {
+		t.Fatal("invalid geographic discovery flag accepted")
+	}
+	delete(values, "CATALOG_GEOGRAPHIC_DISCOVERY_ENABLED")
+	values["GOOGLE_MAPS_API_KEY_FILE"] = "/run/credentials/catalog/google-maps-api-key"
+	if current, err := loadRuntimeConfig(lookup); err != nil || current.googleMapsKeyFile != values["GOOGLE_MAPS_API_KEY_FILE"] {
+		t.Fatal("Google Maps secret file configuration", err)
+	}
 	values["DATABASE_URL_FILE"] = "/run/secrets/catalog-database-url"
 	if _, err := loadRuntimeConfig(lookup); err == nil {
 		t.Fatal("ambiguous database secret sources were accepted")

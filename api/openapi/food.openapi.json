@@ -1,6 +1,14 @@
 {
   "components": {
     "parameters": {
+      "CartID": {
+        "in": "path",
+        "name": "cart_id",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
       "Cuisine": {
         "in": "query",
         "name": "cuisine",
@@ -35,14 +43,6 @@
           "type": "string"
         }
       },
-      "RestaurantID": {
-        "in": "path",
-        "name": "restaurant_id",
-        "required": true,
-        "schema": {
-          "type": "string"
-        }
-      },
       "PostalCode": {
         "in": "query",
         "name": "postal_code",
@@ -50,6 +50,14 @@
         "schema": {
           "maxLength": 12,
           "minLength": 3,
+          "type": "string"
+        }
+      },
+      "RestaurantID": {
+        "in": "path",
+        "name": "restaurant_id",
+        "required": true,
+        "schema": {
           "type": "string"
         }
       }
@@ -93,6 +101,47 @@
         ],
         "type": "object"
       },
+      "ClientHandoff": {
+        "additionalProperties": false,
+        "properties": {
+          "access_code": {
+            "type": "string"
+          },
+          "authorization_url": {
+            "type": "string"
+          },
+          "provider_order_id": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "DispatchTransitionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "RIDER_ASSIGNED",
+              "PICKED_UP",
+              "DELIVERED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "FoodCart": {
         "additionalProperties": false,
         "properties": {
@@ -132,6 +181,10 @@
           },
           "tax": {
             "$ref": "#/components/schemas/Money"
+          },
+          "tender_review_available": {
+            "description": "Optional server capability. Absent/false keeps bank-only checkout; the mobile client never infers reviewed wallet support.",
+            "type": "boolean"
           },
           "total": {
             "$ref": "#/components/schemas/Money"
@@ -281,6 +334,17 @@
           "tax": {
             "$ref": "#/components/schemas/Money"
           },
+          "tender": {
+            "$ref": "#/components/schemas/FoodTenderSummary",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FoodTenderSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timeline": {
             "items": {
               "$ref": "#/components/schemas/OrderEvent"
@@ -323,6 +387,16 @@
           "cart_id": {
             "type": "string"
           },
+          "cart_revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cash_wallet_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
           "payment_method": {
             "enum": [
               "WALLET",
@@ -330,6 +404,15 @@
               "PAYSTACK"
             ],
             "type": "string"
+          },
+          "tender_fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "wallet_points": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -340,6 +423,7 @@
       },
       "FoodOrderStatus": {
         "enum": [
+          "PENDING_PAYMENT",
           "PENDING_RESTAURANT",
           "ACCEPTED",
           "PREPARING",
@@ -356,6 +440,17 @@
       "FoodPayment": {
         "additionalProperties": false,
         "properties": {
+          "client_handoff": {
+            "$ref": "#/components/schemas/ClientHandoff",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "method": {
             "type": "string"
           },
@@ -364,6 +459,7 @@
             "x-planext4u-sensitive": true
           },
           "refund_state": {
+            "description": "PENDING durable compensation; SUBMITTED provider refund awaiting authority; RECONCILIATION_REQUIRED ambiguous provider outcome; REFUNDED only after authority confirms; WALLET_REVERSED only after ledger reversal; CANCELLED uncaptured cancellation.",
             "type": "string"
           },
           "status": {
@@ -374,6 +470,173 @@
           "method",
           "status",
           "reference"
+        ],
+        "type": "object"
+      },
+      "FoodProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "pattern": "^[A-Z][A-Z0-9_]+$",
+                "type": "string"
+              },
+              "correlation_id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "details": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "field_errors": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "correlation_id",
+              "retryable",
+              "field_errors",
+              "details"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "FoodTenderQuote": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "external_due": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "gross": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "payment_method": {
+            "$ref": "#/components/schemas/PaymentMethod",
+            "enum": [
+              "WALLET",
+              "RAZORPAY",
+              "PAYSTACK"
+            ],
+            "type": "string"
+          },
+          "source_revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "wallet_points": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wallet_points",
+          "wallet_applied",
+          "cash_wallet_applied",
+          "external_due",
+          "fingerprint",
+          "source_revision",
+          "gross",
+          "payment_method",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "FoodTenderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wallet_points": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wallet_points",
+          "cash_wallet_minor"
+        ],
+        "type": "object"
+      },
+      "FoodTenderSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "external_due": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "wallet_points": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wallet_points",
+          "wallet_applied",
+          "cash_wallet_applied",
+          "external_due"
         ],
         "type": "object"
       },
@@ -527,6 +790,9 @@
         ],
         "type": "object"
       },
+      "PaymentMethod": {
+        "type": "string"
+      },
       "PricedOption": {
         "additionalProperties": false,
         "properties": {
@@ -634,23 +900,6 @@
           "status"
         ],
         "type": "object"
-      },
-      "DispatchTransitionRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "status": {
-            "enum": [
-              "RIDER_ASSIGNED",
-              "PICKED_UP",
-              "DELIVERED"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "status"
-        ],
-        "type": "object"
       }
     },
     "securitySchemes": {
@@ -697,6 +946,110 @@
             "description": "Server-priced cart"
           }
         }
+      }
+    },
+    "/v1/food-carts/{cart_id}/tender-quote": {
+      "post": {
+        "description": "Requires current customer-owned cart. Review recomputes actual governed vendor point-cap terms, whole-point conversion and current balances. Create echoes its revision, fingerprint and selections; stale terms fail before purchase effects. This endpoint does not authorize capture or accept a client-supplied gross amount.",
+        "operationId": "foodTenderQuote",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CartID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FoodTenderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodTenderQuote"
+                }
+              }
+            },
+            "description": "Scoped current exact payment breakdown"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodProblem"
+                }
+              }
+            },
+            "description": "The requested payment review is unavailable or invalid"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodProblem"
+                }
+              }
+            },
+            "description": "The requested payment review is unavailable or invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodProblem"
+                }
+              }
+            },
+            "description": "The requested payment review is unavailable or invalid"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodProblem"
+                }
+              }
+            },
+            "description": "The requested payment review is unavailable or invalid"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodProblem"
+                }
+              }
+            },
+            "description": "The requested payment review is unavailable or invalid"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodProblem"
+                }
+              }
+            },
+            "description": "Requested tender is invalid or exceeds the governed point cap"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodProblem"
+                }
+              }
+            },
+            "description": "The requested payment review is unavailable or invalid"
+          }
+        },
+        "summary": "Review exact reward points, monetary wallet and bank remainder without moving money"
       }
     },
     "/v1/food-orders": {

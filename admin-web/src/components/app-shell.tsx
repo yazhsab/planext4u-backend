@@ -65,7 +65,7 @@ export function AppShell({session, countryChanging, onCountryChange}: AppShellPr
             <NavLink
               key={item.id}
               to={item.path}
-              end={item.path === "/"}
+              end={item.path === "/" || item.path === "/franchise" || item.path === "/support"}
               onClick={closeMenu}
               className={({isActive}) => cn("nav-link", isActive && "nav-link-active")}
             >

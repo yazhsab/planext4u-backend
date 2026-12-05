@@ -30,6 +30,43 @@ func TestBEMedia001CleanLifecycleAndIdempotentCompletion(t *testing.T) {
 	}
 }
 
+func TestStaleRejectedScanCannotDeleteReadyDeliverySignature(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	service, objects, _, now := mediaFixture(t)
+	grant, err := service.Presign(ctx, "tenant-synthetic", "IN", "rider-synthetic", signatureTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset := grant.Asset
+	objects.metadata[asset.ObjectKey] = ObjectMetadata{ContentType: asset.ContentType, SizeBytes: asset.SizeBytes, SHA256: asset.SHA256}
+	service.scanner = scannerFunc(func(ctx context.Context, key string) (ScanResult, error) {
+		if key != asset.ObjectKey {
+			t.Fatal("unexpected scan key")
+		}
+		// A second request commits the clean result before this scan returns.
+		current, err := service.repository.Get(ctx, asset.TenantID, asset.OwnerID, asset.ID)
+		if err != nil || current.State != StatePendingScan {
+			t.Fatalf("scan state=%s err=%v", current.State, err)
+		}
+		current.State, current.ReadyAt, current.Version = StateReady, now, current.Version+1
+		if err := service.repository.Update(ctx, current, current.Version-1); err != nil {
+			t.Fatal(err)
+		}
+		return ScanResult{ReasonCode: "MALWARE_DETECTED"}, nil
+	})
+	if _, err := service.Complete(ctx, asset.TenantID, asset.OwnerID, asset.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale scan err=%v", err)
+	}
+	if objects.deleted[asset.ObjectKey] {
+		t.Fatal("stale scan deleted the object after a ready result committed")
+	}
+	stored, err := service.Get(ctx, asset.TenantID, asset.OwnerID, asset.ID)
+	if err != nil || stored.State != StateReady {
+		t.Fatalf("signature state=%s err=%v", stored.State, err)
+	}
+}
+
 func TestBEMedia001ExpiryMismatchMalwareAndIDORDenial(t *testing.T) {
 	t.Parallel()
 	service, objects, scanner, now := mediaFixture(t)
@@ -146,6 +183,16 @@ func TestCatalogImageUploadRequiresAccessibleIntrinsicMetadata(t *testing.T) {
 func validRequest() PresignRequest {
 	return PresignRequest{Purpose: PurposeCatalogImage, ContentType: "image/jpeg", SizeBytes: 4096,
 		SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", AltText: "Fresh milk bottle", Width: 1200, Height: 1200}
+}
+
+func signatureTestRequest() PresignRequest {
+	return PresignRequest{Purpose: PurposeDeliverySignature, ResourceID: "delivery-synthetic", ContentType: "image/png", SizeBytes: 4096, SHA256: strings.Repeat("a", 64)}
+}
+
+type scannerFunc func(context.Context, string) (ScanResult, error)
+
+func (scan scannerFunc) Scan(ctx context.Context, key string) (ScanResult, error) {
+	return scan(ctx, key)
 }
 
 func mediaFixture(t *testing.T) (*Service, *fakeObjects, *fakeScanner, *time.Time) {

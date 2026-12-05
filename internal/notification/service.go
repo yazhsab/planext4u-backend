@@ -60,9 +60,11 @@ func (service *Service) DeviceEndpoints(ctx context.Context, tenantID, country, 
 }
 
 type Service struct {
-	repository Repository
-	providers  map[Channel]Provider
-	clock      func() time.Time
+	participantGate    participantGateState
+	contactabilityGate contactabilityGateState
+	repository         Repository
+	providers          map[Channel]Provider
+	clock              func() time.Time
 }
 
 func NewService(repository Repository, providers map[Channel]Provider, clock func() time.Time) (*Service, error) {
@@ -154,18 +156,36 @@ func (service *Service) Queue(ctx context.Context, command QueueCommand) (Delive
 	delivery := Delivery{ID: newUUID(), TenantID: command.TenantID, Country: command.Country, SubjectID: command.SubjectID, RecipientRef: command.RecipientRef,
 		Channel: command.Channel, Purpose: command.Purpose, TemplateKey: command.TemplateKey, TemplateVersion: template.Version, Locale: template.Locale,
 		RenderedSubject: subject, RenderedBody: body, Data: cloneStringMap(command.Data), Status: DeliveryQueued, CreatedAt: now, UpdatedAt: now}
-	allowed, reason, err := service.allowed(ctx, command)
-	if err != nil {
-		return Delivery{}, err
-	}
-	if !allowed {
-		delivery.Status, delivery.SuppressionReason = DeliverySuppressed, reason
-	}
 	message := messaging.Message{ID: newUUID(), TenantID: command.TenantID, Country: command.Country, Producer: "notification-service",
 		EventType: "planext4u.notification.delivery.requested.v1", SchemaVersion: 1, AggregateType: "notification-delivery", AggregateID: delivery.ID,
 		AggregateVersion: 1, CorrelationID: command.CorrelationID, CausationID: command.CausationID, Traceparent: command.Traceparent,
 		Classification: "CONFIDENTIAL", OccurredAt: now, Data: map[string]any{"delivery_id": delivery.ID, "channel": string(delivery.Channel)}}
-	stored, _, err := service.repository.Queue(ctx, delivery, message, command.IdempotencyKey)
+	var stored Delivery
+	denial, err := service.withRecipient(ctx, command.Purpose, command.TenantID, command.Country, command.SubjectID, func(ctx context.Context, check RecipientCheck) error {
+		allowed, reason, e := service.allowed(ctx, command)
+		if e != nil {
+			return ErrAuthorityUnavailable
+		}
+		if !allowed {
+			delivery.Status, delivery.SuppressionReason = DeliverySuppressed, reason
+		}
+		currentReason, e := check(ctx)
+		if e != nil {
+			return ErrAuthorityUnavailable
+		}
+		if currentReason != "" {
+			delivery.Status, delivery.SuppressionReason = DeliverySuppressed, currentReason
+		}
+		stored, _, e = service.repository.Queue(ctx, delivery, message, command.IdempotencyKey)
+		return e
+	})
+	if err != nil {
+		return Delivery{}, err
+	}
+	if denial != "" {
+		delivery.Status, delivery.SuppressionReason = DeliverySuppressed, denial
+		stored, _, err = service.repository.Queue(ctx, delivery, message, command.IdempotencyKey)
+	}
 	return stored, err
 }
 
@@ -180,20 +200,81 @@ func (service *Service) Process(ctx context.Context, tenantID, deliveryID string
 	if !claimed {
 		return ErrConflict
 	}
+	entered := false
+	denial, gateErr := service.withRecipient(ctx, delivery.Purpose, delivery.TenantID, delivery.Country, delivery.SubjectID, func(ctx context.Context, check RecipientCheck) error {
+		entered = true
+		allowed, reason, e := service.allowed(ctx, QueueCommand{TenantID: delivery.TenantID, Country: delivery.Country, SubjectID: delivery.SubjectID, Purpose: delivery.Purpose, Channel: delivery.Channel})
+		if e != nil {
+			delivery.Status, delivery.LastErrorCode, delivery.UpdatedAt = DeliveryQueued, "NOTIFICATION_AUTHORITY_UNAVAILABLE", service.clock().UTC()
+			if updateErr := service.repository.UpdateDelivery(ctx, delivery); updateErr != nil {
+				return updateErr
+			}
+			return ErrAuthorityUnavailable
+		}
+		if !allowed {
+			delivery.Status, delivery.SuppressionReason, delivery.UpdatedAt = DeliverySuppressed, reason, service.clock().UTC()
+			return service.repository.UpdateDelivery(ctx, delivery)
+		}
+		currentReason, e := check(ctx)
+		if e != nil {
+			delivery.Status, delivery.LastErrorCode, delivery.UpdatedAt = DeliveryQueued, "CONTACTABILITY_AUTHORITY_UNAVAILABLE", service.clock().UTC()
+			if updateErr := service.repository.UpdateDelivery(ctx, delivery); updateErr != nil {
+				return updateErr
+			}
+			return ErrAuthorityUnavailable
+		}
+		if currentReason != "" {
+			delivery.Status, delivery.SuppressionReason, delivery.UpdatedAt = DeliverySuppressed, currentReason, service.clock().UTC()
+			return service.repository.UpdateDelivery(ctx, delivery)
+		}
+		return service.sendClaimed(ctx, delivery)
+	})
+	if denial != "" && gateErr == nil {
+		delivery.Status, delivery.SuppressionReason, delivery.UpdatedAt = DeliverySuppressed, denial, service.clock().UTC()
+		return service.repository.UpdateDelivery(ctx, delivery)
+	}
+	if gateErr != nil && !entered {
+		delivery.Status, delivery.LastErrorCode, delivery.UpdatedAt = DeliveryQueued, "NOTIFICATION_AUTHORITY_UNAVAILABLE", service.clock().UTC()
+		if e := service.repository.UpdateDelivery(ctx, delivery); e != nil {
+			return e
+		}
+		return ErrAuthorityUnavailable
+	}
+	return gateErr
+}
+
+func (service *Service) sendClaimed(ctx context.Context, delivery Delivery) error {
 	provider := service.providers[delivery.Channel]
 	if provider == nil {
 		delivery.Status, delivery.LastErrorCode, delivery.UpdatedAt = DeliveryFailed, "PROVIDER_NOT_CONFIGURED", service.clock().UTC()
 		_ = service.repository.UpdateDelivery(ctx, delivery)
 		return ErrInvalidRequest
 	}
-	receipt, sendErr := provider.Send(ctx, ProviderMessage{DeliveryID: delivery.ID, TenantID: delivery.TenantID, RecipientRef: delivery.RecipientRef, Subject: delivery.RenderedSubject, Body: delivery.RenderedBody, Data: cloneStringMap(delivery.Data)})
+	message := ProviderMessage{DeliveryID: delivery.ID, TenantID: delivery.TenantID,
+		RecipientRef: delivery.RecipientRef, Subject: delivery.RenderedSubject,
+		Body: delivery.RenderedBody, Data: cloneStringMap(delivery.Data)}
+	receipt, sendErr := service.dispatch(ctx, delivery, provider, message)
 	if sendErr != nil {
+		denied := &recipientDeniedError{}
+		if errors.As(sendErr, &denied) {
+			delivery.Status, delivery.SuppressionReason, delivery.UpdatedAt = DeliverySuppressed, denied.reason, service.clock().UTC()
+			return service.repository.UpdateDelivery(ctx, delivery)
+		}
+		if errors.Is(sendErr, ErrAuthorityUnavailable) {
+			delivery.Status, delivery.LastErrorCode, delivery.UpdatedAt = DeliveryQueued, "CONTACTABILITY_AUTHORITY_UNAVAILABLE", service.clock().UTC()
+			if err := service.repository.UpdateDelivery(ctx, delivery); err != nil {
+				return err
+			}
+			return ErrAuthorityUnavailable
+		}
 		providerErr := &ProviderError{}
 		if errors.As(sendErr, &providerErr) {
 			delivery.LastErrorCode = safeErrorCode(providerErr.Code)
 			if providerErr.Retryable {
 				delivery.Status, delivery.UpdatedAt = DeliveryQueued, service.clock().UTC()
-				_ = service.repository.UpdateDelivery(ctx, delivery)
+				if err := service.repository.UpdateDelivery(ctx, delivery); err != nil {
+					return err
+				}
 				return ErrProviderRetryable
 			}
 		} else {
@@ -206,7 +287,78 @@ func (service *Service) Process(ctx context.Context, tenantID, deliveryID string
 		return ErrInvalidRequest
 	}
 	delivery.Status, delivery.ProviderMessageID, delivery.LastErrorCode, delivery.UpdatedAt = receipt.Status, receipt.ProviderMessageID, "", service.clock().UTC()
-	return service.repository.UpdateDelivery(ctx, delivery)
+	err := service.repository.UpdateDelivery(ctx, delivery)
+	if delivery.Channel == ChannelEmail && errors.Is(err, ErrConflict) {
+		// A signed provider event may complete the claim before the HTTP
+		// response. Preserve its stronger outcome for this exact message.
+		current, readErr := service.repository.Delivery(ctx, delivery.TenantID, delivery.ID)
+		if readErr == nil && current.ProviderMessageID == delivery.ProviderMessageID &&
+			(current.Status == DeliverySent || current.Status == DeliveryDelivered ||
+				current.Status == DeliveryFailed && strings.HasPrefix(current.LastErrorCode, "RESEND_")) {
+			return nil
+		}
+	}
+	return err
+}
+
+// Verified email adapters checkpoint after recipient resolution and right before
+// the provider call. Other email adapters conservatively checkpoint on entry.
+type emailDispatchCheckpoint func(context.Context, string) (string, error)
+
+type checkpointedEmailProvider interface {
+	sendEmail(context.Context, ProviderMessage, emailDispatchCheckpoint) (ProviderReceipt, error)
+}
+
+func (service *Service) dispatch(ctx context.Context, delivery Delivery, provider Provider, message ProviderMessage) (ProviderReceipt, error) {
+	eligibility := RecipientCheck(func(ctx context.Context) (string, error) {
+		_, reason, err := service.allowed(ctx, QueueCommand{TenantID: delivery.TenantID, Country: delivery.Country,
+			SubjectID: delivery.SubjectID, Purpose: delivery.Purpose, Channel: delivery.Channel})
+		return reason, err
+	})
+	if delivery.Channel != ChannelEmail {
+		if delivery.Purpose == PurposeMarketing {
+			ctx = context.WithValue(ctx, providerEligibilityContextKey{}, eligibility)
+		}
+		if broadcast := broadcastTemplateID(delivery.TemplateKey); broadcast != "" {
+			repository, ok := service.repository.(*PostgresRepository)
+			_, fcm := provider.(*FCMProvider)
+			if !ok || !fcm {
+				return ProviderReceipt{}, ErrAuthorityUnavailable
+			}
+			checkpoint := pushDispatchCheckpoint(func(ctx context.Context) error {
+				return repository.markSegmentedPushDispatch(ctx, delivery, broadcast)
+			})
+			ctx = context.WithValue(ctx, pushDispatchCheckpointKey{}, checkpoint)
+		}
+		return provider.Send(ctx, message)
+	}
+	checkpoint := func(ctx context.Context, resendSender string) (string, error) {
+		reason, err := eligibility(ctx)
+		if err != nil {
+			return "", ErrAuthorityUnavailable
+		}
+		if reason != "" {
+			return "", &recipientDeniedError{reason: reason}
+		}
+		if resendSender != "" {
+			reference, err := service.repository.MarkResendDispatch(ctx, delivery, resendSender)
+			if err != nil {
+				return "", ErrAuthorityUnavailable
+			}
+			return reference, nil
+		}
+		if err := service.repository.MarkEmailDispatch(ctx, delivery); err != nil {
+			return "", ErrAuthorityUnavailable
+		}
+		return "", nil
+	}
+	if sender, ok := provider.(checkpointedEmailProvider); ok {
+		return sender.sendEmail(ctx, message, checkpoint)
+	}
+	if _, err := checkpoint(ctx, ""); err != nil {
+		return ProviderReceipt{}, err
+	}
+	return provider.Send(ctx, message)
 }
 
 func (service *Service) RecordReceipt(ctx context.Context, tenantID, deliveryID string, receipt ProviderReceipt) (bool, error) {
@@ -226,11 +378,11 @@ func (service *Service) allowed(ctx context.Context, command QueueCommand) (bool
 		return false, "", err
 	}
 	if command.Purpose == PurposeMarketing {
-		consent, consentExists, consentErr := service.repository.Consent(ctx, command.TenantID, command.SubjectID, command.Purpose)
+		granted, consentErr := service.repository.MarketingConsent(ctx, command.TenantID, command.Country, command.SubjectID)
 		if consentErr != nil {
 			return false, "", consentErr
 		}
-		if !consentExists || !consent.Granted {
+		if !granted {
 			return false, "CONSENT_NOT_GRANTED", nil
 		}
 		if !exists || !preference.Enabled {
@@ -283,7 +435,7 @@ func validCommand(command QueueCommand) bool {
 
 func cloneStringMap(value map[string]string) map[string]string {
 	if value == nil {
-		return nil
+		return map[string]string{}
 	}
 	result := make(map[string]string, len(value))
 	for key, item := range value {

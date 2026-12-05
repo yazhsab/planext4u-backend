@@ -41,7 +41,7 @@ func NewService(config Configuration, clock func() time.Time) (*Service, error) 
 
 func (service *Service) Create(actor Actor, key string, input CreateRequest) (Request, bool, error) {
 	category, priority, description := strings.ToUpper(strings.TrimSpace(input.Category)), strings.ToUpper(strings.TrimSpace(input.Priority)), strings.TrimSpace(input.Description)
-	if (!customer(actor) && !hasRole(actor, "RIDER")) || !validKey(key) || !input.LocationConsent || !map[string]bool{"MEDICAL": true, "SAFETY": true, "FIRE": true, "ACCIDENT": true, "OTHER": true}[category] || !map[string]bool{"HIGH": true, "CRITICAL": true}[priority] || len(description) < 5 || len(description) > 2000 || !validLocation(input.Location) {
+	if (!customer(actor) && !(validActor(actor) && hasRole(actor, "RIDER"))) || !validKey(key) || !input.LocationConsent || !map[string]bool{"MEDICAL": true, "SAFETY": true, "FIRE": true, "ACCIDENT": true, "OTHER": true}[category] || !map[string]bool{"HIGH": true, "CRITICAL": true}[priority] || len(description) < 5 || len(description) > 2000 || !validLocation(input.Location) {
 		return Request{}, false, ErrInvalidRequest
 	}
 	service.mu.Lock()
@@ -51,11 +51,20 @@ func (service *Service) Create(actor Actor, key string, input CreateRequest) (Re
 		if old.fingerprint != fingerprint {
 			return Request{}, false, ErrIdempotencyConflict
 		}
-		return service.present(actor, *service.requests[old.resourceID]), true, nil
+		request := service.requests[old.resourceID]
+		if request == nil || request.tenantID != actor.TenantID || request.country != actor.Country {
+			return Request{}, false, ErrNotFound
+		}
+		if request.RequesterID != actor.Subject {
+			return Request{}, false, ErrForbidden
+		}
+		return service.present(actor, *request), true, nil
 	}
 	now := service.clock().UTC()
-	location := input.Location
-	location.CapturedAt = now
+	location, err := emergencyLocationAt(input.Location, now, service.config.LocationMaxAge)
+	if err != nil {
+		return Request{}, false, err
+	}
 	value := &Request{ID: service.next(), Revision: 1, RequesterID: actor.Subject, Category: category, Description: description, Priority: priority, Status: "OPEN", LocationConsent: true, EscalationLevel: 0, SLADeadline: now.Add(service.config.AssignmentSLA), CreatedAt: now, UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country, lastLocation: &location}
 	service.requests[value.ID], service.idempotency[scope] = value, idempotent{fingerprint, value.ID}
 	return service.present(actor, *value), false, nil
@@ -126,19 +135,29 @@ func (service *Service) UpdateLocation(actor Actor, id string, input LocationReq
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.requests[id]
-	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || (actor.Subject != value.RequesterID && actor.Subject != value.AssignedResponder) {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || !emergencyParticipant(actor, *value) {
 		return Request{}, ErrForbidden
 	}
-	value.LocationConsent = input.Consent
-	value.UpdatedAt = service.clock().UTC()
-	value.Revision++
-	if !input.Consent {
-		value.lastLocation = nil
+	if value.Status == "RESOLVED" {
+		if input.Consent {
+			return Request{}, ErrConflict
+		}
 		return service.present(actor, *value), nil
 	}
-	location := input.Location
-	location.CapturedAt = service.clock().UTC()
-	value.lastLocation = &location
+	if input.Consent && !value.LocationConsent && actor.Subject != value.RequesterID {
+		return Request{}, ErrForbidden
+	}
+	now := service.clock().UTC()
+	var next *Location
+	if input.Consent {
+		location, err := emergencyLocationAt(input.Location, now, service.config.LocationMaxAge)
+		if err != nil {
+			return Request{}, err
+		}
+		next = &location
+	}
+	value.LocationConsent, value.UpdatedAt, value.lastLocation = input.Consent, now, next
+	value.Revision++
 	return service.present(actor, *value), nil
 }
 
@@ -153,7 +172,7 @@ func (service *Service) Transition(actor Actor, key, id string, revision int64, 
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.requests[id]
-	if value == nil || value.AssignedResponder != actor.Subject {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || value.AssignedResponder != actor.Subject {
 		return Request{}, false, ErrForbidden
 	}
 	scope, fingerprint := idemScope(actor, "transition:"+id, key), digest(input)
@@ -170,7 +189,7 @@ func (service *Service) Transition(actor Actor, key, id string, revision int64, 
 	value.Status, value.UpdatedAt, value.Revision = status, now, value.Revision+1
 	if status == "RESOLVED" {
 		value.ResolvedAt = &now
-		value.lastLocation = nil
+		value.LocationConsent, value.lastLocation = false, nil
 	}
 	service.idempotency[scope] = idempotent{fingerprint, id}
 	return service.present(actor, *value), false, nil
@@ -183,7 +202,7 @@ func (service *Service) Messages(actor Actor, id string) ([]Message, error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.requests[id]
-	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || !service.canView(actor, value) {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || !service.canSeeLocation(actor, value) {
 		return nil, ErrNotFound
 	}
 	return append([]Message(nil), service.messages[id]...), nil
@@ -197,7 +216,7 @@ func (service *Service) SendMessage(actor Actor, key, id string, input MessageRe
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	request := service.requests[id]
-	if request == nil || request.tenantID != actor.TenantID || request.country != actor.Country || request.Status == "RESOLVED" || (actor.Subject != request.RequesterID && actor.Subject != request.AssignedResponder) {
+	if request == nil || request.tenantID != actor.TenantID || request.country != actor.Country || !emergencyParticipant(actor, *request) {
 		return Message{}, false, ErrForbidden
 	}
 	scope, fingerprint := idemScope(actor, "message:"+id, key), digest(input)
@@ -206,10 +225,14 @@ func (service *Service) SendMessage(actor Actor, key, id string, input MessageRe
 			return Message{}, false, ErrIdempotencyConflict
 		}
 		for _, message := range service.messages[id] {
-			if message.ID == old.resourceID {
+			if message.ID == old.resourceID && message.SenderID == actor.Subject {
 				return message, true, nil
 			}
 		}
+		return Message{}, false, ErrNotFound
+	}
+	if request.Status == "RESOLVED" {
+		return Message{}, false, ErrForbidden
 	}
 	value := Message{ID: "emergency-message-" + fmt.Sprintf("%012d", service.nextSequence()), RequestID: id, SenderID: actor.Subject, Body: body, Status: "DELIVERED", CreatedAt: service.clock().UTC()}
 	service.messages[id] = append(service.messages[id], value)
@@ -280,16 +303,19 @@ func (service *Service) SLA(actor Actor) (SLAReport, error) {
 func (service *Service) present(actor Actor, value Request) Request {
 	value.AllowedActions = []string{"VIEW"}
 	value.CurrentLocation = nil
-	if value.LocationConsent && value.lastLocation != nil && service.clock().UTC().Sub(value.lastLocation.CapturedAt) <= service.config.LocationMaxAge && service.canSeeLocation(actor, &value) {
+	if value.Status != "RESOLVED" && value.LocationConsent && value.lastLocation != nil && emergencyLocationVisible(value.lastLocation.CapturedAt, service.clock().UTC(), service.config.LocationMaxAge) && service.canSeeLocation(actor, &value) {
 		location := *value.lastLocation
 		value.CurrentLocation = &location
 	}
 	value.lastLocation = nil
-	if actor.Subject == value.RequesterID && value.Status != "RESOLVED" {
+	if emergencyRequester(actor, value) && value.Status != "RESOLVED" {
 		value.AllowedActions = []string{"UPDATE_LOCATION", "REVOKE_LOCATION"}
 	}
-	if actor.Subject == value.AssignedResponder {
-		value.AllowedActions = []string{"UPDATE_LOCATION", "EN_ROUTE", "ON_SCENE", "RESOLVE"}
+	if emergencyAssignedResponder(actor, value) && value.Status != "RESOLVED" {
+		value.AllowedActions = []string{"EN_ROUTE", "ON_SCENE", "RESOLVE"}
+		if value.LocationConsent {
+			value.AllowedActions = append([]string{"UPDATE_LOCATION"}, value.AllowedActions...)
+		}
 	}
 	if responder(actor) && value.Status == "OPEN" {
 		value.AllowedActions = []string{"ACCEPT"}
@@ -297,10 +323,10 @@ func (service *Service) present(actor Actor, value Request) Request {
 	return value
 }
 func (service *Service) canView(actor Actor, value *Request) bool {
-	return actor.Subject == value.RequesterID || actor.Subject == value.AssignedResponder || responder(actor) || administrator(actor)
+	return canViewEmergency(actor, *value)
 }
 func (service *Service) canSeeLocation(actor Actor, value *Request) bool {
-	return actor.Subject == value.RequesterID || actor.Subject == value.AssignedResponder || administrator(actor)
+	return canSeeEmergencyLocation(actor, *value)
 }
 func validTransition(from, to string) bool {
 	return map[string]map[string]bool{"ASSIGNED": {"EN_ROUTE": true}, "EN_ROUTE": {"ON_SCENE": true}, "ON_SCENE": {"RESOLVED": true}}[from][to]
@@ -308,6 +334,32 @@ func validTransition(from, to string) bool {
 func validLocation(value Location) bool {
 	return value.Latitude >= -90 && value.Latitude <= 90 && value.Longitude >= -180 && value.Longitude <= 180 && value.AccuracyM > 0 && value.AccuracyM <= 1000
 }
+
+// Older clients omit the capture time. The receipt time bounds their
+// visibility. For a stated capture, reject stale samples and clock skew
+// beyond five seconds. A slightly fast clock cannot extend retention.
+func emergencyLocationAt(location Location, now time.Time, maxAge time.Duration) (Location, error) {
+	if location.CapturedAt.IsZero() {
+		location.CapturedAt = now
+		return location, nil
+	}
+	capturedAt := location.CapturedAt.UTC()
+	age := now.Sub(capturedAt)
+	if age > maxAge || age < -5*time.Second {
+		return Location{}, ErrInvalidRequest
+	}
+	if age < 0 {
+		capturedAt = now
+	}
+	location.CapturedAt = capturedAt
+	return location, nil
+}
+
+func emergencyLocationVisible(capturedAt, now time.Time, maxAge time.Duration) bool {
+	age := now.Sub(capturedAt)
+	return age >= 0 && age <= maxAge
+}
+
 func validActor(actor Actor) bool {
 	return safeID(actor.TenantID) && regexp.MustCompile(`^[A-Z]{2}$`).MatchString(actor.Country) && safeID(actor.Subject) && len(actor.Roles) > 0
 }
@@ -315,6 +367,22 @@ func customer(actor Actor) bool { return validActor(actor) && hasRole(actor, "CU
 func responder(actor Actor) bool {
 	return validActor(actor) && actor.MFAVerified && (hasRole(actor, "EMERGENCY_RESPONDER") || hasRole(actor, "SUPER_ADMIN"))
 }
+func emergencyRequesterRole(actor Actor) bool {
+	return hasRole(actor, "CUSTOMER") || hasRole(actor, "RIDER")
+}
+
+func emergencyRequester(actor Actor, value Request) bool {
+	return actor.Subject == value.RequesterID && emergencyRequesterRole(actor)
+}
+
+func emergencyAssignedResponder(actor Actor, value Request) bool {
+	return actor.Subject == value.AssignedResponder && responder(actor)
+}
+
+func emergencyParticipant(actor Actor, value Request) bool {
+	return emergencyRequester(actor, value) || emergencyAssignedResponder(actor, value)
+}
+
 func administrator(actor Actor) bool {
 	return validActor(actor) && actor.MFAVerified && (hasRole(actor, "EMERGENCY_ADMIN") || hasRole(actor, "SUPER_ADMIN"))
 }

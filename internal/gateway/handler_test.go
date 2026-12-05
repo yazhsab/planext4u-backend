@@ -90,8 +90,8 @@ func TestGatewayDerivesTrustedIdentityAndPropagatesCorrelation(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if response.Header().Get(correlationIDHeader) != "corr-synthetic-gateway-001" {
-		t.Fatalf("correlation response header = %q", response.Header().Get(correlationIDHeader))
+	if values := response.Header().Values(correlationIDHeader); len(values) != 1 || values[0] != "corr-synthetic-gateway-001" {
+		t.Fatalf("correlation response header = %q", values)
 	}
 	if response.Header().Get("Server") != "" {
 		t.Fatalf("unsafe Server response header propagated: %q", response.Header().Get("Server"))
@@ -116,6 +116,56 @@ func TestGatewayDerivesTrustedIdentityAndPropagatesCorrelation(t *testing.T) {
 	}
 	if got.header.Get(correlationIDHeader) != "corr-synthetic-gateway-001" || got.header.Get("traceparent") == "" {
 		t.Fatalf("trace headers = %#v", got.header)
+	}
+}
+
+func TestGatewayRejectsMalformedRiderTaskQueryBeforeProxy(t *testing.T) {
+	t.Parallel()
+	captured := make(chan string, 4)
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		captured <- request.URL.RawQuery
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"items":[]}`))
+	}))
+	defer upstream.Close()
+
+	rider := syntheticPrincipal()
+	rider.Roles = []string{"RIDER"}
+	limiter, err := NewMemoryLimiter(2, time.Minute, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newGatewayTestHandler(t, upstream.URL, fixedVerifier{principal: rider}, UnlimitedLimiter{}, limiter, time.Second, 1024)
+	const taskPath = "/v1/rider/tasks?"
+	const malformed = taskPath + "task_id=%ZZ"
+	const exactQuery = "task_id=2b45a64b-9c62-469b-91a3-78fb0dc6efd0"
+	get := func(path string, authenticated bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		if authenticated {
+			request.Header.Set("Authorization", "Bearer synthetic-rider")
+		}
+		request.Header.Set(correlationIDHeader, "corr-synthetic-rider-query")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if response := get(malformed, false); response.Code != http.StatusUnauthorized {
+		t.Fatalf("malformed unauthenticated query returned %d", response.Code)
+	}
+	if response := get(malformed, true); response.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(response.Body.String(), `"code":"FULFILLMENT_REQUEST_INVALID"`) ||
+		!strings.Contains(response.Body.String(), `"correlation_id":"corr-synthetic-rider-query"`) {
+		t.Fatalf("malformed filter returned %d %s", response.Code, response.Body.String())
+	}
+	if response := get(taskPath+exactQuery, true); response.Code != http.StatusOK {
+		t.Fatalf("valid filter returned %d %s", response.Code, response.Body.String())
+	}
+	if response := get(malformed, true); response.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate limit did not take precedence over filter validation: %d", response.Code)
+	}
+	if len(captured) != 1 || <-captured != exactQuery {
+		t.Fatal("upstream did not receive only the unchanged valid query")
 	}
 }
 

@@ -10,10 +10,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/yazhsab/planext4u-backend/internal/financial"
 	"github.com/yazhsab/planext4u-backend/internal/order"
 )
 
 func (service *PostgresService) SeedSettlement(actor Actor, accountID, referenceID, kind string, gross Money) (LedgerEntry, error) {
+	if configured, _, _ := service.payoutConfiguration.current(); configured {
+		return LedgerEntry{}, ErrPayoutAuthority
+	}
 	if !postgresFulfillmentActor(actor) || !hasAnyRole(actor, "SETTLEMENT_WORKER", "FINANCE", "SUPER_ADMIN") || !fulfillmentIsUUID(accountID) || !fulfillmentIsUUID(referenceID) || !safeID(kind) || gross.AmountMinor <= 0 || len(gross.Currency) != 3 {
 		return LedgerEntry{}, ErrForbidden
 	}
@@ -70,15 +74,18 @@ func (service *PostgresService) SeedOrderSettlement(actor Actor, accountID, refe
 	if err != nil {
 		return LedgerEntry{}, err
 	}
-	tax, ok := settlementBasisPoints(commissionMinor, policy.taxBasisPoints)
-	if !ok || commissionMinor+tax > grossMinor {
+	tax, taxErr := financial.SupplierWithholding(snapshot.CommercialPolicyVersion, commissionMinor, policy.taxBasisPoints)
+	if taxErr != nil || tax > grossMinor-commissionMinor {
 		return LedgerEntry{}, ErrInvalidRequest
+	}
+	if configured, _, _ := service.payoutConfiguration.current(); configured && snapshot.CommercialPolicyVersion == financial.Version {
+		return service.seedAuthoritativeOrderSettlement(actor, accountID, referenceID, kind, vendorID, snapshot, Money{AmountMinor: grossMinor, Currency: currency}, commissionMinor, tax, policy.settlementCooling)
 	}
 	return service.seedPostgresSettlement(actor, accountID, referenceID, kind, Money{AmountMinor: grossMinor, Currency: currency}, commissionMinor, tax, "order:"+snapshot.PricingPolicyVersion+":"+snapshot.CommercialPolicyVersion, policy.settlementCooling)
 }
 
 func (service *PostgresService) seedPostgresSettlement(actor Actor, accountID, referenceID, kind string, gross Money, commission, tax int64, version string, cooling time.Duration) (LedgerEntry, error) {
-	if gross.AmountMinor <= 0 || commission < 0 || tax < 0 || commission+tax > gross.AmountMinor {
+	if gross.AmountMinor <= 0 || commission < 0 || commission > gross.AmountMinor || tax < 0 || tax > gross.AmountMinor-commission {
 		return LedgerEntry{}, ErrInvalidRequest
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), fulfillmentOperationTimeout)
@@ -93,6 +100,9 @@ func (service *PostgresService) seedPostgresSettlement(actor Actor, accountID, r
 }
 
 func (service *PostgresService) Ledger(actor Actor, accountID string) ([]LedgerEntry, error) {
+	if configured, _, _ := service.payoutConfiguration.current(); configured {
+		return service.LedgerForRole(actor, accountID, "")
+	}
 	if !postgresFulfillmentActor(actor) || !fulfillmentIsUUID(accountID) || !hasAnyRole(actor, "RIDER", "VENDOR", "RESTAURANT_VENDOR", "FINANCE", "OPS_ADMIN", "SUPER_ADMIN") || !hasAnyRole(actor, "FINANCE", "OPS_ADMIN", "SUPER_ADMIN") && actor.Subject != accountID {
 		return nil, ErrForbidden
 	}
@@ -115,6 +125,9 @@ func (service *PostgresService) Ledger(actor Actor, accountID string) ([]LedgerE
 }
 
 func (service *PostgresService) RequestPayout(actor Actor, key string, entryIDs []string) (Payout, bool, error) {
+	if configured, _, _ := service.payoutConfiguration.current(); configured {
+		return service.RequestPayoutForRole(actor, key, "", entryIDs)
+	}
 	if !postgresFulfillmentActor(actor) || !hasAnyRole(actor, "RIDER", "VENDOR", "RESTAURANT_VENDOR") || !validKey(key) || len(entryIDs) == 0 || len(entryIDs) > 500 || !allFulfillmentUUIDs(entryIDs) {
 		return Payout{}, false, ErrInvalidRequest
 	}
@@ -189,6 +202,9 @@ func (service *PostgresService) RequestPayout(actor Actor, key string, entryIDs 
 }
 
 func (service *PostgresService) ApprovePayout(actor Actor, key, payoutID string, revision int64, reason string) (Payout, bool, error) {
+	if configured, _, _ := service.payoutConfiguration.current(); configured {
+		return Payout{}, false, ErrPayoutAuthority
+	}
 	if !postgresFulfillmentActor(actor) || !hasRole(actor, "FINANCE") || !actor.MFAVerified || !validKey(key) || !fulfillmentIsUUID(payoutID) || len(strings.TrimSpace(reason)) < 8 {
 		if !actor.MFAVerified {
 			return Payout{}, false, ErrMFARequired
@@ -212,25 +228,10 @@ func (service *PostgresService) ApprovePayout(actor Actor, key, payoutID string,
 }
 
 func (service *PostgresService) ExecutePayout(actor Actor, key, payoutID string, revision int64, providerReference string, success bool) (Payout, bool, error) {
-	if !postgresFulfillmentActor(actor) || !hasAnyRole(actor, "PAYOUT_WORKER", "FINANCE") || !validKey(key) || !fulfillmentIsUUID(payoutID) || !safeID(providerReference) {
-		return Payout{}, false, ErrForbidden
-	}
-	return service.mutatePayout(actor, key, payoutID, revision, "execute", providerReference, func(value *Payout) error {
-		if value.Status != "APPROVED" && value.Status != "FAILED" {
-			return ErrInvalidTransition
-		}
-		if value.ProviderReference != "" && value.ProviderReference != providerReference {
-			return ErrConflict
-		}
-		value.ProviderReference = providerReference
-		value.AttemptCount++
-		if success {
-			value.Status = "PAID"
-		} else {
-			value.Status = "FAILED"
-		}
-		return nil
-	})
+	// Retained only for source compatibility. Operator booleans/references can
+	// never establish a durable cash outcome. The authenticated receipt worker
+	// owns provider dispatch and settlement facts.
+	return Payout{}, false, ErrPayoutAuthority
 }
 
 func (service *PostgresService) mutatePayout(actor Actor, key, payoutID string, revision int64, operation, detail string, mutation func(*Payout) error) (Payout, bool, error) {
@@ -289,6 +290,9 @@ func (service *PostgresService) mutatePayout(actor Actor, key, payoutID string, 
 }
 
 func (service *PostgresService) Payouts(actor Actor, accountID string) ([]Payout, error) {
+	if configured, _, _ := service.payoutConfiguration.current(); configured {
+		return service.authorityPayouts(actor, accountID)
+	}
 	if !postgresFulfillmentActor(actor) || !fulfillmentIsUUID(accountID) || !hasAnyRole(actor, "FINANCE", "OPS_ADMIN", "SUPER_ADMIN") && actor.Subject != accountID {
 		return nil, ErrForbidden
 	}
@@ -311,6 +315,9 @@ func (service *PostgresService) Payouts(actor Actor, accountID string) ([]Payout
 }
 
 func (service *PostgresService) Reconcile(actor Actor, accountID string) (Reconciliation, error) {
+	if configured, _, _ := service.payoutConfiguration.current(); configured {
+		return service.authorityReconciliation(actor, accountID)
+	}
 	if !postgresFulfillmentActor(actor) || !fulfillmentIsUUID(accountID) || !hasAnyRole(actor, "FINANCE", "OPS_ADMIN", "SUPER_ADMIN") || !actor.MFAVerified {
 		if !actor.MFAVerified {
 			return Reconciliation{}, ErrMFARequired

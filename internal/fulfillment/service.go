@@ -24,19 +24,27 @@ type taskParticipants struct {
 	counterpartyID string
 }
 
+type offlineReceipt struct {
+	fingerprint string
+	result      OfflineResult
+}
+
 type Service struct {
 	clock             func() time.Time
 	configuration     Configuration
 	mu                sync.Mutex
+	requireExactDuty  bool
 	sequence          int64
 	riders            map[string]*RiderProfile
 	duty              map[string]*DutySession
+	dutyReceipts      map[string]DutySession
 	tasks             map[string]*DeliveryTask
 	declines          map[string]OfferDecline
 	participants      map[string]taskParticipants
 	locations         map[string]*RiderLocation
+	locationReceipts  map[string]RiderLocation
 	offlineSequence   map[string]int64
-	offlineProcessed  map[string]map[string]OfflineResult
+	offlineProcessed  map[string]offlineReceipt
 	conversations     map[string]*Conversation
 	conversationOrder map[string]string
 	ledger            map[string]*LedgerEntry
@@ -66,7 +74,9 @@ func NewService(configuration Configuration, clock func() time.Time) (*Service, 
 		configuration.SettlementCooling = 48 * time.Hour
 	}
 	service := &Service{
-		clock: clock, configuration: configuration, riders: map[string]*RiderProfile{}, duty: map[string]*DutySession{}, tasks: map[string]*DeliveryTask{}, declines: map[string]OfferDecline{}, participants: map[string]taskParticipants{}, locations: map[string]*RiderLocation{}, offlineSequence: map[string]int64{}, offlineProcessed: map[string]map[string]OfflineResult{}, conversations: map[string]*Conversation{}, conversationOrder: map[string]string{}, ledger: map[string]*LedgerEntry{}, payouts: map[string]*Payout{}, paidEntries: map[string]bool{}, attendance: map[string]*AttendanceEntry{}, territories: map[string]Territory{}, fieldCheckIns: map[string]*FieldCheckIn{}, audit: []*AuditEvent{}, idempotency: map[string]idempotentResult{},
+		clock: clock, configuration: configuration, riders: map[string]*RiderProfile{}, duty: map[string]*DutySession{}, tasks: map[string]*DeliveryTask{}, declines: map[string]OfferDecline{}, participants: map[string]taskParticipants{}, locations: map[string]*RiderLocation{}, locationReceipts: map[string]RiderLocation{}, offlineSequence: map[string]int64{}, conversations: map[string]*Conversation{}, conversationOrder: map[string]string{}, ledger: map[string]*LedgerEntry{}, payouts: map[string]*Payout{}, paidEntries: map[string]bool{}, attendance: map[string]*AttendanceEntry{}, territories: map[string]Territory{}, fieldCheckIns: map[string]*FieldCheckIn{}, audit: []*AuditEvent{}, idempotency: map[string]idempotentResult{},
+		dutyReceipts:     map[string]DutySession{},
+		offlineProcessed: map[string]offlineReceipt{},
 	}
 	for _, territory := range configuration.Territories {
 		if territory.tenantID == "" {
@@ -81,6 +91,12 @@ func NewService(configuration Configuration, clock func() time.Time) (*Service, 
 		service.territories[territory.ID] = cloneTerritory(territory)
 	}
 	return service, nil
+}
+
+func (service *Service) SetRequireExactDuty(required bool) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	service.requireExactDuty = required
 }
 
 func (service *Service) RegisterRider(actor Actor, key string, request RiderRegistrationRequest) (RiderProfile, bool, error) {
@@ -175,17 +191,17 @@ func (service *Service) StartDuty(actor Actor, key, zoneID string) (DutySession,
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	profile := service.riders[actor.Subject]
-	if profile == nil || profile.Status != RiderApproved || !contains(profile.Zones, zoneID) || profile.tenantID != actor.TenantID || profile.country != actor.Country {
-		return DutySession{}, false, ErrForbidden
-	}
 	fingerprint := digest(zoneID)
 	scope := idempotencyScope(actor, "duty-start", key)
 	if previous, ok := service.idempotency[scope]; ok {
 		if previous.fingerprint != fingerprint {
 			return DutySession{}, false, ErrIdempotencyConflict
 		}
-		return *service.duty[actor.Subject], true, nil
+		return cloneDuty(service.dutyReceipts[scope]), true, nil
+	}
+	profile := service.riders[actor.Subject]
+	if profile == nil || profile.Status != RiderApproved || !contains(profile.Zones, zoneID) || profile.tenantID != actor.TenantID || profile.country != actor.Country {
+		return DutySession{}, false, ErrForbidden
 	}
 	if existing := service.duty[actor.Subject]; existing != nil && existing.Status == "ACTIVE" {
 		return DutySession{}, false, ErrConflict
@@ -196,34 +212,51 @@ func (service *Service) StartDuty(actor Actor, key, zoneID string) (DutySession,
 	service.duty[actor.Subject] = value
 	service.recordAttendanceLocked(actor, value.ID, "DUTY_START", Point{}, "RIDER_APP")
 	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: value.ID}
-	return *value, false, nil
+	service.dutyReceipts[scope] = cloneDuty(*value)
+	return cloneDuty(*value), false, nil
 }
 
 func (service *Service) EndDuty(actor Actor, key string, revision int64) (DutySession, bool, error) {
+	return service.endDuty(actor, key, "", revision)
+}
+
+func (service *Service) EndDutyForSession(actor Actor, key, dutyID string, revision int64) (DutySession, bool, error) {
+	if !safeID(dutyID) || revision < 1 {
+		return DutySession{}, false, ErrInvalidRequest
+	}
+	return service.endDuty(actor, key, dutyID, revision)
+}
+
+func (service *Service) endDuty(actor Actor, key, dutyID string, revision int64) (DutySession, bool, error) {
 	if !validActor(actor) || !hasRole(actor, "RIDER") || !validKey(key) {
 		return DutySession{}, false, ErrForbidden
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	value := service.duty[actor.Subject]
-	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country {
-		return DutySession{}, false, ErrNotFound
-	}
 	scope := idempotencyScope(actor, "duty-end", key)
+	fingerprint := dutyEndFingerprint(dutyID, revision)
 	if previous, ok := service.idempotency[scope]; ok {
-		if previous.fingerprint != digest(revision) {
+		if previous.fingerprint != fingerprint {
 			return DutySession{}, false, ErrIdempotencyConflict
 		}
-		return *value, true, nil
+		return cloneDuty(service.dutyReceipts[scope]), true, nil
 	}
-	if value.Revision != revision || value.Status != "ACTIVE" || service.activeTaskCountLocked(actor.Subject) > 0 {
+	if dutyID == "" && service.requireExactDuty {
+		return DutySession{}, false, ErrDutyRequired
+	}
+	value := service.duty[actor.Subject]
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || value.Status != "ACTIVE" {
+		return DutySession{}, false, ErrNotFound
+	}
+	if dutyID != "" && value.ID != dutyID || value.Revision != revision || service.activeTaskCountLocked(actor.Subject) > 0 {
 		return DutySession{}, false, ErrConflict
 	}
 	now := service.clock().UTC()
 	value.Status, value.Revision, value.EndedAt, value.LastSeenAt = "ENDED", value.Revision+1, &now, now
 	service.recordAttendanceLocked(actor, value.ID, "DUTY_END", Point{}, "RIDER_APP")
-	service.idempotency[scope] = idempotentResult{fingerprint: digest(revision), resourceID: value.ID}
-	return *value, false, nil
+	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: value.ID}
+	service.dutyReceipts[scope] = cloneDuty(*value)
+	return cloneDuty(*value), false, nil
 }
 
 func (service *Service) Duty(actor Actor) (DutySession, error) {
@@ -236,7 +269,7 @@ func (service *Service) Duty(actor Actor) (DutySession, error) {
 	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country {
 		return DutySession{}, ErrNotFound
 	}
-	result := *value
+	result := cloneDuty(*value)
 	result.ActiveTasks = service.activeTaskCountLocked(actor.Subject)
 	return result, nil
 }
@@ -250,16 +283,16 @@ func (service *Service) SeedTask(actor Actor, seed TaskSeed) (DeliveryTask, erro
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	if service.tasks[seed.ID] != nil {
+	if service.tasks[seed.ID] != nil || service.conversationOrder[deliveryScopeKey(seed.OrderID, seed.ShipmentID)] != "" {
 		return DeliveryTask{}, ErrConflict
 	}
 	now := service.clock().UTC()
-	value := &DeliveryTask{ID: seed.ID, Revision: 1, OrderID: seed.OrderID, OrderType: seed.OrderType, RegionID: seed.RegionID, TerritoryID: seed.TerritoryID, ZoneID: seed.ZoneID, Status: "READY_FOR_DISPATCH", Pickup: seed.Pickup, Dropoff: seed.Dropoff, DistanceMeters: seed.DistanceMeters, Earning: seed.Earning, AllowedActions: []string{"OFFER"}, UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country, deliveryOTPHash: digest(seed.DeliveryOTP)}
+	value := &DeliveryTask{ID: seed.ID, Revision: 1, OrderID: seed.OrderID, ShipmentID: seed.ShipmentID, CODAmount: seed.CODAmount, OrderType: seed.OrderType, RegionID: seed.RegionID, TerritoryID: seed.TerritoryID, ZoneID: seed.ZoneID, Status: "READY_FOR_DISPATCH", Pickup: seed.Pickup, Dropoff: seed.Dropoff, DistanceMeters: seed.DistanceMeters, Earning: seed.Earning, AllowedActions: []string{"OFFER"}, UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country, deliveryOTPHash: digest(seed.DeliveryOTP)}
 	service.tasks[value.ID] = value
 	service.participants[value.ID] = taskParticipants{customerID: seed.CustomerID, counterpartyID: seed.CounterpartyID}
 	service.sequence++
-	conversation := &Conversation{ID: "conversation-" + sequenceID(service.sequence), OrderID: value.OrderID, ParticipantIDs: []string{seed.CustomerID, seed.CounterpartyID}, ExpiresAt: now.Add(24 * time.Hour), Messages: []ChatMessage{}, tenantID: actor.TenantID, country: actor.Country}
-	service.conversations[conversation.ID], service.conversationOrder[value.OrderID] = conversation, conversation.ID
+	conversation := &Conversation{ID: "conversation-" + sequenceID(service.sequence), OrderID: value.OrderID, ShipmentID: value.ShipmentID, ParticipantIDs: []string{seed.CustomerID, seed.CounterpartyID}, ExpiresAt: now.Add(24 * time.Hour), Messages: []ChatMessage{}, tenantID: actor.TenantID, country: actor.Country}
+	service.conversations[conversation.ID], service.conversationOrder[deliveryScopeKey(value.OrderID, value.ShipmentID)] = conversation, conversation.ID
 	service.recordAuditLocked(actor, "TASK_CREATED", "DELIVERY_TASK", value.ID, "Dispatch task created")
 	return cloneTask(*value), nil
 }
@@ -306,8 +339,11 @@ func (service *Service) Offers(actor Actor) ([]DeliveryTask, error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	profile, duty := service.riders[actor.Subject], service.duty[actor.Subject]
-	if profile == nil || profile.Status != RiderApproved || duty == nil || duty.Status != "ACTIVE" || profile.tenantID != actor.TenantID || profile.country != actor.Country {
+	if profile == nil || profile.Status != RiderApproved || profile.tenantID != actor.TenantID || profile.country != actor.Country {
 		return nil, ErrForbidden
+	}
+	if duty == nil || duty.Status != "ACTIVE" {
+		return []DeliveryTask{}, nil
 	}
 	now := service.clock().UTC()
 	values := []DeliveryTask{}
@@ -358,7 +394,7 @@ func (service *Service) AcceptOffer(actor Actor, key, taskID string, revision in
 	value.Status, value.Revision, value.AssignedRiderID, value.AcceptedAt, value.UpdatedAt = "ASSIGNED", value.Revision+1, actor.Subject, &now, now
 	value.AllowedActions = []string{"NAVIGATE_PICKUP", "MARK_PICKED_UP"}
 	duty.LastSeenAt = now
-	conversation := service.conversations[service.conversationOrder[value.OrderID]]
+	conversation := service.conversations[service.conversationOrder[deliveryScopeKey(value.OrderID, value.ShipmentID)]]
 	if conversation != nil && !contains(conversation.ParticipantIDs, actor.Subject) {
 		conversation.ParticipantIDs = append(conversation.ParticipantIDs, actor.Subject)
 	}
@@ -419,56 +455,113 @@ func offerDeclineScope(actor Actor, taskID string) string {
 }
 
 func (service *Service) UpdateLocation(actor Actor, key string, input LocationUpdate) (RiderLocation, bool, error) {
-	if !validActor(actor) || !hasRole(actor, "RIDER") || !validKey(key) || input.Sequence < 1 || !validPoint(input.Point) || input.AccuracyM <= 0 || input.AccuracyM > 500 || input.CapturedAt.IsZero() {
+	return service.updateLocation(actor, key, "", input)
+}
+
+func (service *Service) UpdateLocationForDuty(actor Actor, key, dutyID string, input LocationUpdate) (RiderLocation, bool, error) {
+	if !safeID(dutyID) {
+		return RiderLocation{}, false, ErrInvalidRequest
+	}
+	return service.updateLocation(actor, key, dutyID, input)
+}
+
+func (service *Service) updateLocation(actor Actor, key, dutyID string, input LocationUpdate) (RiderLocation, bool, error) {
+	if !validActor(actor) || !hasRole(actor, "RIDER") || !validKey(key) || !validLocationUpdate(input) {
 		return RiderLocation{}, false, ErrInvalidRequest
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	return service.updateLocationLocked(actor, key, input)
+	return service.updateLocationLocked(actor, key, dutyID, input)
 }
 
-func (service *Service) updateLocationLocked(actor Actor, key string, input LocationUpdate) (RiderLocation, bool, error) {
-	duty := service.duty[actor.Subject]
-	if duty == nil || duty.Status != "ACTIVE" || duty.tenantID != actor.TenantID || duty.country != actor.Country {
-		return RiderLocation{}, false, ErrForbidden
-	}
+func (service *Service) updateLocationLocked(actor Actor, key, dutyID string, input LocationUpdate) (RiderLocation, bool, error) {
 	scope := idempotencyScope(actor, "location", key)
-	fingerprint := digest(input)
+	fingerprint := locationFingerprint(dutyID, input)
 	if previous, ok := service.idempotency[scope]; ok {
 		if previous.fingerprint != fingerprint {
 			return RiderLocation{}, false, ErrIdempotencyConflict
 		}
-		return *service.locations[actor.Subject], true, nil
+		receipt, found := service.locationReceipts[scope]
+		if !found {
+			return RiderLocation{}, false, ErrIdempotencyConflict
+		}
+		return cloneLocation(receipt), true, nil
+	}
+	if dutyID == "" && service.requireExactDuty {
+		return RiderLocation{}, false, ErrDutyRequired
+	}
+	profile := service.riders[actor.Subject]
+	if profile == nil || profile.Status != RiderApproved || profile.tenantID != actor.TenantID || profile.country != actor.Country {
+		return RiderLocation{}, false, ErrForbidden
+	}
+	duty := service.duty[actor.Subject]
+	if duty == nil || duty.Status != "ACTIVE" || duty.tenantID != actor.TenantID || duty.country != actor.Country {
+		if dutyID != "" {
+			return RiderLocation{}, false, ErrNotFound
+		}
+		return RiderLocation{}, false, ErrForbidden
+	}
+	if dutyID != "" && dutyID != duty.ID {
+		return RiderLocation{}, false, ErrConflict
+	}
+	if input.CapturedAt.Before(duty.StartedAt) {
+		return RiderLocation{}, false, ErrLocationStale
 	}
 	existing := service.locations[actor.Subject]
-	if existing != nil && input.Sequence <= existing.Sequence {
+	if existing != nil && (input.Sequence <= existing.Sequence || existing.CapturedAt != nil && input.CapturedAt.Before(*existing.CapturedAt)) {
 		return RiderLocation{}, false, ErrLocationStale
 	}
 	now := service.clock().UTC()
-	if input.CapturedAt.After(now.Add(2*time.Minute)) || input.CapturedAt.Before(now.Add(-15*time.Minute)) {
-		return RiderLocation{}, false, ErrLocationStale
+	captured, expires, err := locationWindow(now, input.CapturedAt, service.configuration.LocationTTL)
+	if err != nil {
+		return RiderLocation{}, false, err
 	}
-	value := &RiderLocation{RiderID: actor.Subject, Sequence: input.Sequence, Point: input.Point, AccuracyM: input.AccuracyM, UpdatedAt: now, ExpiresAt: now.Add(service.configuration.LocationTTL), tenantID: actor.TenantID, country: actor.Country}
+	value := &RiderLocation{RiderID: actor.Subject, Sequence: input.Sequence, Point: input.Point, AccuracyM: input.AccuracyM, CapturedAt: &captured, UpdatedAt: now, ExpiresAt: expires, dutySessionID: duty.ID, tenantID: actor.TenantID, country: actor.Country}
 	service.locations[actor.Subject] = value
 	duty.LastSeenAt = now
 	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: actor.Subject}
-	return *value, false, nil
+	service.locationReceipts[scope] = cloneLocation(*value)
+	return cloneLocation(*value), false, nil
 }
 
 func (service *Service) Location(actor Actor, riderID string) (RiderLocation, error) {
-	if !validActor(actor) || !hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN", "CUSTOMER", "RESTAURANT_VENDOR") {
+	if !validActor(actor) || !hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN", "CUSTOMER", "RESTAURANT_VENDOR", "VENDOR") {
 		return RiderLocation{}, ErrForbidden
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	value := service.locations[riderID]
-	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country {
+	now := service.clock().UTC()
+	if !actor.MFAVerified || !hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN") {
+		authorized := false
+		for _, task := range service.tasks {
+			if task.tenantID != actor.TenantID || task.country != actor.Country || task.AssignedRiderID != riderID || (task.Status != "ASSIGNED" && task.Status != "PICKED_UP") {
+				continue
+			}
+			conversation := service.conversations[service.conversationOrder[deliveryScopeKey(task.OrderID, task.ShipmentID)]]
+			if conversation == nil || conversation.tenantID != actor.TenantID || conversation.country != actor.Country ||
+				conversation.OrderID != task.OrderID || conversation.ShipmentID != task.ShipmentID ||
+				conversation.Blocked || !conversation.ExpiresAt.After(now) || !conversationHasAssignedRider(conversation, riderID) {
+				continue
+			}
+			parties := service.participants[task.ID]
+			if (hasRole(actor, "CUSTOMER") && parties.customerID == actor.Subject && conversation.ParticipantIDs[0] == actor.Subject) ||
+				(hasAnyRole(actor, "RESTAURANT_VENDOR", "VENDOR") && parties.counterpartyID == actor.Subject && conversation.ParticipantIDs[1] == actor.Subject) {
+				authorized = true
+				break
+			}
+		}
+		if !authorized {
+			return RiderLocation{}, ErrNotFound
+		}
+	}
+	value := service.operationalLocationLocked(actor.TenantID, actor.Country, riderID)
+	if value == nil {
 		return RiderLocation{}, ErrNotFound
 	}
-	if !value.ExpiresAt.After(service.clock().UTC()) {
+	if !locationFresh(value, actor.TenantID, actor.Country, now) {
 		return RiderLocation{}, ErrLocationStale
 	}
-	return *value, nil
+	return cloneLocation(*value), nil
 }
 
 func (service *Service) MarkPickedUp(actor Actor, key, taskID string, revision int64) (DeliveryTask, bool, error) {
@@ -484,6 +577,10 @@ func (service *Service) CompleteDelivery(actor Actor, key, taskID string, revisi
 		return DeliveryTask{}, false, ErrInvalidRequest
 	}
 	return service.riderTaskTransition(actor, key, taskID, revision, "DELIVERED", func(value *DeliveryTask, now time.Time) error {
+		if cashRequired(value.CODAmount) != request.CashCollected {
+			return ErrInvalidRequest
+		}
+		value.CashCollected = request.CashCollected
 		if request.OTP != "" && digest(request.OTP) != value.deliveryOTPHash {
 			return ErrForbidden
 		}
@@ -491,7 +588,7 @@ func (service *Service) CompleteDelivery(actor Actor, key, taskID string, revisi
 		value.PODBlurredAssetID, value.PODSignatureID = request.BlurredPhotoAssetID, request.SignatureAssetID
 		value.AllowedActions = nil
 		service.createEarningLocked(value)
-		if conversation := service.conversations[service.conversationOrder[value.OrderID]]; conversation != nil {
+		if conversation := service.conversations[service.conversationOrder[deliveryScopeKey(value.OrderID, value.ShipmentID)]]; conversation != nil {
 			conversation.ExpiresAt = now.Add(service.configuration.ChatAfterDeliveryTTL)
 		}
 		return nil
@@ -512,7 +609,7 @@ func (service *Service) riderTaskTransition(actor Actor, key, taskID string, rev
 		Revision int64
 		Status   string
 	}{revision, status})
-	scope := idempotencyScope(actor, "task:"+status+":"+taskID, key)
+	scope := idempotencyScope(actor, riderTaskOperation(taskID, status), key)
 	if previous, ok := service.idempotency[scope]; ok {
 		if previous.fingerprint != fingerprint {
 			return DeliveryTask{}, false, ErrIdempotencyConflict
@@ -558,6 +655,22 @@ func (service *Service) Tasks(actor Actor) ([]DeliveryTask, error) {
 	return values, nil
 }
 
+func (service *Service) RiderTasksByID(actor Actor, taskID string) ([]DeliveryTask, error) {
+	if !validActor(actor) || !hasRole(actor, "RIDER") {
+		return nil, ErrForbidden
+	}
+	if !canonicalRiderTaskID(taskID) {
+		return nil, ErrInvalidRequest
+	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	task := service.tasks[taskID]
+	if task == nil || task.tenantID != actor.TenantID || task.country != actor.Country || task.AssignedRiderID != actor.Subject {
+		return []DeliveryTask{}, nil
+	}
+	return []DeliveryTask{cloneTask(*task)}, nil
+}
+
 func (service *Service) Reassign(actor Actor, key, taskID string, revision int64, reason string) (DeliveryTask, bool, error) {
 	if !validActor(actor) || !hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN") || !actor.MFAVerified || !validKey(key) || len(strings.TrimSpace(reason)) < 8 {
 		if !actor.MFAVerified {
@@ -589,6 +702,9 @@ func (service *Service) Reassign(actor Actor, key, taskID string, revision int64
 	expires := now.Add(service.configuration.OfferTTL)
 	value.Status, value.Revision, value.AssignedRiderID, value.OfferExpiresAt, value.UpdatedAt = "OFFERED", value.Revision+1, "", &expires, now
 	value.ReassignmentCount++
+	if conversation := service.conversations[service.conversationOrder[deliveryScopeKey(value.OrderID, value.ShipmentID)]]; conversation != nil && len(conversation.ParticipantIDs) > 2 {
+		conversation.ParticipantIDs = append([]string{}, conversation.ParticipantIDs[:2]...)
+	}
 	value.AllowedActions = []string{"ACCEPT"}
 	service.recordAuditLocked(actor, "TASK_REASSIGNED", "DELIVERY_TASK", value.ID, reason)
 	service.idempotency[scope] = idempotentResult{fingerprint: fingerprint, resourceID: value.ID}
@@ -603,14 +719,17 @@ func (service *Service) RecoverOffline(actor Actor, commands []OfflineCommand) (
 	defer service.mu.Unlock()
 	sorted := append([]OfflineCommand(nil), commands...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].DeviceSequence < sorted[j].DeviceSequence })
-	if service.offlineProcessed[actor.Subject] == nil {
-		service.offlineProcessed[actor.Subject] = map[string]OfflineResult{}
-	}
-	expected := service.offlineSequence[actor.Subject] + 1
+	sequenceScope := idempotencyScope(actor, "offline", "")
+	expected := service.offlineSequence[sequenceScope] + 1
 	results := make([]OfflineResult, 0, len(sorted))
 	for _, command := range sorted {
-		if previous, ok := service.offlineProcessed[actor.Subject][command.CommandID]; ok {
-			results = append(results, previous)
+		commandScope := idempotencyScope(actor, "offline", command.CommandID)
+		fingerprint := digest(command)
+		if previous, ok := service.offlineProcessed[commandScope]; ok {
+			if previous.fingerprint != fingerprint {
+				return nil, ErrIdempotencyConflict
+			}
+			results = append(results, previous.result)
 			continue
 		}
 		if !validKey(command.CommandID) || command.DeviceSequence != expected {
@@ -619,6 +738,14 @@ func (service *Service) RecoverOffline(actor Actor, commands []OfflineCommand) (
 		result := OfflineResult{DeviceSequence: command.DeviceSequence, CommandID: command.CommandID, Status: "APPLIED"}
 		switch command.Kind {
 		case "LOCATION":
+			dutyID, err := offlineLocationDutyID(command.Payload)
+			if err != nil {
+				return nil, err
+			}
+			if dutyID == "" && service.requireExactDuty {
+				result.Status, result.ErrorCode = "SKIPPED", dutyRequiredCode
+				break
+			}
 			location, err := locationFromPayload(command.Payload)
 			if err != nil {
 				return nil, err
@@ -627,13 +754,16 @@ func (service *Service) RecoverOffline(actor Actor, commands []OfflineCommand) (
 			if current := service.locations[actor.Subject]; current != nil {
 				location.Sequence = current.Sequence + 1
 			}
-			if _, _, err := service.updateLocationLocked(actor, command.CommandID, location); err != nil {
+			if !validLocationUpdate(location) {
+				return nil, ErrInvalidRequest
+			}
+			if _, _, err := service.updateLocationLocked(actor, command.CommandID, dutyID, location); err != nil {
 				return nil, err
 			}
 			result.ResourceStatus = "LOCATION_UPDATED"
 		case "PICKUP":
 			value := service.tasks[command.TaskID]
-			if value == nil || value.AssignedRiderID != actor.Subject || value.Revision != command.Revision || value.Status != "ASSIGNED" {
+			if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || value.AssignedRiderID != actor.Subject || value.Revision != command.Revision || value.Status != "ASSIGNED" {
 				return nil, ErrConflict
 			}
 			now := service.clock().UTC()
@@ -643,9 +773,9 @@ func (service *Service) RecoverOffline(actor Actor, commands []OfflineCommand) (
 		default:
 			return nil, ErrInvalidRequest
 		}
-		service.offlineSequence[actor.Subject] = command.DeviceSequence
+		service.offlineSequence[sequenceScope] = command.DeviceSequence
 		expected++
-		service.offlineProcessed[actor.Subject][command.CommandID] = result
+		service.offlineProcessed[commandScope] = offlineReceipt{fingerprint: fingerprint, result: result}
 		results = append(results, result)
 	}
 	return results, nil
@@ -712,7 +842,7 @@ func (service *Service) recordAuditLocked(actor Actor, action, resourceType, res
 }
 
 func validRiderRegistration(value RiderRegistrationRequest) bool {
-	if len(strings.TrimSpace(value.FullName)) < 3 || !regexp.MustCompile(`^\*{2,8}[0-9]{4}$`).MatchString(value.PhoneMasked) || !regexp.MustCompile(`^[A-Z_]{3,24}$`).MatchString(value.VehicleType) || len(strings.TrimSpace(value.VehicleNumber)) < 5 || !regexp.MustCompile(`^bankref_[A-Za-z0-9_-]{8,100}$`).MatchString(value.BankReference) || len(value.Documents) < 2 || len(value.Zones) == 0 {
+	if len(strings.TrimSpace(value.FullName)) < 2 || (value.PhoneMasked != "" && !regexp.MustCompile(`^\*{2,8}[0-9]{4}$`).MatchString(value.PhoneMasked)) || !regexp.MustCompile(`^[A-Z_]{3,24}$`).MatchString(value.VehicleType) || len(strings.TrimSpace(value.VehicleNumber)) < 4 || !regexp.MustCompile(`^bankref_[A-Za-z0-9_-]{8,100}$`).MatchString(value.BankReference) || len(value.Documents) < 1 || len(value.Zones) == 0 {
 		return false
 	}
 	for _, document := range value.Documents {
@@ -729,7 +859,7 @@ func validRiderRegistration(value RiderRegistrationRequest) bool {
 }
 
 func validTaskSeed(value TaskSeed) bool {
-	return safeID(value.ID) && safeID(value.OrderID) && safeID(value.OrderType) && safeID(value.RegionID) && safeID(value.TerritoryID) && safeID(value.ZoneID) && validPoint(value.Pickup.Point) && validPoint(value.Dropoff.Point) && safeID(value.Pickup.AddressToken) && safeID(value.Dropoff.AddressToken) && value.DistanceMeters > 0 && value.Earning.AmountMinor > 0 && regexp.MustCompile(`^[A-Z]{3}$`).MatchString(value.Earning.Currency) && regexp.MustCompile(`^[0-9]{6}$`).MatchString(value.DeliveryOTP) && safeID(value.CustomerID) && safeID(value.CounterpartyID)
+	return validCODSeed(value.CODAmount, value.Earning.Currency) && (value.ShipmentID == "" || value.OrderType == "PRODUCT" && safeID(value.ShipmentID)) && safeID(value.ID) && safeID(value.OrderID) && safeID(value.OrderType) && safeID(value.RegionID) && safeID(value.TerritoryID) && safeID(value.ZoneID) && validPoint(value.Pickup.Point) && validPoint(value.Dropoff.Point) && safeID(value.Pickup.AddressToken) && safeID(value.Dropoff.AddressToken) && (value.DistanceMeters > 0 || value.FacilityID != "" && value.DistanceMeters == 0) && value.Earning.AmountMinor > 0 && regexp.MustCompile(`^[A-Z]{3}$`).MatchString(value.Earning.Currency) && regexp.MustCompile(`^[0-9]{6}$`).MatchString(value.DeliveryOTP) && safeID(value.CustomerID) && safeID(value.CounterpartyID)
 }
 
 func normalizedOfferDecline(value OfferDeclineRequest) OfferDeclineRequest {
@@ -805,6 +935,10 @@ func cloneRider(value RiderProfile) RiderProfile {
 	return value
 }
 func cloneTask(value DeliveryTask) DeliveryTask {
+	if value.CODAmount != nil {
+		amount := *value.CODAmount
+		value.CODAmount = &amount
+	}
 	value.AllowedActions = append([]string{}, value.AllowedActions...)
 	return value
 }

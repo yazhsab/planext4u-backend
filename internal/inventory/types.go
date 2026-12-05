@@ -39,6 +39,7 @@ const (
 )
 
 type Reservation struct {
+	FacilityID     string           `json:"facility_id,omitempty"`
 	ID             string           `json:"id"`
 	TenantID       string           `json:"tenant_id"`
 	Country        string           `json:"country"`

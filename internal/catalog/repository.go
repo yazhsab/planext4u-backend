@@ -203,7 +203,7 @@ func (repository *MemoryRepository) SetError(err error) {
 }
 
 func cloneCategories(values []Category) []Category {
-	result := append([]Category(nil), values...)
+	result := append(make([]Category, 0, len(values)), values...)
 	for index := range result {
 		if values[index].Icon != nil {
 			icon := cloneMediaPresentation(*values[index].Icon)
@@ -214,7 +214,7 @@ func cloneCategories(values []Category) []Category {
 }
 
 func cloneItems(values []Item) []Item {
-	result := append([]Item(nil), values...)
+	result := append(make([]Item, 0, len(values)), values...)
 	for index := range result {
 		result[index].SearchTerms = append([]string(nil), result[index].SearchTerms...)
 		result[index].MediaRefs = append([]string(nil), result[index].MediaRefs...)

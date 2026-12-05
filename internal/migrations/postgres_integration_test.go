@@ -94,4 +94,27 @@ func TestBEMigrate001PostgresFromZeroUpgradeIsolationAndRollback(t *testing.T) {
 	if err := runner.Up(ctx, modified, "catalog"); err == nil || !strings.Contains(err.Error(), "checksum drift") {
 		t.Fatalf("checksum drift error = %v", err)
 	}
+	// Exercise the new media/publication migrations in both directions explicitly;
+	// the general cleanup below is best-effort and is not rollback evidence.
+	for _, migration := range migrations {
+		if !(migration.Service == "media" && migration.Version == 4 || migration.Service == "social" && migration.Version == 5) {
+			continue
+		}
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, migration.Down); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("private media rollback %s/%d: %v", migration.Service, migration.Version, err)
+		}
+		if _, err := tx.Exec(ctx, migration.Up); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("private media upgrade %s/%d: %v", migration.Service, migration.Version, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 }

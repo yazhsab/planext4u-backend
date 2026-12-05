@@ -1,0 +1,10 @@
+SET ROLE planext4u_configuration_owner;
+DROP TRIGGER district_assignment_mutation ON configuration.city_district_assignments;
+DROP TRIGGER district_area_mutation ON configuration.geography_areas;
+DROP TRIGGER commercial_delivery_mutation ON configuration.delivery_geographic_locations;
+DROP TRIGGER commercial_reach_mutation ON configuration.vendor_geographic_reach;
+DROP TRIGGER canonical_postal_mutation ON configuration.geography_postal_codes;
+DROP TRIGGER canonical_geography_mutation ON configuration.geography_nodes;
+DROP FUNCTION configuration.lock_commercial_geography_mutation();
+DROP FUNCTION configuration.lock_canonical_geography_mutation();
+RESET ROLE;

@@ -1,0 +1,3 @@
+SET ROLE planext4u_configuration_owner;
+DROP TABLE configuration.audience_commands,configuration.audience_runs,configuration.audience_membership_events,configuration.audience_members,configuration.audience_groups;
+RESET ROLE;

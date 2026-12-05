@@ -22,7 +22,7 @@ func (service *Service) Conversation(actor Actor, orderID string) (Conversation,
 }
 
 func (service *Service) SendMessage(actor Actor, key, conversationID, body string) (ChatMessage, bool, error) {
-	if !validActor(actor) || !hasAnyRole(actor, "CUSTOMER", "RIDER", "RESTAURANT_VENDOR") || !validKey(key) || len(strings.TrimSpace(body)) == 0 || len(body) > 1000 {
+	if !validActor(actor) || !hasAnyRole(actor, "CUSTOMER", "RIDER", "RESTAURANT_VENDOR", "VENDOR") || !validKey(key) || len(strings.TrimSpace(body)) == 0 || len(body) > 1000 {
 		return ChatMessage{}, false, ErrInvalidRequest
 	}
 	service.mu.Lock()
@@ -136,7 +136,7 @@ func authorizeConversation(actor Actor, value *Conversation) error {
 	if value.tenantID != actor.TenantID || value.country != actor.Country {
 		return ErrForbidden
 	}
-	if contains(value.ParticipantIDs, actor.Subject) || hasAnyRole(actor, "OPS_ADMIN", "SUPER_ADMIN") {
+	if contains(value.ParticipantIDs, actor.Subject) || actor.MFAVerified && hasAnyRole(actor, "OPS_ADMIN", "SUPER_ADMIN") {
 		return nil
 	}
 	return ErrForbidden

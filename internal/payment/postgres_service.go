@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yazhsab/planext4u-backend/internal/wallet"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,10 +24,14 @@ const paymentOperationTimeout = 30 * time.Second
 // network boundary. Provider failures become retryable payment states instead
 // of disappearing with the process, and signed events are applied exactly once.
 type PostgresService struct {
-	pool      *pgxpool.Pool
-	clock     func() time.Time
-	secrets   map[Method][]byte
-	providers map[Method]ProviderInitializer
+	recoveryCursor        *recoveryCursorCodec
+	checkoutRecovery      bool
+	cashRefundProvider    ProviderRefunder
+	walletRefundAuthority wallet.DebitRefundAuthority
+	pool                  *pgxpool.Pool
+	clock                 func() time.Time
+	secrets               map[Method][]byte
+	providers             map[Method]ProviderInitializer
 }
 
 func NewPostgresService(pool *pgxpool.Pool, clock func() time.Time, providerSecrets map[Method][]byte, providers map[Method]ProviderInitializer) (*PostgresService, error) {
@@ -59,11 +65,19 @@ func (service *PostgresService) Ready(ctx context.Context) error {
 	if err := service.pool.QueryRow(ctx, `
 		SELECT to_regclass('payment.payments') IS NOT NULL
 		   AND to_regclass('payment.provider_events') IS NOT NULL
-		   AND to_regclass('payment.command_records') IS NOT NULL`).Scan(&ready); err != nil {
+		   AND to_regclass('payment.outcome_deliveries') IS NOT NULL
+ AND to_regclass('payment.wallet_refund_receipts') IS NOT NULL
+ AND to_regclass('payment.command_records') IS NOT NULL AND to_regclass('payment.refund_allocations') IS NOT NULL AND to_regclass('payment.cod_allocations') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='payment' AND table_name='payments' AND column_name='cod_collected_minor')`).Scan(&ready); err != nil {
 		return fmt.Errorf("check payment schema readiness: %w", err)
 	}
 	if !ready {
 		return errors.New("payment schema is unavailable")
+	}
+	if err := service.hostedCaptureEvidenceReady(ctx); err != nil {
+		return err
+	}
+	if service.recoveryCursor != nil {
+		return service.RecoveryReady(ctx)
 	}
 	return nil
 }
@@ -73,10 +87,17 @@ func (service *PostgresService) Create(scope Scope, idempotencyKey, orderReferen
 }
 
 func (service *PostgresService) CreateWithPayer(ctx context.Context, scope Scope, idempotencyKey, orderReference string, method Method, amount Money, payer Payer) (Payment, bool, error) {
+	return service.createWithPayer(ctx, scope, idempotencyKey, orderReference, method, amount, payer, nil)
+}
+
+func (service *PostgresService) createWithPayer(ctx context.Context, scope Scope, idempotencyKey, orderReference string, method Method, amount Money, payer Payer, expires *time.Time) (Payment, bool, error) {
 	if ctx == nil || !postgresPaymentScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !safeID(orderReference) || !validMoney(amount) || !service.supported(scope.Country, method) {
 		return Payment{}, false, ErrInvalidRequest
 	}
 	fingerprint := paymentFingerprint(fmt.Sprintf("%s\x00%s\x00%d\x00%s", orderReference, method, amount.AmountMinor, amount.Currency))
+	if expires != nil {
+		fingerprint = paymentFingerprint(fingerprint + "\x00initialization-before:" + expires.Format(time.RFC3339Nano))
+	}
 	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Payment{}, false, fmt.Errorf("begin payment creation: %w", err)
@@ -99,6 +120,9 @@ func (service *PostgresService) CreateWithPayer(ctx context.Context, scope Scope
 		return existing, true, nil
 	}
 	now := service.clock().UTC()
+	if expires != nil && !now.Before(*expires) {
+		return Payment{}, false, ErrInvalidTransition
+	}
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(scope.TenantID+":"+scope.Country+":"+scope.CustomerID+":"+idempotencyKey)).String()
 	status, operationState := StatusFailedRetryable, "INITIALIZING"
 	if method == MethodCOD {
@@ -110,6 +134,11 @@ func (service *PostgresService) CreateWithPayer(ctx context.Context, scope Scope
 		Amount: amount, AllowedActions: allowedActions(status), CreatedAt: now, UpdatedAt: now, scope: scope, payer: payer}
 	if err := insertPostgresPayment(ctx, tx, value, idempotencyKey, fingerprint, operationState); err != nil {
 		return Payment{}, false, err
+	}
+	if expires != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO payment.initialization_authorizations(payment_id,expires_at) VALUES($1,$2)`, value.ID, *expires); err != nil {
+			return Payment{}, false, err
+		}
 	}
 	if operationState == "READY" {
 		if err := storePaymentCommand(ctx, tx, scope, idempotencyKey, fingerprint, value, now); err != nil {
@@ -123,7 +152,7 @@ func (service *PostgresService) CreateWithPayer(ctx context.Context, scope Scope
 		return value, false, nil
 	}
 
-	session, providerErr := service.providers[method].Initialize(ctx, ProviderInitialization{
+	session, providerErr := service.initializeAuthorized(ctx, expires, service.providers[method], ProviderInitialization{
 		PaymentID: id, OrderReference: orderReference, Amount: amount, Payer: payer,
 	})
 	if providerErr == nil && !validProviderSession(method, session) {
@@ -132,7 +161,9 @@ func (service *PostgresService) CreateWithPayer(ctx context.Context, scope Scope
 	finalStatus := StatusProviderOrderCreated
 	if providerErr != nil {
 		finalStatus = StatusFailedRetryable
-		if errors.Is(providerErr, ErrProviderResponse) || errors.Is(providerErr, ErrInvalidRequest) {
+		if errors.Is(providerErr, ErrInvalidTransition) {
+			finalStatus = StatusCancelled
+		} else if errors.Is(providerErr, ErrProviderResponse) || errors.Is(providerErr, ErrInvalidRequest) {
 			finalStatus = StatusFailedFinal
 		}
 	}
@@ -159,6 +190,31 @@ func (service *PostgresService) finalizeInitialization(ctx context.Context, scop
 		return Payment{}, err
 	}
 	if value.Status == StatusProviderOrderCreated && value.ProviderReference != "" {
+		return value, nil
+	}
+	// A verified outcome or cancellation can commit while the hosted request
+	// is in flight. Its monetary/terminal state wins over a later HTTP result.
+	// Retain a new matching provider reference for late-capture recovery, but
+	// never expose an obsolete hosted handoff after customer cancellation.
+	if value.Status != StatusFailedRetryable {
+		if status == StatusProviderOrderCreated && value.ProviderReference == "" {
+			value.ProviderReference = session.ProviderReference
+			if value.Status != StatusCancelled {
+				handoff := session.ClientHandoff
+				value.ClientHandoff = &handoff
+			}
+		}
+		value.UpdatedAt = service.clock().UTC()
+		value.AllowedActions = allowedActions(value.Status)
+		if err = updatePostgresPayment(ctx, tx, value, "READY"); err != nil {
+			return Payment{}, err
+		}
+		if err = storePaymentCommand(ctx, tx, scope, key, fingerprint, value, value.UpdatedAt); err != nil {
+			return Payment{}, err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return Payment{}, err
+		}
 		return value, nil
 	}
 	value.Status, value.UpdatedAt = status, service.clock().UTC()
@@ -209,6 +265,29 @@ func (service *PostgresService) RetryProvider(ctx context.Context, scope Scope, 
 	if value.Status != StatusFailedRetryable || provider == nil {
 		return Payment{}, false, ErrInvalidTransition
 	}
+	var operation string
+	if err = tx.QueryRow(ctx, `SELECT operation_state FROM payment.payments WHERE id=$1`, value.ID).Scan(&operation); err != nil {
+		return Payment{}, false, err
+	}
+	if operation != "READY" {
+		return Payment{}, false, ErrInvalidTransition
+	}
+	expires, err := service.initializationDeadline(ctx, tx, value.ID)
+	if err != nil {
+		return Payment{}, false, err
+	}
+	if expires != nil && !service.clock().UTC().Before(*expires) {
+		value.Status = StatusCancelled
+		value.UpdatedAt = service.clock().UTC()
+		value.AllowedActions = allowedActions(value.Status)
+		if err = updatePostgresPayment(ctx, tx, value, "READY"); err != nil {
+			return Payment{}, false, err
+		}
+		if err = storePaymentCommand(ctx, tx, scope, idempotencyKey, fingerprint, value, value.UpdatedAt); err != nil {
+			return Payment{}, false, err
+		}
+		return value, false, tx.Commit(ctx)
+	}
 	if _, err := tx.Exec(ctx, `UPDATE payment.payments SET operation_state='INITIALIZING' WHERE id=$1`, value.ID); err != nil {
 		return Payment{}, false, fmt.Errorf("mark payment retry: %w", err)
 	}
@@ -216,7 +295,7 @@ func (service *PostgresService) RetryProvider(ctx context.Context, scope Scope, 
 		return Payment{}, false, fmt.Errorf("commit payment retry intent: %w", err)
 	}
 	digest := sha256.Sum256([]byte(scope.TenantID + ":" + idempotencyKey))
-	session, providerErr := provider.Initialize(ctx, ProviderInitialization{
+	session, providerErr := service.initializeAuthorized(ctx, expires, provider, ProviderInitialization{
 		PaymentID: value.ID, OrderReference: value.OrderReference + "-" + hex.EncodeToString(digest[:4]), Amount: value.Amount, Payer: value.payer,
 	})
 	if providerErr == nil && !validProviderSession(value.Method, session) {
@@ -297,6 +376,10 @@ func (service *PostgresService) ReconcileWithProvider(ctx context.Context, scope
 	if err != nil {
 		return Payment{}, err
 	}
+	// Bound the time between an authenticated read and its durable outcome,
+	// including any wait for the payment and lifecycle locks.
+	ctx, cancel := context.WithTimeout(ctx, paymentOperationTimeout)
+	defer cancel()
 	matching := verification.Status == StatusCaptured && verification.Amount == value.Amount &&
 		verification.ProviderReference == value.ProviderReference &&
 		(value.ProviderTransactionReference == "" || verification.ProviderTransactionReference == value.ProviderTransactionReference)
@@ -313,7 +396,8 @@ func (service *PostgresService) ReconcileWithProvider(ctx context.Context, scope
 		return Payment{}, err
 	}
 	now := service.clock().UTC()
-	if !matching || latest.Amount != verification.Amount || latest.ProviderReference != verification.ProviderReference {
+	if !matching || latest.Amount != verification.Amount || latest.ProviderReference != verification.ProviderReference ||
+		(latest.ProviderTransactionReference != "" && latest.ProviderTransactionReference != verification.ProviderTransactionReference) {
 		event := ProviderEvent{EventID: "reconciliation-" + paymentID, PaymentID: paymentID, ProviderReference: verification.ProviderReference, ProviderTransactionReference: verification.ProviderTransactionReference, Status: verification.Status, AmountMinor: verification.Amount.AmountMinor, Currency: verification.Amount.Currency}
 		if err := recordReconciliationException(ctx, tx, paymentID, "PROVIDER_STATE_MISMATCH", event, now); err != nil {
 			return Payment{}, err
@@ -323,15 +407,25 @@ func (service *PostgresService) ReconcileWithProvider(ctx context.Context, scope
 		}
 		return Payment{}, ErrReconciliation
 	}
-	if latest.Status == StatusReconciled {
+	changed := latest.Status != StatusReconciled
+	if changed {
+		if latest.Status != StatusProviderOrderCreated && latest.Status != StatusAuthorisationPending && latest.Status != StatusAuthorised && latest.Status != StatusCaptured {
+			return Payment{}, ErrInvalidTransition
+		}
+		latest.Status, latest.ProviderTransactionReference, latest.UpdatedAt = StatusReconciled, verification.ProviderTransactionReference, now
+		latest.AllowedActions = allowedActions(latest.Status)
+		if err := updatePostgresPayment(ctx, tx, latest, "READY"); err != nil {
+			return Payment{}, err
+		}
+	}
+	inserted, err := recordHostedCaptureEvidence(ctx, tx, latest, "VERIFIED_LOOKUP", nil, verification.hostedCaptureDigest, now)
+	if err != nil {
+		return Payment{}, err
+	}
+	if !changed && !inserted {
 		return latest, nil
 	}
-	if latest.Status != StatusProviderOrderCreated && latest.Status != StatusAuthorisationPending && latest.Status != StatusAuthorised && latest.Status != StatusCaptured {
-		return Payment{}, ErrInvalidTransition
-	}
-	latest.Status, latest.ProviderTransactionReference, latest.UpdatedAt = StatusReconciled, verification.ProviderTransactionReference, now
-	latest.AllowedActions = allowedActions(latest.Status)
-	if err := updatePostgresPayment(ctx, tx, latest, "READY"); err != nil {
+	if err := enqueuePaymentOutcome(ctx, tx, latest, now); err != nil {
 		return Payment{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -349,7 +443,34 @@ func (service *PostgresService) HandleProviderWebhook(method Method, signature, 
 		return Payment{}, false, ErrInvalidRequest
 	}
 	event, err := normalizeProviderEvent(method, providerEventID, body)
-	if err != nil || !paymentUUID(event.PaymentID) {
+	if err != nil {
+		return Payment{}, false, ErrInvalidRequest
+	}
+	if event.PaymentID == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), paymentOperationTimeout)
+		defer cancel()
+		rows, lookupErr := service.pool.Query(ctx, `SELECT id::text FROM payment.payments WHERE method=$1 AND (($2<>'' AND provider_reference=$2) OR ($3<>'' AND provider_transaction_reference=$3)) LIMIT 2`, method, event.ProviderReference, event.ProviderTransactionReference)
+		if lookupErr != nil {
+			return Payment{}, false, lookupErr
+		}
+		matches := 0
+		for rows.Next() {
+			if err := rows.Scan(&event.PaymentID); err != nil {
+				rows.Close()
+				return Payment{}, false, err
+			}
+			matches++
+		}
+		lookupErr = rows.Err()
+		rows.Close()
+		if lookupErr != nil {
+			return Payment{}, false, lookupErr
+		}
+		if matches != 1 {
+			return Payment{}, false, ErrReconciliation
+		}
+	}
+	if !paymentUUID(event.PaymentID) {
 		return Payment{}, false, ErrInvalidRequest
 	}
 	digestBytes := sha256.Sum256(body)
@@ -413,11 +534,35 @@ func (service *PostgresService) applyProviderEvent(method Method, event Provider
 	if err != nil || !found {
 		return Payment{}, false, ErrReconciliation
 	}
+	if method == MethodCOD && !cashRefundEventMatches(value, event) {
+		return Payment{}, false, ErrReconciliation
+	}
+	if handled, allocationErr := service.applyAllocatedRefundEvent(ctx, tx, &value, method, event); allocationErr != nil {
+		return Payment{}, false, allocationErr
+	} else if handled {
+		if err := enqueuePaymentOutcome(ctx, tx, value, service.clock().UTC()); err != nil {
+			return Payment{}, false, err
+		}
+		payload, _ = json.Marshal(value)
+		if _, err := tx.Exec(ctx, `INSERT INTO payment.provider_events(provider,event_id,payment_id,body_digest,received_at,response_payload) VALUES($1,$2,$3,$4,$5,$6::jsonb)`, method, event.EventID, value.ID, digest, service.clock().UTC(), payload); err != nil {
+			return Payment{}, false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Payment{}, false, err
+		}
+		return value, false, nil
+	}
 	expectedAmount := value.Amount
 	if (value.Status == StatusRefundRequested || value.Status == StatusRefundSubmitted || value.Status == StatusRefundFailed) && value.RefundAmount != nil {
 		expectedAmount = *value.RefundAmount
 	}
-	referenceMatches := value.ProviderReference == event.ProviderReference || (event.ProviderReference == "" && value.Status == StatusRefundSubmitted)
+	referenceMatches := value.ProviderReference == event.ProviderReference || (event.ProviderReference == "" && value.RefundAmount != nil && (value.Status == StatusRefundRequested || value.Status == StatusRefundSubmitted || value.Status == StatusRefundFailed) && event.ProviderTransactionReference != "" && event.ProviderTransactionReference == value.ProviderTransactionReference)
+	if method == MethodCOD {
+		referenceMatches = event.ProviderReference == value.OrderReference
+		if event.AllocationID != legacyRefundAllocationID(value.ID) || (value.ProviderRefundReference != "" && value.ProviderRefundReference != event.ProviderRefundReference) {
+			return Payment{}, false, ErrReconciliation
+		}
+	}
 	transactionMatches := event.ProviderTransactionReference == "" || value.ProviderTransactionReference == "" || value.ProviderTransactionReference == event.ProviderTransactionReference
 	if value.Method != method || !referenceMatches || !transactionMatches || expectedAmount.AmountMinor != event.AmountMinor || expectedAmount.Currency != event.Currency {
 		if err := recordReconciliationException(ctx, tx, value.ID, "PROVIDER_EVENT_MISMATCH", event, service.clock().UTC()); err != nil {
@@ -435,6 +580,9 @@ func (service *PostgresService) applyProviderEvent(method Method, event Provider
 	if event.ProviderTransactionReference != "" {
 		value.ProviderTransactionReference = event.ProviderTransactionReference
 	}
+	if method == MethodCOD {
+		value.ProviderRefundReference = event.ProviderRefundReference
+	}
 	value.AllowedActions = allowedActions(value.Status)
 	if err := updatePostgresPayment(ctx, tx, value, "READY"); err != nil {
 		return Payment{}, false, err
@@ -444,6 +592,14 @@ func (service *PostgresService) applyProviderEvent(method Method, event Provider
 		INSERT INTO payment.provider_events (provider,event_id,payment_id,body_digest,received_at,response_payload)
 		VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, method, event.EventID, value.ID, digest, value.UpdatedAt, payload); err != nil {
 		return Payment{}, false, fmt.Errorf("store provider event: %w", err)
+	}
+	if event.nativeHostedCapture {
+		if _, err := recordHostedCaptureEvidence(ctx, tx, value, "SIGNED_WEBHOOK", &event.EventID, digest, value.UpdatedAt); err != nil {
+			return Payment{}, false, err
+		}
+	}
+	if err := enqueuePaymentOutcome(ctx, tx, value, value.UpdatedAt); err != nil {
+		return Payment{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Payment{}, false, fmt.Errorf("commit provider event: %w", err)
@@ -456,6 +612,16 @@ func (service *PostgresService) RequestRefund(scope Scope, paymentID string, amo
 }
 
 func (service *PostgresService) RequestRefundWithProvider(ctx context.Context, scope Scope, paymentID string, amount Money, reason string) (Payment, error) {
+	return service.requestRefund(ctx, scope, paymentID, amount, reason, true)
+}
+
+// RequestRefundOnce never resubmits an external refund after an ambiguous result.
+// A recorded intent, including a failed one, requires provider reconciliation.
+func (service *PostgresService) RequestRefundOnce(ctx context.Context, scope Scope, paymentID string, amount Money, reason string) (Payment, error) {
+	return service.requestRefund(ctx, scope, paymentID, amount, reason, false)
+}
+
+func (service *PostgresService) requestRefund(ctx context.Context, scope Scope, paymentID string, amount Money, reason string, allowRetry bool) (Payment, error) {
 	reason = strings.TrimSpace(reason)
 	if ctx == nil || !postgresPaymentScope(scope) || !paymentUUID(paymentID) || !validMoney(amount) || reason == "" || len(reason) > 500 {
 		return Payment{}, ErrInvalidRequest
@@ -472,6 +638,22 @@ func (service *PostgresService) RequestRefundWithProvider(ctx context.Context, s
 		}
 		return Payment{}, err
 	}
+	if err := authorizeCashWalletFundingRefund(ctx, tx, scope, value, amount); err != nil {
+		return Payment{}, err
+	}
+	var allocated bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM payment.refund_allocations WHERE payment_id=$1)`, paymentID).Scan(&allocated); err != nil {
+		return Payment{}, err
+	}
+	if allocated {
+		return Payment{}, ErrInvalidTransition
+	}
+	if !allowRetry && value.RefundAmount != nil {
+		if *value.RefundAmount != amount {
+			return Payment{}, ErrReconciliation
+		}
+		return value, nil
+	}
 	if value.RefundAmount != nil && *value.RefundAmount == amount && (value.Status == StatusRefundRequested || value.Status == StatusRefundSubmitted || value.Status == StatusRefunded) {
 		return value, nil
 	}
@@ -481,6 +663,22 @@ func (service *PostgresService) RequestRefundWithProvider(ctx context.Context, s
 	if amount.AmountMinor < 1 || amount.Currency != value.Amount.Currency || amount.AmountMinor > value.Amount.AmountMinor {
 		return Payment{}, ErrInvalidRequest
 	}
+	if value.Method == MethodCOD {
+		capacity, err := refundablePaymentCapacity(value)
+		if err != nil || amount.AmountMinor > capacity {
+			return Payment{}, ErrReconciliation
+		}
+		if _, ok := service.refundProvider(MethodCOD); !ok {
+			return Payment{}, ErrProviderUnavailable
+		}
+		var registered bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM payment.cod_allocations WHERE payment_id=$1)`, paymentID).Scan(&registered); err != nil {
+			return Payment{}, err
+		}
+		if registered {
+			return Payment{}, ErrInvalidTransition
+		}
+	}
 	value.Status, value.RefundAmount, value.UpdatedAt = StatusRefundRequested, &amount, service.clock().UTC()
 	value.AllowedActions = allowedActions(value.Status)
 	if err := updatePostgresPayment(ctx, tx, value, "REFUNDING"); err != nil {
@@ -489,17 +687,16 @@ func (service *PostgresService) RequestRefundWithProvider(ctx context.Context, s
 	if err := tx.Commit(ctx); err != nil {
 		return Payment{}, fmt.Errorf("commit payment refund intent: %w", err)
 	}
-	provider := service.providers[value.Method]
-	refunder, providerRefund := provider.(ProviderRefunder)
+	refunder, providerRefund := service.refundProvider(value.Method)
 	var submission ProviderRefundSubmission
 	var providerErr error
 	if providerRefund {
 		submission, providerErr = refunder.Refund(ctx, ProviderRefundRequest{
-			PaymentID: paymentID, ProviderReference: value.ProviderReference,
+			TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID, AllocationID: legacyRefundAllocationID(paymentID), OrderReference: value.OrderReference, PaymentID: paymentID, ProviderReference: value.ProviderReference,
 			ProviderTransactionReference: value.ProviderTransactionReference,
 			Amount:                       amount, Reason: reason,
 		})
-	} else if value.Method == MethodRazorpay || value.Method == MethodPaystack {
+	} else if value.Method == MethodCOD || value.Method == MethodRazorpay || value.Method == MethodPaystack {
 		providerErr = ErrProviderUnavailable
 	} else {
 		submission.Status = StatusRefundSubmitted
@@ -517,6 +714,11 @@ func (service *PostgresService) finalizeRefund(ctx context.Context, scope Scope,
 	if err != nil || !found || value.RefundAmount == nil || *value.RefundAmount != amount {
 		return Payment{}, ErrReconciliation
 	}
+	// A signed refund callback can win the race with the HTTP response. Never
+	// downgrade its confirmed outcome to submitted/failed on the late response.
+	if value.Status == StatusRefunded {
+		return value, nil
+	}
 	resultErr := providerErr
 	if providerErr != nil {
 		value.Status = StatusRefundFailed
@@ -531,6 +733,9 @@ func (service *PostgresService) finalizeRefund(ctx context.Context, scope Scope,
 	if err := updatePostgresPayment(ctx, tx, value, "READY"); err != nil {
 		return Payment{}, err
 	}
+	if err := enqueuePaymentOutcome(ctx, tx, value, value.UpdatedAt); err != nil {
+		return Payment{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Payment{}, fmt.Errorf("commit payment refund result: %w", err)
 	}
@@ -543,6 +748,9 @@ func (service *PostgresService) MarkCODCollected(scope Scope, paymentID string) 
 			return ErrInvalidTransition
 		}
 		value.Status = StatusCaptured
+		collected := value.Amount
+		cancelled := Money{Currency: value.Amount.Currency}
+		value.CODCollectedAmount, value.CODCancelledAmount = &collected, &cancelled
 		return nil
 	})
 }
@@ -580,6 +788,15 @@ func (service *PostgresService) simpleMutation(scope Scope, paymentID string, ap
 		}
 		return Payment{}, err
 	}
+	if value.Method == MethodCOD {
+		var registered bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM payment.cod_allocations WHERE payment_id=$1)`, value.ID).Scan(&registered); err != nil {
+			return Payment{}, err
+		}
+		if registered {
+			return Payment{}, ErrInvalidTransition
+		}
+	}
 	if err := apply(&value); err != nil {
 		return Payment{}, err
 	}
@@ -613,20 +830,21 @@ type paymentQuerier interface {
 func loadPostgresPayment(ctx context.Context, querier paymentQuerier, scope Scope, paymentID string, lock bool) (Payment, bool, error) {
 	query := `SELECT id::text,order_reference,method,status,amount_minor,currency,
 		refund_amount_minor,provider_reference,provider_transaction_reference,
-		provider_refund_reference,client_handoff,payer,created_at,updated_at
+		provider_refund_reference,client_handoff,payer,created_at,updated_at,cod_collected_minor,cod_cancelled_minor
 		FROM payment.payments WHERE id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4`
 	if lock {
 		query += ` FOR UPDATE`
 	}
 	var value Payment
 	var refund *int64
+	var codCollected, codCancelled int64
 	var providerReference, transactionReference, refundReference *string
 	var handoffPayload, payerPayload []byte
 	err := querier.QueryRow(ctx, query, paymentID, scope.TenantID, scope.Country, scope.CustomerID).Scan(
 		&value.ID, &value.OrderReference, &value.Method, &value.Status,
 		&value.Amount.AmountMinor, &value.Amount.Currency, &refund,
 		&providerReference, &transactionReference, &refundReference,
-		&handoffPayload, &payerPayload, &value.CreatedAt, &value.UpdatedAt)
+		&handoffPayload, &payerPayload, &value.CreatedAt, &value.UpdatedAt, &codCollected, &codCancelled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Payment{}, false, nil
 	}
@@ -650,6 +868,10 @@ func loadPostgresPayment(ctx context.Context, querier paymentQuerier, scope Scop
 	}
 	if len(payerPayload) > 0 && json.Unmarshal(payerPayload, &value.payer) != nil {
 		return Payment{}, false, fmt.Errorf("decode payment payer: %w", ErrInvalidRequest)
+	}
+	if value.Method == MethodCOD {
+		value.CODCollectedAmount = &Money{AmountMinor: codCollected, Currency: value.Amount.Currency}
+		value.CODCancelledAmount = &Money{AmountMinor: codCancelled, Currency: value.Amount.Currency}
 	}
 	value.scope, value.AllowedActions = scope, allowedActions(value.Status)
 	return value, true, nil
@@ -716,10 +938,10 @@ func updatePostgresPayment(ctx context.Context, tx pgx.Tx, value Payment, operat
 		UPDATE payment.payments SET status=$2,refund_amount_minor=$3,
 			provider_reference=NULLIF($4,''),provider_transaction_reference=NULLIF($5,''),
 			provider_refund_reference=NULLIF($6,''),client_handoff=$7::jsonb,
-			updated_at=$8,operation_state=$9 WHERE id=$1`,
+			updated_at=$8,operation_state=$9,cod_collected_minor=$10,cod_cancelled_minor=$11 WHERE id=$1`,
 		value.ID, value.Status, refund, value.ProviderReference,
 		value.ProviderTransactionReference, value.ProviderRefundReference,
-		handoff, value.UpdatedAt, operationState); err != nil {
+		handoff, value.UpdatedAt, operationState, codMoneyMinor(value.CODCollectedAmount), codMoneyMinor(value.CODCancelledAmount)); err != nil {
 		return fmt.Errorf("update payment: %w", err)
 	}
 	return nil

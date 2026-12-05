@@ -6,11 +6,15 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yazhsab/planext4u-backend/internal/inventory"
+	"github.com/yazhsab/planext4u-backend/internal/migrations"
 	"github.com/yazhsab/planext4u-backend/internal/order"
 	"github.com/yazhsab/planext4u-backend/internal/payment"
 	"github.com/yazhsab/planext4u-backend/internal/wallet"
@@ -23,35 +27,47 @@ func TestPostgresCheckoutStateSurvivesRestartAndIsTenantIsolated(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, databaseURL)
+	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
-	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS commerce CASCADE`); err != nil {
+	server, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	database := "p4u_checkout_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	identifier := pgx.Identifier{database}.Sanitize()
+	if _, err := server.Exec(ctx, "CREATE DATABASE "+identifier); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		cleanup, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = pool.Exec(cleanup, `DROP SCHEMA IF EXISTS commerce CASCADE`)
+		if _, err := server.Exec(cleanup, "DROP DATABASE "+identifier+" WITH (FORCE)"); err != nil {
+			t.Error("remove disposable checkout database:", err)
+		}
 	})
-	for _, path := range []string{
-		"../../migrations/platform/000001_service_roles.up.sql",
-		"../../migrations/platform/000002_commerce_roles.up.sql",
-		"../../migrations/commerce/000001_commerce.up.sql",
-		"../../migrations/commerce/000002_checkout_pricing.up.sql",
-		"../../migrations/commerce/000003_customer_address_book.up.sql",
-		"../../migrations/commerce/000004_checkout_orchestration.up.sql",
-		"../../migrations/commerce/000005_published_commercial_configuration.up.sql",
-	} {
-		migration, readErr := os.ReadFile(path)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if _, applyErr := pool.Exec(ctx, string(migration)); applyErr != nil {
-			t.Fatalf("apply %s: %v", path, applyErr)
-		}
+	isolated := config.Copy()
+	isolated.ConnConfig.Database = database
+	pool, err := pgxpool.NewWithConfig(ctx, isolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	all, err := migrations.Discover("../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, _ := migrations.NewRunner(conn.Conn())
+	err = runner.Up(ctx, all, "all")
+	conn.Release()
+	if err != nil {
+		t.Fatal(err)
 	}
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 	store, err := NewPostgresStore(pool, func() time.Time { return now })

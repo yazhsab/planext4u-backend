@@ -45,6 +45,16 @@
           "maxLength": 128,
           "type": "string"
         }
+      },
+      "ViewerAddressID": {
+        "in": "query",
+        "name": "viewer_address_id",
+        "required": false,
+        "description": "Owned saved address with current independently verified geography. Required when verified service location is enabled.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
       }
     },
     "responses": {
@@ -60,6 +70,86 @@
       }
     },
     "schemas": {
+      "BookingBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "advance": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "allowed_methods": {
+            "items": {
+              "$ref": "#/components/schemas/BookingBalanceMethod"
+            },
+            "type": "array"
+          },
+          "balance": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "booking_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "booking_revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "intent_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BookingBalanceState"
+          }
+        },
+        "required": [
+          "booking_id",
+          "booking_revision",
+          "price",
+          "advance",
+          "balance",
+          "state",
+          "allowed_methods"
+        ],
+        "type": "object"
+      },
+      "BookingBalanceMethod": {
+        "enum": [
+          "RAZORPAY",
+          "PAYSTACK"
+        ],
+        "type": "string"
+      },
+      "BookingBalanceState": {
+        "enum": [
+          "AVAILABLE",
+          "NOT_REQUIRED",
+          "UNAVAILABLE",
+          "DEPOSIT_REVIEW_REQUIRED",
+          "AUTHORIZED",
+          "PAYMENT_PENDING",
+          "SETTLED",
+          "CANCEL_PENDING",
+          "CANCELLED",
+          "EXPIRED",
+          "FAILED",
+          "REFUND_PENDING",
+          "LATE_REFUND_PENDING",
+          "REFUNDED",
+          "REVIEW_REQUIRED"
+        ],
+        "type": "string"
+      },
       "BookingStatus": {
         "enum": [
           "PENDING_PAYMENT",
@@ -78,9 +168,107 @@
           "DECLINED",
           "CUSTOMER_NO_SHOW",
           "PROVIDER_NO_SHOW",
-          "DISPUTED"
+          "DISPUTED",
+          "DECLINE_REQUESTED"
         ],
         "type": "string"
+      },
+      "BookingTenderQuote": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "external_due": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "gross": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "payment_method": {
+            "$ref": "#/components/schemas/PaymentMethod"
+          },
+          "source_revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "wallet_points": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "source_revision",
+          "gross",
+          "wallet_points",
+          "wallet_applied",
+          "cash_wallet_applied",
+          "external_due",
+          "payment_method",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "BookingTenderQuoteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wallet_points": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "BookingTenderSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "external_due": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "wallet_points": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wallet_points",
+          "wallet_applied",
+          "cash_wallet_applied",
+          "external_due"
+        ],
+        "type": "object"
       },
       "ClientHandoff": {
         "additionalProperties": false,
@@ -103,6 +291,24 @@
         },
         "required": [
           "type"
+        ],
+        "type": "object"
+      },
+      "CollectBookingBalanceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "payment_method": {
+            "$ref": "#/components/schemas/BookingBalanceMethod"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "payment_method"
         ],
         "type": "object"
       },
@@ -142,16 +348,75 @@
       "CreateBookingRequest": {
         "additionalProperties": false,
         "properties": {
+          "address_id": {
+            "description": "Active saved address owned by the customer, matching the held postal code.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "cash_wallet_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
           "hold_id": {
+            "type": "string"
+          },
+          "hold_quote_fingerprint": {
+            "description": "Exact held price consent. Required with reviewed tender.",
+            "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
           "payment_method": {
             "$ref": "#/components/schemas/PaymentMethod"
+          },
+          "tender_fingerprint": {
+            "description": "Exact reviewed points, monetary-wallet and provider allocation. Required when hold.tender_review_available is true.",
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "wallet_points": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "hold_id",
-          "payment_method"
+          "payment_method",
+          "address_id"
+        ],
+        "type": "object"
+      },
+      "HoldPriceQuote": {
+        "additionalProperties": false,
+        "properties": {
+          "advance": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "offering_revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "payment_mode": {
+            "$ref": "#/components/schemas/PaymentMode"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "offering_revision",
+          "price",
+          "advance",
+          "payment_mode"
         ],
         "type": "object"
       },
@@ -164,6 +429,11 @@
             "type": "string"
           },
           "slot_id": {
+            "type": "string"
+          },
+          "viewer_address_id": {
+            "description": "Owned saved address with current independently verified geography. Required when verified service location is enabled.",
+            "format": "uuid",
             "type": "string"
           }
         },
@@ -208,6 +478,26 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ClientHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cod_cancelled_amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cod_collected_amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
               },
               {
                 "type": "null"
@@ -335,6 +625,63 @@
         ],
         "type": "object"
       },
+      "ServiceAddress": {
+        "additionalProperties": false,
+        "description": "Immutable snapshot of an active customer-owned saved address at booking creation. Provider disclosure is limited to accepted active service states.",
+        "properties": {
+          "address_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "latitude": {
+            "maximum": 90,
+            "minimum": -90,
+            "type": "number",
+            "x-planext4u-sensitive": true
+          },
+          "line1": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "line2": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "locality": {
+            "type": "string"
+          },
+          "longitude": {
+            "maximum": 180,
+            "minimum": -180,
+            "type": "number",
+            "x-planext4u-sensitive": true
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address_id",
+          "revision",
+          "label",
+          "line1",
+          "postal_code",
+          "locality",
+          "country"
+        ],
+        "type": "object"
+      },
       "ServiceBooking": {
         "additionalProperties": false,
         "properties": {
@@ -387,6 +734,17 @@
             "minimum": 1,
             "type": "integer"
           },
+          "service_address": {
+            "$ref": "#/components/schemas/ServiceAddress",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "slot": {
             "$ref": "#/components/schemas/ServiceSlot"
           },
@@ -397,6 +755,17 @@
           },
           "status": {
             "$ref": "#/components/schemas/BookingStatus"
+          },
+          "tender": {
+            "$ref": "#/components/schemas/BookingTenderSummary",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BookingTenderSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "timeline": {
             "items": {
@@ -617,11 +986,26 @@
           "offering_id": {
             "type": "string"
           },
+          "price_quote": {
+            "$ref": "#/components/schemas/HoldPriceQuote",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HoldPriceQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "slot_id": {
             "type": "string"
           },
           "status": {
             "$ref": "#/components/schemas/SlotHoldStatus"
+          },
+          "tender_review_available": {
+            "description": "New booking requires an exact tender review before any spending.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -631,7 +1015,8 @@
           "status",
           "expires_at",
           "created_at",
-          "allowed_actions"
+          "allowed_actions",
+          "tender_review_available"
         ],
         "type": "object"
       },
@@ -681,6 +1066,59 @@
           "created_at"
         ],
         "type": "object"
+      },
+      "ServiceLocation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "address_id",
+          "label",
+          "locality",
+          "postal_code"
+        ],
+        "properties": {
+          "address_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "locality": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "postal_code": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 12
+          }
+        }
+      },
+      "ServiceLocationPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "required",
+          "items"
+        ],
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/ServiceLocation"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
       }
     },
     "securitySchemes": {
@@ -761,6 +1199,15 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
           }
         }
       }
@@ -795,6 +1242,119 @@
             "$ref": "#/components/responses/Problem"
           }
         }
+      }
+    },
+    "/v1/service-bookings/{booking_id}/balance": {
+      "get": {
+        "operationId": "bookingGetBalance",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BookingID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingBalance"
+                }
+              }
+            },
+            "description": "Current balance, existing provider checkout and verified settlement state"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Read the authenticated customer booking balance without initiating a payment"
+      },
+      "post": {
+        "operationId": "bookingCollectBalance",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BookingID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectBookingBalanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingBalance"
+                }
+              }
+            },
+            "description": "Replay of the same customer authorization"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingBalance"
+                }
+              }
+            },
+            "description": "New durable customer authorization and provider checkout"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingBalance"
+                }
+              }
+            },
+            "description": "Authorization persisted; provider/payment recovery is pending"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Explicitly authorize the exact remaining service balance"
       }
     },
     "/v1/service-bookings/{booking_id}/cancel": {
@@ -1107,6 +1667,12 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
           }
         }
       }
@@ -1189,6 +1755,12 @@
           },
           "422": {
             "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
           }
         }
       }
@@ -1209,6 +1781,56 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/service-slot-holds/{hold_id}/tender-quote": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "hold_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Read-only exact due-now allocation for an owned active hold. Does not debit points, reserve wallet money, create a payment or confirm the appointment. The original full service price and later balance remain separate.",
+        "operationId": "bookingTenderQuote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookingTenderQuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingTenderQuote"
+                }
+              }
+            },
+            "description": "Exact reviewed due-now tender and consent deadline"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
             "$ref": "#/components/responses/Problem"
           }
         }
@@ -1236,6 +1858,9 @@
               "maxLength": 128,
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/ViewerAddressID"
           }
         ],
         "responses": {
@@ -1262,6 +1887,12 @@
           },
           "403": {
             "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
           }
         }
       }
@@ -1282,6 +1913,9 @@
               "minLength": 3,
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/ViewerAddressID"
           }
         ],
         "responses": {
@@ -1296,6 +1930,12 @@
             "description": "Service offering"
           },
           "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
             "$ref": "#/components/responses/Problem"
           }
         }
@@ -1325,6 +1965,9 @@
               "format": "date-time",
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/ViewerAddressID"
           }
         ],
         "responses": {
@@ -1350,6 +1993,50 @@
             "description": "Live capacity-aware service slots"
           },
           "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/services/locations": {
+      "get": {
+        "operationId": "listServiceLocations",
+        "summary": "List current saved service locations and required location mode",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current service location choices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceLocationPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
             "$ref": "#/components/responses/Problem"
           }
         }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/media"
 	"github.com/yazhsab/planext4u-backend/internal/wallet"
 )
 
@@ -34,9 +35,17 @@ type socialPolicy struct {
 }
 
 type PostgresService struct {
-	pool     *pgxpool.Pool
-	clock    func() time.Time
-	rewarder EngagementRewarder
+	recipientDiscovery  recipientFeatureFlag
+	creatorDeviceCipher *creatorDeviceCipher
+	creatorPolicyLimits *wallet.RewardPolicy
+	creatorRewards      recipientFeatureFlag
+	callRelay           *callRelayCipher
+	callICE             CallICEProvider
+	privateReadResolver media.PrivateReadResolver
+	mediaValidator      media.ReferenceValidator
+	pool                *pgxpool.Pool
+	clock               func() time.Time
+	rewarder            EngagementRewarder
 }
 
 func NewPostgresService(pool *pgxpool.Pool, clock func() time.Time, rewarder EngagementRewarder) (*PostgresService, error) {
@@ -49,8 +58,26 @@ func NewPostgresService(pool *pgxpool.Pool, clock func() time.Time, rewarder Eng
 func (service *PostgresService) Now() time.Time { return service.clock().UTC() }
 
 func (service *PostgresService) Ready(ctx context.Context) error {
+	if err := service.CallRetentionReady(ctx); err != nil {
+		return err
+	}
+	if service.recipientDiscovery.Load() || service.creatorRewards.Load() {
+		if err := service.CreatorRetentionReady(ctx); err != nil {
+			return err
+		}
+	}
+	if service.creatorRewards.Load() {
+		if err := service.CreatorRewardsReady(ctx); err != nil {
+			return err
+		}
+	}
+	if service.recipientDiscovery.Load() {
+		if err := service.recipientSourceReady(ctx); err != nil {
+			return err
+		}
+	}
 	var ready bool
-	err := service.pool.QueryRow(ctx, `SELECT to_regclass('social.profiles') IS NOT NULL AND to_regclass('social.posts') IS NOT NULL AND to_regclass('social.policies') IS NOT NULL AND to_regclass('social.presence') IS NOT NULL AND to_regclass('social.reward_events') IS NOT NULL`).Scan(&ready)
+	err := service.pool.QueryRow(ctx, `SELECT to_regclass('social.call_relay_messages') IS NOT NULL AND to_regclass('social.profiles') IS NOT NULL AND to_regclass('social.posts') IS NOT NULL AND to_regclass('social.policies') IS NOT NULL AND to_regclass('social.presence') IS NOT NULL AND to_regclass('social.reward_events') IS NOT NULL`).Scan(&ready)
 	if err != nil {
 		return fmt.Errorf("check social schema readiness: %w", err)
 	}
@@ -80,7 +107,7 @@ func (service *PostgresService) Feed(actor Actor, cursor string, limit int) (Fee
 	if err != nil {
 		return FeedPage{}, err
 	}
-	rows, err := service.pool.Query(ctx, socialPostSelect+socialVisibleClause+` ORDER BY (p.like_count*10+p.comment_count*15+CASE WHEN p.sponsored THEN 5 ELSE 0 END) DESC,p.created_at DESC,p.id LIMIT $4 OFFSET $5`, actor.TenantID, actor.Country, actor.Subject, limit, offset)
+	rows, err := service.pool.Query(ctx, socialPostSelect+service.visiblePostsClause()+` ORDER BY (p.like_count*10+p.comment_count*15+CASE WHEN p.sponsored THEN 5 ELSE 0 END) DESC,p.created_at DESC,p.id LIMIT $4 OFFSET $5`, actor.TenantID, actor.Country, actor.Subject, limit, offset)
 	if err != nil {
 		return FeedPage{}, fmt.Errorf("query social feed: %w", err)
 	}
@@ -109,7 +136,7 @@ func (service *PostgresService) Profile(actor Actor, profileID string) (Profile,
 	}
 	ctx, cancel := socialContext()
 	defer cancel()
-	value, err := loadSocialProfile(ctx, service.pool, actor, profileID)
+	value, err := service.loadSocialProfile(ctx, service.pool, actor, profileID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
 	}
@@ -131,7 +158,7 @@ func (service *PostgresService) ProfileByHandle(actor Actor, handle string) (Pro
 	if err != nil {
 		return Profile{}, err
 	}
-	value, err := loadSocialProfile(ctx, service.pool, actor, profileID)
+	value, err := service.loadSocialProfile(ctx, service.pool, actor, profileID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
 	}
@@ -145,7 +172,7 @@ func (service *PostgresService) ProfileContent(actor Actor, profileID, kind stri
 	}
 	ctx, cancel := socialContext()
 	defer cancel()
-	profile, err := loadSocialProfile(ctx, service.pool, actor, profileID)
+	profile, err := service.loadSocialProfile(ctx, service.pool, actor, profileID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -168,7 +195,7 @@ func (service *PostgresService) ProfileContent(actor Actor, profileID, kind stri
 		}
 		return items, nil
 	}
-	query := socialPostSelect + socialVisibleClause
+	query := socialPostSelect + service.visiblePostsClause()
 	arguments := []any{actor.TenantID, actor.Country, actor.Subject}
 	switch kind {
 	case "POSTS":
@@ -203,7 +230,7 @@ func (service *PostgresService) Post(actor Actor, postID string) (Post, error) {
 	}
 	ctx, cancel := socialContext()
 	defer cancel()
-	value, err := loadSocialPost(ctx, service.pool, actor, postID)
+	value, err := service.loadSocialPost(ctx, service.pool, actor, postID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Post{}, ErrNotFound
 	}
@@ -226,11 +253,21 @@ func (service *PostgresService) CreatePost(actor Actor, key string, request Crea
 	}
 	fingerprint := digest(request)
 	var replay Post
-	if found, err := loadSocialReplay(ctx, tx, actor, "create-post", key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, "create-post", key, fingerprint, &replay); err != nil {
 		return Post{}, false, err
 	} else if found {
 		return replay, true, nil
 	}
+	for _, assetID := range request.MediaAssetIDs {
+		err := media.ValidatePrivateReference(ctx, service.mediaValidator, actor.TenantID, actor.Country, actor.Subject, assetID, media.PurposeSocialImage)
+		if errors.Is(err, media.ErrConflict) {
+			err = media.ValidatePrivateReference(ctx, service.mediaValidator, actor.TenantID, actor.Country, actor.Subject, assetID, media.PurposeSocialVideo)
+		}
+		if err != nil {
+			return Post{}, false, err
+		}
+	}
+
 	if err := service.ensureProfile(ctx, tx, actor); err != nil {
 		return Post{}, false, err
 	}
@@ -252,7 +289,7 @@ func (service *PostgresService) CreatePost(actor Actor, key string, request Crea
 	if err != nil {
 		return Post{}, false, mapSocialError(err)
 	}
-	value, err := loadSocialPost(ctx, tx, actor, id)
+	value, err := service.loadSocialPost(ctx, tx, actor, id)
 	if err != nil {
 		return Post{}, false, err
 	}
@@ -292,7 +329,7 @@ func (service *PostgresService) SharePost(actor Actor, key, postID string, reque
 	normalized := ShareRequest{Channel: channel}
 	fingerprint := digest(normalized)
 	var replay Post
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Post{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -306,7 +343,7 @@ func (service *PostgresService) SharePost(actor Actor, key, postID string, reque
 	} else if err != nil {
 		return Post{}, false, err
 	}
-	if _, err := loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := service.loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) {
 		return Post{}, false, ErrNotFound
 	} else if err != nil {
 		return Post{}, false, err
@@ -329,7 +366,12 @@ func (service *PostgresService) SharePost(actor Actor, key, postID string, reque
 			return Post{}, false, err
 		}
 	}
-	value, err := loadSocialPost(ctx, tx, actor, postID)
+	if !replayed {
+		if err := service.recordCanonicalTelemetry(ctx, tx, actor, ContentPost, postID, MetricShare, ""); err != nil {
+			return Post{}, false, err
+		}
+	}
+	value, err := service.loadSocialPost(ctx, tx, actor, postID)
 	if err != nil {
 		return Post{}, false, err
 	}
@@ -359,7 +401,7 @@ func (service *PostgresService) setPostEngagement(actor Actor, key, postID strin
 	}
 	fingerprint := digest(EngagementRequest{Active: active})
 	var replay Post
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Post{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -374,7 +416,7 @@ func (service *PostgresService) setPostEngagement(actor Actor, key, postID strin
 	} else if err != nil {
 		return Post{}, false, err
 	}
-	if _, err := loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := service.loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) {
 		return Post{}, false, ErrNotFound
 	} else if err != nil {
 		return Post{}, false, err
@@ -418,7 +460,12 @@ func (service *PostgresService) setPostEngagement(actor Actor, key, postID strin
 			}
 		}
 	}
-	value, err := loadSocialPost(ctx, tx, actor, postID)
+	if changed && active && kind == "LIKE" {
+		if err := service.recordCanonicalTelemetry(ctx, tx, actor, ContentPost, postID, MetricLike, ""); err != nil {
+			return Post{}, false, err
+		}
+	}
+	value, err := service.loadSocialPost(ctx, tx, actor, postID)
 	if err != nil {
 		return Post{}, false, err
 	}
@@ -437,12 +484,12 @@ func (service *PostgresService) Comments(actor Actor, postID string) ([]Comment,
 	}
 	ctx, cancel := socialContext()
 	defer cancel()
-	if _, err := loadSocialPost(ctx, service.pool, actor, postID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := service.loadSocialPost(ctx, service.pool, actor, postID); errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	} else if err != nil {
 		return nil, err
 	}
-	rows, err := service.pool.Query(ctx, socialCommentSelect+` WHERE c.tenant_id=$1 AND c.country=$2 AND c.post_id=$3 AND c.status='PUBLISHED' ORDER BY c.created_at,c.id`, actor.TenantID, actor.Country, postID)
+	rows, err := service.pool.Query(ctx, socialCommentSelect+` WHERE c.tenant_id=$1 AND c.country=$2 AND c.post_id=$3 AND c.status='PUBLISHED'`+service.ownerReadClause("c.tenant_id", "c.country", "c.author_identity_id")+` AND EXISTS(SELECT 1 FROM social.posts parent JOIN social.profiles a ON a.identity_id=parent.author_identity_id AND a.tenant_id=parent.tenant_id AND a.country=parent.country WHERE parent.id=c.post_id`+service.ownerReadClause("parent.tenant_id", "parent.country", "parent.author_identity_id")+`) ORDER BY c.created_at,c.id`, actor.TenantID, actor.Country, postID)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +523,7 @@ func (service *PostgresService) CreateComment(actor Actor, key, postID string, r
 	}
 	fingerprint := digest(request)
 	var replay Comment
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Comment{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -484,7 +531,7 @@ func (service *PostgresService) CreateComment(actor Actor, key, postID string, r
 	if err := service.ensureProfile(ctx, tx, actor); err != nil {
 		return Comment{}, false, err
 	}
-	if _, err := loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := service.loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) {
 		return Comment{}, false, ErrNotFound
 	} else if err != nil {
 		return Comment{}, false, err
@@ -505,7 +552,10 @@ func (service *PostgresService) CreateComment(actor Actor, key, postID string, r
 	if _, err := tx.Exec(ctx, `UPDATE social.posts SET revision=revision+1,comment_count=comment_count+1,updated_at=$2 WHERE id=$1`, postID, now); err != nil {
 		return Comment{}, false, err
 	}
-	value, err := loadSocialComment(ctx, tx, actor, id)
+	if err := service.recordCanonicalTelemetry(ctx, tx, actor, ContentPost, postID, MetricComment, id); err != nil {
+		return Comment{}, false, err
+	}
+	value, err := service.loadSocialComment(ctx, tx, actor, id)
 	if err != nil {
 		return Comment{}, false, err
 	}
@@ -529,13 +579,21 @@ func (service *PostgresService) Follow(actor Actor, key, profileID string) (Foll
 		return Follow{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := service.recipientScopeLock(ctx, tx, actor); err != nil {
+		return Follow{}, false, err
+	}
 	operation := "follow:" + profileID
 	if err := socialCommandLock(ctx, tx, actor, operation, key); err != nil {
 		return Follow{}, false, err
 	}
+	if service.recipientDiscovery.Load() {
+		if err := socialPairLock(ctx, tx, actor, profileID); err != nil {
+			return Follow{}, false, err
+		}
+	}
 	fingerprint := digest(profileID)
 	var replay Follow
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Follow{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -544,16 +602,18 @@ func (service *PostgresService) Follow(actor Actor, key, profileID string) (Foll
 		return Follow{}, false, err
 	}
 	var private, blocked bool
-	err = tx.QueryRow(ctx, `SELECT p.private,EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=$1 AND r.country=$2 AND r.control='BLOCK' AND ((r.actor_identity_id=$3 AND r.target_identity_id=$4) OR (r.actor_identity_id=$4 AND r.target_identity_id=$3))) FROM social.profiles p WHERE p.identity_id=$4 AND p.tenant_id=$1 AND p.country=$2`, actor.TenantID, actor.Country, actor.Subject, profileID).Scan(&private, &blocked)
+	err = tx.QueryRow(ctx, `SELECT p.private,EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=$1 AND r.country=$2 AND r.control='BLOCK' AND ((r.actor_identity_id=$3 AND r.target_identity_id=$4) OR (r.actor_identity_id=$4 AND r.target_identity_id=$3))) FROM social.profiles p WHERE p.identity_id=$4 AND p.tenant_id=$1 AND p.country=$2 FOR SHARE OF p`, actor.TenantID, actor.Country, actor.Subject, profileID).Scan(&private, &blocked)
 	if errors.Is(err, pgx.ErrNoRows) || blocked {
 		return Follow{}, false, ErrNotFound
 	}
 	if err != nil {
 		return Follow{}, false, err
 	}
+	created := false
 	value := Follow{}
 	err = tx.QueryRow(ctx, `SELECT id::text,follower_identity_id::text,following_identity_id::text,status,created_at,updated_at FROM social.follows WHERE tenant_id=$1 AND country=$2 AND follower_identity_id=$3 AND following_identity_id=$4`, actor.TenantID, actor.Country, actor.Subject, profileID).Scan(&value.ID, &value.FollowerID, &value.FollowingID, &value.Status, &value.CreatedAt, &value.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
+		created = true
 		value = Follow{ID: uuid.NewString(), FollowerID: actor.Subject, FollowingID: profileID, Status: "ACCEPTED", CreatedAt: service.Now(), UpdatedAt: service.Now()}
 		if private {
 			value.Status = "PENDING"
@@ -561,6 +621,9 @@ func (service *PostgresService) Follow(actor Actor, key, profileID string) (Foll
 		_, err = tx.Exec(ctx, `INSERT INTO social.follows (id,tenant_id,country,follower_identity_id,following_identity_id,status,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$7)`, value.ID, actor.TenantID, actor.Country, actor.Subject, profileID, value.Status, value.CreatedAt)
 		if err != nil {
 			return Follow{}, false, mapSocialError(err)
+		}
+		if err := service.bindFollowRequester(ctx, tx, actor, value.ID); err != nil {
+			return Follow{}, false, err
 		}
 		if value.Status == "ACCEPTED" {
 			if err := updateFollowCounts(ctx, tx, actor.Subject, profileID, 1); err != nil {
@@ -577,6 +640,11 @@ func (service *PostgresService) Follow(actor Actor, key, profileID string) (Foll
 	} else if err != nil {
 		return Follow{}, false, err
 	}
+	if created && value.Status == "ACCEPTED" {
+		if err := service.recordAcceptedFollow(ctx, tx, actor, value); err != nil {
+			return Follow{}, false, err
+		}
+	}
 	value.tenantID, value.country = actor.TenantID, actor.Country
 	if err := storeSocialReplay(ctx, tx, actor, operation, key, fingerprint, value, service.Now()); err != nil {
 		return Follow{}, false, err
@@ -587,7 +655,7 @@ func (service *PostgresService) Follow(actor Actor, key, profileID string) (Foll
 	return value, false, nil
 }
 
-func (service *PostgresService) AcceptFollow(actor Actor, key, followerID string) (Follow, bool, error) {
+func (service *PostgresService) acceptFollowExpected(actor Actor, key, followerID, expectedID string) (Follow, bool, error) {
 	if !postgresSocialActor(actor) || !validCustomer(actor) || !validKey(key) || !socialUUID(followerID) || followerID == actor.Subject {
 		return Follow{}, false, ErrInvalidRequest
 	}
@@ -598,20 +666,25 @@ func (service *PostgresService) AcceptFollow(actor Actor, key, followerID string
 		return Follow{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := service.recipientScopeLock(ctx, tx, actor); err != nil {
+		return Follow{}, false, err
+	}
 	operation := "accept-follow:" + followerID
 	if err := socialCommandLock(ctx, tx, actor, operation, key); err != nil {
 		return Follow{}, false, err
 	}
+	if service.recipientDiscovery.Load() {
+		if err := socialPairLock(ctx, tx, actor, followerID); err != nil {
+			return Follow{}, false, err
+		}
+	}
 	fingerprint := digest(followerID)
-	var replay Follow
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
-		return Follow{}, false, err
-	} else if found {
-		return replay, true, nil
+	if expectedID != "" {
+		fingerprint = digest([]string{followerID, expectedID})
 	}
 	var value Follow
 	err = tx.QueryRow(ctx, `SELECT id::text,follower_identity_id::text,following_identity_id::text,status,created_at,updated_at FROM social.follows WHERE tenant_id=$1 AND country=$2 AND follower_identity_id=$3 AND following_identity_id=$4 FOR UPDATE`, actor.TenantID, actor.Country, followerID, actor.Subject).Scan(&value.ID, &value.FollowerID, &value.FollowingID, &value.Status, &value.CreatedAt, &value.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) || value.Status != "PENDING" {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Follow{}, false, ErrNotFound
 	}
 	if err != nil {
@@ -622,6 +695,21 @@ func (service *PostgresService) AcceptFollow(actor Actor, key, followerID string
 		return Follow{}, false, err
 	}
 	if blocked {
+		return Follow{}, false, ErrNotFound
+	}
+	if expectedID != "" && value.ID != expectedID {
+		return Follow{}, false, ErrConflict
+	}
+	var replay Follow
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+		return Follow{}, false, err
+	} else if found {
+		if value.Status != "ACCEPTED" || value.ID != replay.ID {
+			return Follow{}, false, ErrNotFound
+		}
+		return value, true, nil
+	}
+	if value.Status != "PENDING" {
 		return Follow{}, false, ErrNotFound
 	}
 	value.Status, value.UpdatedAt = "ACCEPTED", service.Now()
@@ -638,6 +726,9 @@ func (service *PostgresService) AcceptFollow(actor Actor, key, followerID string
 	followerActor := actor
 	followerActor.Subject = followerID
 	if err := queueSocialReward(ctx, tx, followerActor, "social-follow:"+actor.Subject+":"+followerID, policy.followPoints, policy.rewardExpiry, service.Now()); err != nil {
+		return Follow{}, false, err
+	}
+	if err := service.recordAcceptedFollow(ctx, tx, actor, value); err != nil {
 		return Follow{}, false, err
 	}
 	if err := storeSocialReplay(ctx, tx, actor, operation, key, fingerprint, value, service.Now()); err != nil {
@@ -667,14 +758,17 @@ func (service *PostgresService) SetRelationship(actor Actor, key, profileID, act
 	}
 	fingerprint := digest(RelationshipRequest{Action: action})
 	var replay Profile
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Profile{}, false, err
 	} else if found {
 		return replay, true, nil
 	}
-	if _, err := loadSocialProfile(ctx, tx, actor, profileID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := service.loadSocialProfile(ctx, tx, actor, profileID); errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, false, ErrNotFound
 	} else if err != nil {
+		return Profile{}, false, err
+	}
+	if err := socialPairLock(ctx, tx, actor, profileID); err != nil {
 		return Profile{}, false, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM social.relationship_controls WHERE tenant_id=$1 AND country=$2 AND actor_identity_id=$3 AND target_identity_id=$4`, actor.TenantID, actor.Country, actor.Subject, profileID); err != nil {
@@ -690,6 +784,7 @@ func (service *PostgresService) SetRelationship(actor Actor, key, profileID, act
 		if err != nil {
 			return Profile{}, false, err
 		}
+		acceptedPairs := [][2]string{}
 		for rows.Next() {
 			var follower, following, status string
 			if err := rows.Scan(&follower, &following, &status); err != nil {
@@ -697,18 +792,23 @@ func (service *PostgresService) SetRelationship(actor Actor, key, profileID, act
 				return Profile{}, false, err
 			}
 			if status == "ACCEPTED" {
-				if err := updateFollowCounts(ctx, tx, follower, following, -1); err != nil {
-					rows.Close()
-					return Profile{}, false, err
-				}
+				acceptedPairs = append(acceptedPairs, [2]string{follower, following})
 			}
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			return Profile{}, false, err
+		}
+		for _, pair := range acceptedPairs {
+			if err := updateFollowCounts(ctx, tx, pair[0], pair[1], -1); err != nil {
+				return Profile{}, false, err
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE social.conversations SET status='BLOCKED',updated_at=$5 WHERE tenant_id=$1 AND country=$2 AND participant_ids @> ARRAY[$3::uuid,$4::uuid]`, actor.TenantID, actor.Country, actor.Subject, profileID, service.Now()); err != nil {
 			return Profile{}, false, err
 		}
 	}
-	value, err := loadSocialProfile(ctx, tx, actor, profileID)
+	value, err := service.loadSocialProfile(ctx, tx, actor, profileID)
 	if err != nil {
 		return Profile{}, false, err
 	}
@@ -739,12 +839,12 @@ func (service *PostgresService) ReportPost(actor Actor, key, postID string, requ
 	}
 	fingerprint := digest(request)
 	var replay Report
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Report{}, false, err
 	} else if found {
 		return replay, true, nil
 	}
-	post, err := loadSocialPost(ctx, tx, actor, postID)
+	post, err := service.loadSocialPost(ctx, tx, actor, postID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && post.Author.ID == actor.Subject {
 		return Report{}, false, ErrNotFound
 	}
@@ -811,7 +911,7 @@ func (service *PostgresService) Moderate(actor Actor, key, reportID string, requ
 	}
 	fingerprint := digest(request)
 	var replay Report
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Report{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -849,27 +949,37 @@ func (service *PostgresService) ensureProfile(ctx context.Context, tx pgx.Tx, ac
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM social.profiles WHERE identity_id=$1 AND tenant_id=$2 AND country=$3)`, actor.Subject, actor.TenantID, actor.Country).Scan(&exists); err != nil || exists {
 		return err
 	}
-	var displayName string
-	err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(p.display_name,''),'P4U Member') FROM identity.identities i JOIN identity.profiles p ON p.identity_id=i.id WHERE i.id=$1 AND i.tenant_id=$2 AND i.disabled_at IS NULL`, actor.Subject, actor.TenantID).Scan(&displayName)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrForbidden
-	}
-	if err != nil {
-		return fmt.Errorf("resolve social identity profile: %w", err)
+	displayName := "P4U Member"
+	if service.recipientDiscovery.Load() {
+		active, err := checkRecipientIdentity(ctx, tx, actor, actor.Subject)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return ErrForbidden
+		}
+	} else {
+		err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(p.display_name,''),'P4U Member') FROM identity.identities i JOIN identity.profiles p ON p.identity_id=i.id WHERE i.id=$1 AND i.tenant_id=$2 AND i.disabled_at IS NULL`, actor.Subject, actor.TenantID).Scan(&displayName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrForbidden
+		}
+		if err != nil {
+			return fmt.Errorf("resolve social identity profile: %w", err)
+		}
 	}
 	handle := "p4u_" + strings.ReplaceAll(actor.Subject, "-", "")[:12]
-	_, err = tx.Exec(ctx, `INSERT INTO social.profiles (identity_id,tenant_id,country,handle,display_name,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$6) ON CONFLICT (identity_id) DO NOTHING`, actor.Subject, actor.TenantID, actor.Country, handle, displayName, service.Now())
+	_, err := tx.Exec(ctx, `INSERT INTO social.profiles (identity_id,tenant_id,country,handle,display_name,private,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,true,$6,$6) ON CONFLICT (identity_id) DO NOTHING`, actor.Subject, actor.TenantID, actor.Country, handle, displayName, service.Now())
 	return err
 }
 
 const socialVisibleClause = ` WHERE p.tenant_id=$1 AND p.country=$2 AND (p.status='PUBLISHED' OR p.author_identity_id=$3) AND NOT EXISTS (SELECT 1 FROM social.relationship_controls b WHERE b.tenant_id=p.tenant_id AND b.country=p.country AND b.control='BLOCK' AND ((b.actor_identity_id=$3 AND b.target_identity_id=p.author_identity_id) OR (b.actor_identity_id=p.author_identity_id AND b.target_identity_id=$3))) AND (p.author_identity_id=$3 OR NOT a.private OR EXISTS (SELECT 1 FROM social.follows f WHERE f.tenant_id=p.tenant_id AND f.country=p.country AND f.follower_identity_id=$3 AND f.following_identity_id=p.author_identity_id AND f.status='ACCEPTED')) AND NOT EXISTS (SELECT 1 FROM social.relationship_controls m WHERE m.tenant_id=p.tenant_id AND m.country=p.country AND m.actor_identity_id=$3 AND m.target_identity_id=p.author_identity_id AND m.control='MUTE')`
 
-const socialPostSelect = `SELECT p.id::text,p.revision,p.body,p.media_asset_ids::text[],p.hashtags,p.mentions,COALESCE(p.product_sticker_id::text,''),p.sponsored,COALESCE(p.sponsor_label,''),p.status,COALESCE(p.moderation_reason,''),p.like_count,p.comment_count,p.share_count,p.ranking_version,p.created_at,p.updated_at,a.identity_id::text,a.handle,a.display_name,a.bio,COALESCE(a.avatar_asset_id::text,''),a.private,a.verified,a.follower_count,a.following_count,EXISTS(SELECT 1 FROM social.post_engagement e WHERE e.tenant_id=p.tenant_id AND e.country=p.country AND e.post_id=p.id AND e.actor_identity_id=$3 AND e.kind='LIKE'),EXISTS(SELECT 1 FROM social.post_engagement e WHERE e.tenant_id=p.tenant_id AND e.country=p.country AND e.post_id=p.id AND e.actor_identity_id=$3 AND e.kind='SAVE'),p.tenant_id::text,p.country FROM social.posts p JOIN social.profiles a ON a.identity_id=p.author_identity_id`
+const socialPostSelect = `SELECT p.id::text,p.revision,p.body,p.media_asset_ids::text[],p.hashtags,p.mentions,COALESCE(p.product_sticker_id::text,''),p.sponsored,COALESCE(p.sponsor_label,''),p.status,COALESCE(p.moderation_reason,''),p.like_count,p.comment_count,p.share_count,p.ranking_version,p.created_at,p.updated_at,a.identity_id::text,a.handle,a.display_name,a.bio,COALESCE(a.avatar_asset_id::text,''),a.private,a.verified,a.follower_count,a.following_count,EXISTS(SELECT 1 FROM social.post_engagement e WHERE e.tenant_id=p.tenant_id AND e.country=p.country AND e.post_id=p.id AND e.actor_identity_id=$3 AND e.kind='LIKE'),EXISTS(SELECT 1 FROM social.post_engagement e WHERE e.tenant_id=p.tenant_id AND e.country=p.country AND e.post_id=p.id AND e.actor_identity_id=$3 AND e.kind='SAVE'),p.tenant_id::text,p.country FROM social.posts p JOIN social.profiles a ON a.identity_id=p.author_identity_id AND a.tenant_id=p.tenant_id AND a.country=p.country`
 
-func loadSocialPost(ctx context.Context, querier interface {
+func (service *PostgresService) loadSocialPost(ctx context.Context, querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, actor Actor, id string) (Post, error) {
-	return scanSocialPost(querier.QueryRow(ctx, socialPostSelect+socialVisibleClause+` AND p.id=$4`, actor.TenantID, actor.Country, actor.Subject, id))
+	return scanSocialPost(querier.QueryRow(ctx, socialPostSelect+service.visiblePostsClause()+` AND p.id=$4`, actor.TenantID, actor.Country, actor.Subject, id))
 }
 
 func scanSocialPost(row interface{ Scan(...any) error }) (Post, error) {
@@ -887,13 +997,13 @@ func scanSocialPost(row interface{ Scan(...any) error }) (Post, error) {
 	return value, nil
 }
 
-func loadSocialProfile(ctx context.Context, querier interface {
+func (service *PostgresService) loadSocialProfile(ctx context.Context, querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, actor Actor, id string) (Profile, error) {
 	var value Profile
 	var blocked, muted bool
 	var followStatus *string
-	err := querier.QueryRow(ctx, `SELECT p.identity_id::text,p.handle,p.display_name,p.bio,COALESCE(p.avatar_asset_id::text,''),p.private,p.verified,p.follower_count,p.following_count,EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=p.tenant_id AND r.country=p.country AND r.actor_identity_id=$3 AND r.target_identity_id=p.identity_id AND r.control='BLOCK'),EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=p.tenant_id AND r.country=p.country AND r.actor_identity_id=$3 AND r.target_identity_id=p.identity_id AND r.control='MUTE'),(SELECT status FROM social.follows f WHERE f.tenant_id=p.tenant_id AND f.country=p.country AND f.follower_identity_id=$3 AND f.following_identity_id=p.identity_id),p.tenant_id::text,p.country FROM social.profiles p WHERE p.tenant_id=$1 AND p.country=$2 AND p.identity_id=$4 AND NOT EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=p.tenant_id AND r.country=p.country AND r.control='BLOCK' AND r.actor_identity_id=p.identity_id AND r.target_identity_id=$3)`, actor.TenantID, actor.Country, actor.Subject, id).Scan(&value.ID, &value.Handle, &value.DisplayName, &value.Bio, &value.AvatarAssetID, &value.Private, &value.Verified, &value.FollowerCount, &value.FollowingCount, &blocked, &muted, &followStatus, &value.tenantID, &value.country)
+	err := querier.QueryRow(ctx, `SELECT p.identity_id::text,p.handle,p.display_name,p.bio,COALESCE(p.avatar_asset_id::text,''),p.private,p.verified,p.follower_count,p.following_count,EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=p.tenant_id AND r.country=p.country AND r.actor_identity_id=$3 AND r.target_identity_id=p.identity_id AND r.control='BLOCK'),EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=p.tenant_id AND r.country=p.country AND r.actor_identity_id=$3 AND r.target_identity_id=p.identity_id AND r.control='MUTE'),(SELECT status FROM social.follows f WHERE f.tenant_id=p.tenant_id AND f.country=p.country AND f.follower_identity_id=$3 AND f.following_identity_id=p.identity_id),p.tenant_id::text,p.country FROM social.profiles p WHERE p.tenant_id=$1 AND p.country=$2 AND p.identity_id=$4 AND NOT EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=p.tenant_id AND r.country=p.country AND r.control='BLOCK' AND r.actor_identity_id=p.identity_id AND r.target_identity_id=$3)`+service.ownerReadClause("p.tenant_id", "p.country", "p.identity_id"), actor.TenantID, actor.Country, actor.Subject, id).Scan(&value.ID, &value.Handle, &value.DisplayName, &value.Bio, &value.AvatarAssetID, &value.Private, &value.Verified, &value.FollowerCount, &value.FollowingCount, &blocked, &muted, &followStatus, &value.tenantID, &value.country)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -910,12 +1020,12 @@ func loadSocialProfile(ctx context.Context, querier interface {
 	return value, nil
 }
 
-const socialCommentSelect = `SELECT c.id::text,c.post_id::text,COALESCE(c.parent_id::text,''),c.depth,c.body,c.mentions,c.status,c.created_at,p.identity_id::text,p.handle,p.display_name,p.bio,COALESCE(p.avatar_asset_id::text,''),p.private,p.verified,p.follower_count,p.following_count,c.tenant_id::text,c.country FROM social.comments c JOIN social.profiles p ON p.identity_id=c.author_identity_id`
+const socialCommentSelect = `SELECT c.id::text,c.post_id::text,COALESCE(c.parent_id::text,''),c.depth,c.body,c.mentions,c.status,c.created_at,p.identity_id::text,p.handle,p.display_name,p.bio,COALESCE(p.avatar_asset_id::text,''),p.private,p.verified,p.follower_count,p.following_count,c.tenant_id::text,c.country FROM social.comments c JOIN social.profiles p ON p.identity_id=c.author_identity_id AND p.tenant_id=c.tenant_id AND p.country=c.country`
 
-func loadSocialComment(ctx context.Context, querier interface {
+func (service *PostgresService) loadSocialComment(ctx context.Context, querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, actor Actor, id string) (Comment, error) {
-	return scanSocialComment(querier.QueryRow(ctx, socialCommentSelect+` WHERE c.id=$1 AND c.tenant_id=$2 AND c.country=$3`, id, actor.TenantID, actor.Country), actor.Subject)
+	return scanSocialComment(querier.QueryRow(ctx, socialCommentSelect+` WHERE c.id=$1 AND c.tenant_id=$2 AND c.country=$3`+service.ownerReadClause("c.tenant_id", "c.country", "c.author_identity_id"), id, actor.TenantID, actor.Country), actor.Subject)
 }
 
 func scanSocialComment(row interface{ Scan(...any) error }, viewer string) (Comment, error) {
@@ -959,7 +1069,7 @@ func loadSocialPolicy(ctx context.Context, querier interface {
 	return value, err
 }
 
-func loadSocialReplay(ctx context.Context, tx pgx.Tx, actor Actor, operation, key, fingerprint string, destination any) (bool, error) {
+func (service *PostgresService) loadSocialReplay(ctx context.Context, tx pgx.Tx, actor Actor, operation, key, fingerprint string, destination any) (bool, error) {
 	var storedFingerprint string
 	var payload []byte
 	err := tx.QueryRow(ctx, `SELECT request_fingerprint,response_payload FROM social.idempotency_records WHERE tenant_id=$1 AND country=$2 AND subject_id=$3 AND operation=$4 AND idempotency_key=$5`, actor.TenantID, actor.Country, actor.Subject, operation, key).Scan(&storedFingerprint, &payload)
@@ -975,6 +1085,60 @@ func loadSocialReplay(ctx context.Context, tx pgx.Tx, actor Actor, operation, ke
 	if err := json.Unmarshal(payload, destination); err != nil {
 		return false, fmt.Errorf("decode social replay: %w", err)
 	}
+	// A receipt proves that a command happened; it does not preserve read
+	// permission after a profile privacy change, block or content takedown.
+	switch value := destination.(type) {
+	case *Post:
+		current, err := service.loadSocialPost(ctx, tx, actor, value.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		*value = current
+	case *Comment:
+		if _, err := service.loadSocialPost(ctx, tx, actor, value.PostID); errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		} else if err != nil {
+			return false, err
+		}
+		current, err := service.loadSocialComment(ctx, tx, actor, value.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		*value = current
+	case *Profile:
+		current, err := service.loadSocialProfile(ctx, tx, actor, value.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		*value = current
+	case *EphemeralContent:
+		current, err := service.loadSocialEphemeral(ctx, tx, actor, value.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		*value = current
+	case *Collection:
+		current, err := service.loadSocialCollection(ctx, tx, actor, value.ID, false)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		*value = current
+	}
 	return true, nil
 }
 
@@ -988,6 +1152,17 @@ func storeSocialReplay(ctx context.Context, tx pgx.Tx, actor Actor, operation, k
 }
 
 func socialCommandLock(ctx context.Context, tx pgx.Tx, actor Actor, operation, key string) error {
+	// All source writers take the audience lock before row locks. The wallet
+	// admission function uses its shared form through the actual credit commit.
+	var guarded bool
+	if e := tx.QueryRow(ctx, `SELECT to_regclass('social.verified_interaction_events') IS NOT NULL`).Scan(&guarded); e != nil {
+		return e
+	}
+	if guarded {
+		if e := telemetryLocks(ctx, tx, actor.TenantID, actor.Country, true); e != nil {
+			return e
+		}
+	}
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, actor.TenantID+"|"+actor.Country+"|"+actor.Subject+"|"+operation+"|"+key)
 	return err
 }
@@ -1025,7 +1200,7 @@ func (service *PostgresService) ProcessRewards(ctx context.Context, limit int) (
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT id::text,tenant_id::text,country,actor_identity_id::text,event_reference,device_reference,points,expires_at FROM social.reward_events WHERE status='PENDING' AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<=now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
+	rows, err := tx.Query(ctx, `SELECT id::text,tenant_id::text,country,actor_identity_id::text,event_reference,device_reference,points,expires_at FROM social.reward_events WHERE status='PENDING' AND event_reference NOT LIKE 'social-creator:%' AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<=now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -1133,4 +1308,9 @@ func truncateSocialError(err error) string {
 		return value[:500]
 	}
 	return value
+}
+
+// SetMediaValidator installs the media authority before this service is served.
+func (service *PostgresService) SetMediaValidator(validator media.ReferenceValidator) {
+	service.mediaValidator = validator
 }

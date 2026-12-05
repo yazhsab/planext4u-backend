@@ -1,0 +1,4 @@
+SET ROLE planext4u_local_verticals_owner;
+DROP INDEX local_verticals.classified_registered_neighborhood,local_verticals.classified_registered_city;
+ALTER TABLE local_verticals.classified_listings DROP CONSTRAINT classified_neighborhood_requires_city,DROP COLUMN matrimony_profile,DROP COLUMN job_profile,DROP COLUMN registered_neighborhood_id,DROP COLUMN registered_city_id,DROP COLUMN publisher_kind;
+RESET ROLE;

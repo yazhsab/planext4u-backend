@@ -6,19 +6,21 @@ import (
 )
 
 var (
-	ErrInvalidRequest      = errors.New("invalid supply request")
-	ErrNotFound            = errors.New("supply resource not found")
-	ErrForbidden           = errors.New("supply action forbidden")
-	ErrConflict            = errors.New("supply resource conflict")
-	ErrInvalidTransition   = errors.New("invalid supply transition")
-	ErrIdempotencyConflict = errors.New("supply idempotency conflict")
+	ErrPromotionAuthorityUnavailable = errors.New("promotion draft authority unavailable")
+	ErrInvalidRequest                = errors.New("invalid supply request")
+	ErrNotFound                      = errors.New("supply resource not found")
+	ErrForbidden                     = errors.New("supply action forbidden")
+	ErrConflict                      = errors.New("supply resource conflict")
+	ErrInvalidTransition             = errors.New("invalid supply transition")
+	ErrIdempotencyConflict           = errors.New("supply idempotency conflict")
 )
 
 type Actor struct {
-	TenantID string
-	Country  string
-	Subject  string
-	Roles    []string
+	TenantID    string
+	Country     string
+	Subject     string
+	Roles       []string
+	MFAVerified bool
 }
 
 type ApplicationStatus string
@@ -191,18 +193,22 @@ type WorkItem struct {
 }
 
 type Promotion struct {
-	ID          string    `json:"id"`
-	VendorID    string    `json:"vendor_id"`
-	Title       string    `json:"title"`
-	Kind        string    `json:"kind"`
-	Budget      Money     `json:"budget"`
-	Status      string    `json:"status"`
-	StartsAt    time.Time `json:"starts_at"`
-	EndsAt      time.Time `json:"ends_at"`
-	Impressions int64     `json:"impressions"`
-	Conversions int64     `json:"conversions"`
-	tenantID    string
-	country     string
+	ID               string     `json:"id"`
+	VendorID         string     `json:"vendor_id"`
+	Title            string     `json:"title"`
+	Kind             string     `json:"kind"`
+	Budget           Money      `json:"budget"`
+	Status           string     `json:"status"`
+	StartsAt         time.Time  `json:"starts_at"`
+	EndsAt           time.Time  `json:"ends_at"`
+	Impressions      int64      `json:"impressions"`
+	Conversions      int64      `json:"conversions"`
+	Revision         int64      `json:"revision,omitempty"`
+	SubmittedAt      *time.Time `json:"submitted_at,omitempty"`
+	ReviewedAt       *time.Time `json:"reviewed_at,omitempty"`
+	ReviewReasonCode string     `json:"review_reason_code,omitempty"`
+	tenantID         string
+	country          string
 }
 
 type Dashboard struct {

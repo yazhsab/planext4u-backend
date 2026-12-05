@@ -1,0 +1,13 @@
+SET ROLE planext4u_ordering_owner;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM ordering.return_cases WHERE source_sequence IS NOT NULL) THEN RAISE EXCEPTION 'tracked return authority requires a compatible forward reader'; END IF; END $$;
+DROP TRIGGER a_retained_source_scope ON ordering.return_compensations;
+DROP TRIGGER a_retained_source_scope ON ordering.timeline_events;
+DROP TRIGGER a_retained_source_scope ON ordering.return_cases;
+DROP TRIGGER a_retained_source_scope ON ordering.orders;
+DROP FUNCTION ordering.lock_retained_source_scope();
+DROP VIEW ordering.retained_return_sources,ordering.retained_catalog_sources;
+DROP TRIGGER return_source_sequence_guard ON ordering.return_cases;
+DROP FUNCTION ordering.guard_return_source_sequence();
+ALTER TABLE ordering.return_cases DROP COLUMN source_sequence;
+DROP SEQUENCE ordering.return_source_sequence;
+RESET ROLE;

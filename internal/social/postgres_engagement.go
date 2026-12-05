@@ -2,14 +2,14 @@ package social
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/yazhsab/planext4u-backend/internal/media"
 )
 
 func (service *PostgresService) CreateMedia(actor Actor, key string, request CreateMediaRequest) (MediaJob, bool, error) {
@@ -29,10 +29,14 @@ func (service *PostgresService) CreateMedia(actor Actor, key string, request Cre
 	}
 	fingerprint := digest(request)
 	var replay MediaJob
-	if found, err := loadSocialReplay(ctx, tx, actor, "social-media", key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, "social-media", key, fingerprint, &replay); err != nil {
 		return MediaJob{}, false, err
 	} else if found {
 		return replay, true, nil
+	}
+	purpose := map[string]media.Purpose{"IMAGE": media.PurposeSocialImage, "VIDEO": media.PurposeSocialVideo, "VOICE": media.PurposeSocialVoice}[kind]
+	if err := media.ValidatePrivateReference(ctx, service.mediaValidator, actor.TenantID, actor.Country, actor.Subject, request.AssetID, purpose); err != nil {
+		return MediaJob{}, false, err
 	}
 	if err := service.ensureProfile(ctx, tx, actor); err != nil {
 		return MediaJob{}, false, err
@@ -79,7 +83,7 @@ func (service *PostgresService) ProcessMedia(actor Actor, key, mediaID string, r
 	}
 	fingerprint := digest(request)
 	var replay MediaJob
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return MediaJob{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -91,14 +95,19 @@ func (service *PostgresService) ProcessMedia(actor Actor, key, mediaID string, r
 	if err != nil {
 		return MediaJob{}, false, err
 	}
-	if value.State != MediaQuarantined {
+	if value.State != MediaQuarantined || !value.RetentionUntil.After(service.Now()) {
 		return MediaJob{}, false, ErrConflict
 	}
 	value.ModeratedBy = actor.Subject
 	if request.Clean {
-		value.State, value.ScanStatus, value.BlurStatus, value.TranscodeStatus = MediaReady, "CLEAN", "COMPLETE", "COMPLETE"
-		if value.Kind == "VOICE" {
-			value.BlurStatus = "NOT_APPLICABLE"
+		purpose := map[string]media.Purpose{"IMAGE": media.PurposeSocialImage, "VIDEO": media.PurposeSocialVideo, "VOICE": media.PurposeSocialVoice}[value.Kind]
+		if err := media.ValidatePrivateReference(ctx, service.mediaValidator, actor.TenantID, actor.Country, value.OwnerID, value.AssetID, purpose); err != nil {
+			return MediaJob{}, false, err
+		}
+
+		value.State, value.ScanStatus, value.BlurStatus, value.TranscodeStatus = MediaReady, "CLEAN", "NOT_APPLICABLE", "NOT_APPLICABLE"
+		if value.Kind == "VIDEO" {
+			value.TranscodeStatus = "COMPLETE"
 		}
 	} else {
 		value.State, value.ScanStatus, value.BlurStatus, value.TranscodeStatus = MediaRejected, "REJECTED", "NOT_RUN", "NOT_RUN"
@@ -106,6 +115,27 @@ func (service *PostgresService) ProcessMedia(actor Actor, key, mediaID string, r
 	_, err = tx.Exec(ctx, `UPDATE social.media_jobs SET state=$2,scan_status=$3,blur_status=$4,transcode_status=$5,moderated_by_identity_id=$6,updated_at=$7 WHERE id=$1`, mediaID, value.State, value.ScanStatus, value.BlurStatus, value.TranscodeStatus, actor.Subject, service.Now())
 	if err != nil {
 		return MediaJob{}, false, err
+	}
+	if request.Clean {
+		policy, policyErr := loadSocialPolicy(ctx, tx, actor)
+		if policyErr != nil {
+			return MediaJob{}, false, policyErr
+		}
+		_, err = tx.Exec(ctx, `UPDATE social.ephemeral_content SET status='PUBLISHED',expires_at=$2::timestamptz + (CASE WHEN kind='REEL' THEN $3::double precision ELSE $4::double precision END * interval '1 second') WHERE media_job_id=$1 AND status='PENDING_REVIEW'`, mediaID, service.Now(), policy.reelTTL.Seconds(), policy.storyTTL.Seconds())
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE social.ephemeral_content SET status='TOMBSTONED' WHERE media_job_id=$1 AND status='PENDING_REVIEW'`, mediaID)
+	}
+	if err != nil {
+		return MediaJob{}, false, err
+	}
+	if value.Kind == "VOICE" {
+		status := "REMOVED"
+		if request.Clean {
+			status = "DELIVERED"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE social.direct_messages SET status=$2 WHERE voice_media_job_id=$1 AND tenant_id=$3 AND country=$4 AND status='PENDING_REVIEW'`, mediaID, status, actor.TenantID, actor.Country); err != nil {
+			return MediaJob{}, false, err
+		}
 	}
 	if err := storeSocialReplay(ctx, tx, actor, operation, key, fingerprint, value, service.Now()); err != nil {
 		return MediaJob{}, false, err
@@ -168,7 +198,7 @@ func (service *PostgresService) mutateMedia(actor Actor, key, mediaID, operation
 		return MediaJob{}, false, err
 	}
 	var replay MediaJob
-	if found, err := loadSocialReplay(ctx, tx, actor, scope, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, scope, key, fingerprint, &replay); err != nil {
 		return MediaJob{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -213,13 +243,13 @@ func (service *PostgresService) CreateEphemeral(actor Actor, key string, request
 	}
 	fingerprint := digest(request)
 	var replay EphemeralContent
-	if found, err := loadSocialReplay(ctx, tx, actor, "ephemeral", key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, "ephemeral", key, fingerprint, &replay); err != nil {
 		return EphemeralContent{}, false, err
 	} else if found {
 		return replay, true, nil
 	}
-	media, err := loadSocialMedia(ctx, tx, actor, request.MediaJobID, false)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (media.OwnerID != actor.Subject || media.State != MediaReady) {
+	media, err := loadSocialMedia(ctx, tx, actor, request.MediaJobID, true)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (media.OwnerID != actor.Subject || (media.State != MediaReady && media.State != MediaQuarantined) || (kind == "REEL" && media.Kind != "VIDEO") || (kind == "STORY" && media.Kind != "IMAGE" && media.Kind != "VIDEO")) {
 		return EphemeralContent{}, false, ErrForbidden
 	}
 	if err != nil {
@@ -233,12 +263,16 @@ func (service *PostgresService) CreateEphemeral(actor Actor, key string, request
 	if kind == "REEL" {
 		ttl = policy.reelTTL
 	}
+	status := "PUBLISHED"
+	if media.State == MediaQuarantined {
+		status = "PENDING_REVIEW"
+	}
 	id, now := uuid.NewString(), service.Now()
-	_, err = tx.Exec(ctx, `INSERT INTO social.ephemeral_content (id,tenant_id,country,author_identity_id,media_job_id,kind,caption,status,highlighted,expires_at,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,'PUBLISHED',false,$8,$9)`, id, actor.TenantID, actor.Country, actor.Subject, request.MediaJobID, kind, caption, now.Add(ttl), now)
+	_, err = tx.Exec(ctx, `INSERT INTO social.ephemeral_content (id,tenant_id,country,author_identity_id,media_job_id,kind,caption,status,highlighted,expires_at,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$10,false,$8,$9)`, id, actor.TenantID, actor.Country, actor.Subject, request.MediaJobID, kind, caption, now.Add(ttl), now, status)
 	if err != nil {
 		return EphemeralContent{}, false, mapSocialError(err)
 	}
-	value, err := loadSocialEphemeral(ctx, tx, actor, id)
+	value, err := service.loadSocialEphemeral(ctx, tx, actor, id)
 	if err != nil {
 		return EphemeralContent{}, false, err
 	}
@@ -258,7 +292,7 @@ func (service *PostgresService) Ephemeral(actor Actor) ([]EphemeralContent, erro
 	ctx, cancel := socialContext()
 	defer cancel()
 	_, _ = service.pool.Exec(ctx, `UPDATE social.ephemeral_content SET status='EXPIRED' WHERE tenant_id=$1 AND country=$2 AND status='PUBLISHED' AND highlighted=false AND expires_at<=$3`, actor.TenantID, actor.Country, service.Now())
-	rows, err := service.pool.Query(ctx, socialEphemeralSelect+` WHERE e.tenant_id=$1 AND e.country=$2 AND e.status='PUBLISHED' AND (e.highlighted OR e.expires_at>$3) AND NOT EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=e.tenant_id AND r.country=e.country AND r.control='BLOCK' AND ((r.actor_identity_id=$4 AND r.target_identity_id=e.author_identity_id) OR (r.actor_identity_id=e.author_identity_id AND r.target_identity_id=$4))) AND (e.author_identity_id=$4 OR NOT p.private OR EXISTS(SELECT 1 FROM social.follows f WHERE f.tenant_id=e.tenant_id AND f.country=e.country AND f.follower_identity_id=$4 AND f.following_identity_id=e.author_identity_id AND f.status='ACCEPTED')) ORDER BY e.created_at DESC,e.id`, actor.TenantID, actor.Country, service.Now(), actor.Subject)
+	rows, err := service.pool.Query(ctx, socialEphemeralSelect+` WHERE e.tenant_id=$1 AND e.country=$2 AND e.status='PUBLISHED' AND (e.highlighted OR e.expires_at>$3) AND NOT EXISTS(SELECT 1 FROM social.relationship_controls r WHERE r.tenant_id=e.tenant_id AND r.country=e.country AND r.control='BLOCK' AND ((r.actor_identity_id=$4 AND r.target_identity_id=e.author_identity_id) OR (r.actor_identity_id=e.author_identity_id AND r.target_identity_id=$4))) AND (e.author_identity_id=$4 OR NOT p.private OR EXISTS(SELECT 1 FROM social.follows f WHERE f.tenant_id=e.tenant_id AND f.country=e.country AND f.follower_identity_id=$4 AND f.following_identity_id=e.author_identity_id AND f.status='ACCEPTED'))`+service.ownerReadClause("e.tenant_id", "e.country", "e.author_identity_id")+` ORDER BY e.created_at DESC,e.id`, actor.TenantID, actor.Country, service.Now(), actor.Subject)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +325,7 @@ func (service *PostgresService) SetHighlight(actor Actor, key, contentID string,
 	}
 	fingerprint := digest(active)
 	var replay EphemeralContent
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return EphemeralContent{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -303,7 +337,7 @@ func (service *PostgresService) SetHighlight(actor Actor, key, contentID string,
 	if tag.RowsAffected() != 1 {
 		return EphemeralContent{}, false, ErrNotFound
 	}
-	value, err := loadSocialEphemeral(ctx, tx, actor, contentID)
+	value, err := service.loadSocialEphemeral(ctx, tx, actor, contentID)
 	if err != nil {
 		return EphemeralContent{}, false, err
 	}
@@ -369,7 +403,7 @@ func (service *PostgresService) CreateCollection(actor Actor, key, name string) 
 	}
 	fingerprint := digest(name)
 	var replay Collection
-	if found, err := loadSocialReplay(ctx, tx, actor, "collection", key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, "collection", key, fingerprint, &replay); err != nil {
 		return Collection{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -408,10 +442,14 @@ func (service *PostgresService) SetCollectionPost(actor Actor, key, collectionID
 	}
 	fingerprint := digest(CollectionPostRequest{PostID: postID, Active: active})
 	var replay Collection
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Collection{}, false, err
 	} else if found {
-		return replay, true, nil
+		current, err := service.loadSocialCollection(ctx, tx, actor, collectionID, false)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Collection{}, false, ErrNotFound
+		}
+		return current, true, err
 	}
 	var ownerID string
 	err = tx.QueryRow(ctx, `SELECT owner_identity_id::text FROM social.collections WHERE id=$1 AND tenant_id=$2 AND country=$3 FOR UPDATE`, collectionID, actor.TenantID, actor.Country).Scan(&ownerID)
@@ -421,10 +459,12 @@ func (service *PostgresService) SetCollectionPost(actor Actor, key, collectionID
 	if err != nil {
 		return Collection{}, false, err
 	}
-	if _, err := loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) {
-		return Collection{}, false, ErrNotFound
-	} else if err != nil {
-		return Collection{}, false, err
+	if active {
+		if post, err := service.loadSocialPost(ctx, tx, actor, postID); errors.Is(err, pgx.ErrNoRows) || err == nil && post.Status != PostPublished {
+			return Collection{}, false, ErrNotFound
+		} else if err != nil {
+			return Collection{}, false, err
+		}
 	}
 	if active {
 		_, err = tx.Exec(ctx, `INSERT INTO social.collection_posts (collection_id,post_id,created_at) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, collectionID, postID, service.Now())
@@ -437,7 +477,7 @@ func (service *PostgresService) SetCollectionPost(actor Actor, key, collectionID
 	if _, err := tx.Exec(ctx, `UPDATE social.collections SET updated_at=$2 WHERE id=$1`, collectionID, service.Now()); err != nil {
 		return Collection{}, false, err
 	}
-	value, err := loadSocialCollection(ctx, tx, actor, collectionID, false)
+	value, err := service.loadSocialCollection(ctx, tx, actor, collectionID, false)
 	if err != nil {
 		return Collection{}, false, err
 	}
@@ -461,27 +501,65 @@ func (service *PostgresService) OpenConversation(actor Actor, key, profileID str
 		return Conversation{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := service.recipientScopeLock(ctx, tx, actor); err != nil {
+		return Conversation{}, false, err
+	}
 	operation := "conversation:" + profileID
 	if err := socialCommandLock(ctx, tx, actor, operation, key); err != nil {
 		return Conversation{}, false, err
 	}
+	if err := service.guardRecipientOpen(ctx, tx, actor, profileID); err != nil {
+		return Conversation{}, false, err
+	}
 	fingerprint := digest(profileID)
 	var replay Conversation
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Conversation{}, false, err
 	} else if found {
-		return replay, true, nil
+		// The receipt proves the original command, while current consent and
+		// allowed actions come from the durable conversation, not cached JSON.
+		current, err := loadSocialConversation(ctx, tx, actor, replay.ID, false)
+		if err != nil {
+			return Conversation{}, false, err
+		}
+		if len(current.ParticipantIDs) != 2 || !member(profileID, current.ParticipantIDs) {
+			return Conversation{}, false, ErrNotFound
+		}
+		return current, true, nil
 	}
 	if err := service.ensureProfile(ctx, tx, actor); err != nil {
 		return Conversation{}, false, err
 	}
-	if _, err := loadSocialProfile(ctx, tx, actor, profileID); errors.Is(err, pgx.ErrNoRows) {
+	if err := service.guardRecipientActorProfile(ctx, tx, actor); err != nil {
+		return Conversation{}, false, err
+	}
+	if _, err := service.loadSocialProfile(ctx, tx, actor, profileID); errors.Is(err, pgx.ErrNoRows) {
 		return Conversation{}, false, ErrNotFound
 	} else if err != nil {
 		return Conversation{}, false, err
 	}
+	if err := socialPairLock(ctx, tx, actor, profileID); err != nil {
+		return Conversation{}, false, err
+	}
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM social.relationship_controls WHERE tenant_id=$1 AND country=$2 AND control='BLOCK' AND ((actor_identity_id=$3 AND target_identity_id=$4) OR (actor_identity_id=$4 AND target_identity_id=$3)))`, actor.TenantID, actor.Country, actor.Subject, profileID).Scan(&blocked); err != nil {
+		return Conversation{}, false, err
+	}
+	if blocked {
+		return Conversation{}, false, ErrNotFound
+	}
 	value, err := findSocialConversation(ctx, tx, actor, profileID)
 	if err == nil {
+		value, err = loadSocialConversation(ctx, tx, actor, value.ID, true)
+		if err != nil {
+			return Conversation{}, false, err
+		}
+		if value.Status == "BLOCKED" {
+			if _, err := tx.Exec(ctx, `UPDATE social.conversations SET status='REQUESTED',requested_by_identity_id=$2,updated_at=$3 WHERE id=$1`, value.ID, actor.Subject, service.Now()); err != nil {
+				return Conversation{}, false, err
+			}
+			value.Status, value.RequestedBy, value.UpdatedAt = "REQUESTED", actor.Subject, service.Now()
+		}
 		if err := storeSocialReplay(ctx, tx, actor, operation, key, fingerprint, value, service.Now()); err != nil {
 			return Conversation{}, false, err
 		}
@@ -552,13 +630,19 @@ func (service *PostgresService) AcceptConversation(actor Actor, key, conversatio
 		return Conversation{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := service.recipientScopeLock(ctx, tx, actor); err != nil {
+		return Conversation{}, false, err
+	}
 	operation := "accept-conversation:" + conversationID
 	if err := socialCommandLock(ctx, tx, actor, operation, key); err != nil {
 		return Conversation{}, false, err
 	}
+	if err := service.guardRecipientConversation(ctx, tx, actor, conversationID); err != nil {
+		return Conversation{}, false, err
+	}
 	fingerprint := digest(conversationID)
 	var replay Conversation
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Conversation{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -569,6 +653,13 @@ func (service *PostgresService) AcceptConversation(actor Actor, key, conversatio
 	}
 	if err != nil {
 		return Conversation{}, false, err
+	}
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM social.relationship_controls WHERE tenant_id=$1 AND country=$2 AND control='BLOCK' AND ((actor_identity_id=$3 AND target_identity_id=$4) OR (actor_identity_id=$4 AND target_identity_id=$3)))`, actor.TenantID, actor.Country, value.ParticipantIDs[0], value.ParticipantIDs[1]).Scan(&blocked); err != nil {
+		return Conversation{}, false, err
+	}
+	if blocked {
+		return Conversation{}, false, ErrNotFound
 	}
 	if _, err := tx.Exec(ctx, `UPDATE social.conversations SET status='ACCEPTED',updated_at=$2 WHERE id=$1`, conversationID, service.Now()); err != nil {
 		return Conversation{}, false, err
@@ -598,13 +689,19 @@ func (service *PostgresService) SendMessage(actor Actor, key, conversationID str
 		return DirectMessage{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := service.recipientScopeLock(ctx, tx, actor); err != nil {
+		return DirectMessage{}, false, err
+	}
 	operation := "message:" + conversationID
 	if err := socialCommandLock(ctx, tx, actor, operation, key); err != nil {
 		return DirectMessage{}, false, err
 	}
+	if err := service.guardRecipientConversation(ctx, tx, actor, conversationID); err != nil {
+		return DirectMessage{}, false, err
+	}
 	fingerprint := digest(request)
 	var replay DirectMessage
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return DirectMessage{}, false, err
 	} else if found {
 		return replay, true, nil
@@ -616,21 +713,25 @@ func (service *PostgresService) SendMessage(actor Actor, key, conversationID str
 	if err != nil {
 		return DirectMessage{}, false, err
 	}
+	messageStatus := "DELIVERED"
 	if request.VoiceMediaID != "" {
-		media, err := loadSocialMedia(ctx, tx, actor, request.VoiceMediaID, false)
-		if err != nil || media.OwnerID != actor.Subject || media.Kind != "VOICE" || media.State != MediaReady {
+		media, err := loadSocialMedia(ctx, tx, actor, request.VoiceMediaID, true)
+		if err != nil || media.OwnerID != actor.Subject || media.Kind != "VOICE" || (media.State != MediaReady && media.State != MediaQuarantined) || !media.RetentionUntil.After(service.Now()) {
 			return DirectMessage{}, false, ErrForbidden
+		}
+		if media.State == MediaQuarantined {
+			messageStatus = "PENDING_REVIEW"
 		}
 	}
 	id, now := uuid.NewString(), service.Now()
-	_, err = tx.Exec(ctx, `INSERT INTO social.direct_messages (id,tenant_id,country,conversation_id,sender_identity_id,body,voice_media_job_id,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,'DELIVERED',$8)`, id, actor.TenantID, actor.Country, conversationID, actor.Subject, body, request.VoiceMediaID, now)
+	_, err = tx.Exec(ctx, `INSERT INTO social.direct_messages (id,tenant_id,country,conversation_id,sender_identity_id,body,voice_media_job_id,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$9,$8)`, id, actor.TenantID, actor.Country, conversationID, actor.Subject, body, request.VoiceMediaID, now, messageStatus)
 	if err != nil {
 		return DirectMessage{}, false, mapSocialError(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE social.conversations SET updated_at=$2 WHERE id=$1`, conversationID, now); err != nil {
 		return DirectMessage{}, false, err
 	}
-	value := DirectMessage{ID: id, ConversationID: conversationID, SenderID: actor.Subject, Body: body, VoiceMediaID: request.VoiceMediaID, Status: "DELIVERED", CreatedAt: now, tenantID: actor.TenantID, country: actor.Country}
+	value := DirectMessage{ID: id, ConversationID: conversationID, SenderID: actor.Subject, Body: body, VoiceMediaID: request.VoiceMediaID, Status: messageStatus, CreatedAt: now, tenantID: actor.TenantID, country: actor.Country}
 	if err := storeSocialReplay(ctx, tx, actor, operation, key, fingerprint, value, now); err != nil {
 		return DirectMessage{}, false, err
 	}
@@ -653,7 +754,7 @@ func (service *PostgresService) Messages(actor Actor, conversationID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	rows, err := service.pool.Query(ctx, `SELECT id::text,conversation_id::text,sender_identity_id::text,body,COALESCE(voice_media_job_id::text,''),status,created_at,tenant_id::text,country FROM social.direct_messages WHERE tenant_id=$1 AND country=$2 AND conversation_id=$3 ORDER BY created_at,id`, actor.TenantID, actor.Country, conversationID)
+	rows, err := service.pool.Query(ctx, `SELECT id::text,conversation_id::text,sender_identity_id::text,body,COALESCE(voice_media_job_id::text,''),status,created_at,tenant_id::text,country FROM social.direct_messages WHERE tenant_id=$1 AND country=$2 AND conversation_id=$3 AND (status IN ('DELIVERED','READ') OR sender_identity_id=$4) ORDER BY created_at,id`, actor.TenantID, actor.Country, conversationID, actor.Subject)
 	if err != nil {
 		return nil, err
 	}
@@ -709,7 +810,7 @@ func (service *PostgresService) Presence(actor Actor, profileID string) (Presenc
 	}
 	ctx, cancel := socialContext()
 	defer cancel()
-	if _, err := loadSocialProfile(ctx, service.pool, actor, profileID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := service.loadSocialProfile(ctx, service.pool, actor, profileID); errors.Is(err, pgx.ErrNoRows) {
 		return Presence{}, ErrForbidden
 	} else if err != nil {
 		return Presence{}, err
@@ -723,6 +824,9 @@ func (service *PostgresService) Presence(actor Actor, profileID string) (Presenc
 }
 
 func (service *PostgresService) CreateCall(actor Actor, key, conversationID, kind string) (CallSession, bool, error) {
+	if service.callRelay == nil || service.callICE == nil {
+		return CallSession{}, false, ErrCallRelayUnavailable
+	}
 	kind = strings.ToUpper(strings.TrimSpace(kind))
 	if !postgresSocialActor(actor) || !validCustomer(actor) || !validKey(key) || !socialUUID(conversationID) || !map[string]bool{"AUDIO": true, "VIDEO": true}[kind] {
 		return CallSession{}, false, ErrInvalidRequest
@@ -734,23 +838,33 @@ func (service *PostgresService) CreateCall(actor Actor, key, conversationID, kin
 		return CallSession{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := authorizeCallConversation(ctx, tx, actor, conversationID); err != nil {
+		return CallSession{}, false, err
+	}
 	operation := "call:" + conversationID
 	if err := socialCommandLock(ctx, tx, actor, operation, key); err != nil {
 		return CallSession{}, false, err
 	}
 	fingerprint := digest(kind)
 	var replay CallSession
-	if found, err := loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if found, err := service.loadSocialReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return CallSession{}, false, err
 	} else if found {
 		return replay, true, nil
 	}
-	conversation, err := loadSocialConversation(ctx, tx, actor, conversationID, false)
+	conversation, err := loadSocialConversation(ctx, tx, actor, conversationID, true)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && conversation.Status != "ACCEPTED" {
 		return CallSession{}, false, ErrForbidden
 	}
 	if err != nil {
 		return CallSession{}, false, err
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM social.call_sessions WHERE tenant_id=$1 AND country=$2 AND conversation_id=$3 AND status IN ('RINGING','ANSWERED') AND expires_at>$4)`, actor.TenantID, actor.Country, conversationID, service.Now()).Scan(&active); err != nil {
+		return CallSession{}, false, err
+	}
+	if active {
+		return CallSession{}, false, ErrConflict
 	}
 	policy, err := loadSocialPolicy(ctx, tx, actor)
 	if err != nil {
@@ -772,41 +886,11 @@ func (service *PostgresService) CreateCall(actor Actor, key, conversationID, kin
 }
 
 func (service *PostgresService) SignalCall(actor Actor, callID string, request SignalRequest) (CallSession, error) {
-	typeName, payload := strings.ToUpper(strings.TrimSpace(request.Type)), strings.TrimSpace(request.Payload)
-	if !postgresSocialActor(actor) || !validCustomer(actor) || !socialUUID(callID) || !map[string]bool{"OFFER": true, "ANSWER": true, "ICE": true, "END": true}[typeName] || len(payload) > 16*1024 || strings.ContainsAny(payload, "\r\n") {
-		return CallSession{}, ErrInvalidRequest
+	if service.callRelay == nil {
+		return CallSession{}, ErrCallRelayUnavailable
 	}
-	ctx, cancel := socialContext()
-	defer cancel()
-	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return CallSession{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	value, err := loadSocialCall(ctx, tx, actor, callID, true)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (!service.Now().Before(value.ExpiresAt) || value.Status == "ENDED") {
-		return CallSession{}, ErrForbidden
-	}
-	if err != nil {
-		return CallSession{}, err
-	}
-	sum := sha256.Sum256([]byte(payload))
-	if _, err := tx.Exec(ctx, `INSERT INTO social.call_signals (tenant_id,country,call_id,sender_identity_id,signal_type,payload_digest,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`, actor.TenantID, actor.Country, callID, actor.Subject, typeName, hex.EncodeToString(sum[:]), service.Now()); err != nil {
-		return CallSession{}, err
-	}
-	status := value.Status
-	if typeName == "ANSWER" {
-		status = "CONNECTED"
-	} else if typeName == "END" {
-		status = "ENDED"
-	}
-	if err := tx.QueryRow(ctx, `UPDATE social.call_sessions SET signal_count=signal_count+1,status=$2 WHERE id=$1 RETURNING signal_count,status`, callID, status).Scan(&value.SignalCount, &value.Status); err != nil {
-		return CallSession{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return CallSession{}, mapSocialError(err)
-	}
-	return value, nil
+	key := "relay-legacy-" + service.callRelay.digest(request.Type+":"+request.Payload)
+	return service.SignalCallWithKey(actor, callID, key, request)
 }
 
 const socialMediaSelect = `SELECT id::text,owner_identity_id::text,media_asset_id::text,kind,state,scan_status,blur_status,transcode_status,COALESCE(moderated_by_identity_id::text,''),COALESCE(appeal_status,''),retention_until,created_at,tenant_id::text,country FROM social.media_jobs`
@@ -823,12 +907,12 @@ func loadSocialMedia(ctx context.Context, querier interface {
 	return value, err
 }
 
-const socialEphemeralSelect = `SELECT e.id::text,e.kind,e.media_job_id::text,m.media_asset_id::text,e.caption,e.status,e.highlighted,e.expires_at,e.created_at,p.identity_id::text,p.handle,p.display_name,p.bio,COALESCE(p.avatar_asset_id::text,''),p.private,p.verified,p.follower_count,p.following_count,e.tenant_id::text,e.country FROM social.ephemeral_content e JOIN social.profiles p ON p.identity_id=e.author_identity_id JOIN social.media_jobs m ON m.id=e.media_job_id`
+const socialEphemeralSelect = `SELECT e.id::text,e.kind,e.media_job_id::text,m.media_asset_id::text,e.caption,e.status,e.highlighted,e.expires_at,e.created_at,p.identity_id::text,p.handle,p.display_name,p.bio,COALESCE(p.avatar_asset_id::text,''),p.private,p.verified,p.follower_count,p.following_count,e.tenant_id::text,e.country FROM social.ephemeral_content e JOIN social.profiles p ON p.identity_id=e.author_identity_id AND p.tenant_id=e.tenant_id AND p.country=e.country JOIN social.media_jobs m ON m.id=e.media_job_id AND m.tenant_id=e.tenant_id AND m.country=e.country AND m.owner_identity_id=e.author_identity_id`
 
-func loadSocialEphemeral(ctx context.Context, querier interface {
+func (service *PostgresService) loadSocialEphemeral(ctx context.Context, querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, actor Actor, id string) (EphemeralContent, error) {
-	return scanSocialEphemeral(querier.QueryRow(ctx, socialEphemeralSelect+` WHERE e.id=$1 AND e.tenant_id=$2 AND e.country=$3`, id, actor.TenantID, actor.Country), actor.Subject)
+	return scanSocialEphemeral(querier.QueryRow(ctx, socialEphemeralSelect+` WHERE e.id=$1 AND e.tenant_id=$2 AND e.country=$3`+service.ownerReadClause("e.tenant_id", "e.country", "e.author_identity_id"), id, actor.TenantID, actor.Country), actor.Subject)
 }
 
 func scanSocialEphemeral(row interface{ Scan(...any) error }, viewer string) (EphemeralContent, error) {
@@ -839,13 +923,17 @@ func scanSocialEphemeral(row interface{ Scan(...any) error }, viewer string) (Ep
 	}
 	value.Author.tenantID, value.Author.country = value.tenantID, value.country
 	value.AllowedActions = []string{"REPORT"}
+	if value.Status != "PUBLISHED" {
+		value.AllowedActions = []string{}
+		return value, nil
+	}
 	if value.Author.ID == viewer {
 		value.AllowedActions = []string{"HIGHLIGHT", "DELETE"}
 	}
 	return value, nil
 }
 
-func loadSocialCollection(ctx context.Context, querier interface {
+func (service *PostgresService) loadSocialCollection(ctx context.Context, querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, actor Actor, id string, lock bool) (Collection, error) {
 	suffix := ""
@@ -853,7 +941,7 @@ func loadSocialCollection(ctx context.Context, querier interface {
 		suffix = " FOR UPDATE OF c"
 	}
 	var value Collection
-	err := querier.QueryRow(ctx, `SELECT c.id::text,c.name,COALESCE(array_agg(cp.post_id::text ORDER BY cp.created_at) FILTER (WHERE cp.post_id IS NOT NULL),'{}'),c.created_at,c.updated_at,c.owner_identity_id::text,c.tenant_id::text,c.country FROM social.collections c LEFT JOIN social.collection_posts cp ON cp.collection_id=c.id WHERE c.id=$1 AND c.tenant_id=$2 AND c.country=$3 GROUP BY c.id`+suffix, id, actor.TenantID, actor.Country).Scan(&value.ID, &value.Name, &value.PostIDs, &value.CreatedAt, &value.UpdatedAt, &value.ownerID, &value.tenantID, &value.country)
+	err := querier.QueryRow(ctx, `SELECT c.id::text,c.name,COALESCE(array_agg(cp.post_id::text ORDER BY cp.created_at) FILTER (WHERE cp.post_id IS NOT NULL),'{}'),c.created_at,c.updated_at,c.owner_identity_id::text,c.tenant_id::text,c.country FROM social.collections c LEFT JOIN social.collection_posts cp ON cp.collection_id=c.id AND EXISTS(SELECT 1 FROM social.posts p JOIN social.profiles a ON a.identity_id=p.author_identity_id AND a.tenant_id=p.tenant_id AND a.country=p.country `+service.visiblePostsClause()+` AND p.id=cp.post_id AND p.status='PUBLISHED') WHERE c.id=$4 AND c.tenant_id=$1 AND c.country=$2 AND c.owner_identity_id=$3`+service.ownerReadClause("c.tenant_id", "c.country", "c.owner_identity_id")+` GROUP BY c.id`+suffix, actor.TenantID, actor.Country, actor.Subject, id).Scan(&value.ID, &value.Name, &value.PostIDs, &value.CreatedAt, &value.UpdatedAt, &value.ownerID, &value.tenantID, &value.country)
 	return value, err
 }
 
@@ -895,4 +983,12 @@ func loadSocialCall(ctx context.Context, querier interface {
 	var value CallSession
 	err := querier.QueryRow(ctx, socialCallSelect+` WHERE c.id=$1 AND c.tenant_id=$2 AND c.country=$3 AND v.participant_ids @> ARRAY[$4::uuid]`+suffix, id, actor.TenantID, actor.Country, actor.Subject).Scan(&value.ID, &value.ConversationID, &value.InitiatorID, &value.Kind, &value.Status, &value.SignalCount, &value.ExpiresAt, &value.CreatedAt, &value.tenantID, &value.country)
 	return value, err
+}
+
+// Serialize re-consent and relationship changes for the same two people.
+func socialPairLock(ctx context.Context, tx pgx.Tx, actor Actor, other string) error {
+	pair := []string{actor.Subject, other}
+	sort.Strings(pair)
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, actor.TenantID+":"+actor.Country+":conversation-pair:"+strings.Join(pair, ":"))
+	return err
 }

@@ -20,27 +20,31 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/yazhsab/planext4u-backend/internal/gateway"
 	"github.com/yazhsab/planext4u-backend/internal/platform/logging"
+	"github.com/yazhsab/planext4u-backend/internal/sessionauthority"
 )
 
 type runtimeConfig struct {
-	environment        string
-	httpAddress        string
-	upstreamURL        *url.URL
-	upstreamRoutes     map[string]*url.URL
-	anonymousRoutes    map[string]map[string]struct{}
-	issuer             string
-	audience           string
-	keyID              string
-	publicKeyFile      string
-	redisURLFile       string
-	requestTimeout     time.Duration
-	shutdownTimeout    time.Duration
-	maxRequestBytes    int64
-	IPRateLimit        int64
-	guestRateLimit     int64
-	principalRateLimit int64
-	rateWindow         time.Duration
-	logLevel           string
+	sessionAuthorityURL     string
+	sessionAuthorityKeyFile string
+	environment             string
+	httpAddress             string
+	upstreamURL             *url.URL
+	upstreamRoutes          map[string]*url.URL
+	exportRoutesRequired    bool
+	anonymousRoutes         map[string]map[string]struct{}
+	issuer                  string
+	audience                string
+	keyID                   string
+	publicKeyFile           string
+	redisURLFile            string
+	requestTimeout          time.Duration
+	shutdownTimeout         time.Duration
+	maxRequestBytes         int64
+	IPRateLimit             int64
+	guestRateLimit          int64
+	principalRateLimit      int64
+	rateWindow              time.Duration
+	logLevel                string
 }
 
 func main() {
@@ -133,8 +137,21 @@ func run() int {
 		return 2
 	}
 
+	authorityKey, err := sessionauthority.ReadKey(config.sessionAuthorityKeyFile)
+	if err != nil {
+		logger.Error("load current session authority key", "error", "protected authority key is unavailable or invalid")
+		return 2
+	}
+	authority, err := sessionauthority.NewClient(sessionauthority.ClientOptions{BaseURL: config.sessionAuthorityURL, Key: authorityKey, Development: config.environment == "development"})
+	if err != nil {
+		logger.Error("configure current session authority", "error", "authority configuration is invalid")
+		return 2
+	}
+	defer authority.CloseIdleConnections()
 	handlerConfig := gateway.DefaultConfig(config.upstreamURL)
 	handlerConfig.UpstreamRoutes = config.upstreamRoutes
+	handlerConfig.SessionAuthority = authority
+	handlerConfig.RequireCurrentSession = true
 	for path, methods := range config.anonymousRoutes {
 		handlerConfig.AnonymousRoutes[path] = methods
 	}
@@ -144,7 +161,10 @@ func run() int {
 	handlerConfig.GuestLimiter = guestLimiter
 	handlerConfig.PrincipalLimiter = principalLimiter
 	handlerConfig.Readiness = func(ctx context.Context) error {
-		return redisClient.Ping(ctx).Err()
+		if err := redisClient.Ping(ctx).Err(); err != nil {
+			return err
+		}
+		return authority.Ready(ctx)
 	}
 	handler, err := gateway.NewHandler(handlerConfig, verifier, logger)
 	if err != nil {
@@ -194,21 +214,29 @@ func run() int {
 
 func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error) {
 	config := runtimeConfig{
-		environment:        valueOrDefault(lookup, "APP_ENV", "development"),
-		httpAddress:        valueOrDefault(lookup, "HTTP_ADDRESS", ":8082"),
-		issuer:             requiredValue(lookup, "JWT_ISSUER"),
-		audience:           requiredValue(lookup, "JWT_AUDIENCE"),
-		keyID:              requiredValue(lookup, "JWT_KEY_ID"),
-		publicKeyFile:      requiredValue(lookup, "JWT_PUBLIC_KEY_FILE"),
-		redisURLFile:       requiredValue(lookup, "REDIS_URL_FILE"),
-		requestTimeout:     10 * time.Second,
-		shutdownTimeout:    10 * time.Second,
-		maxRequestBytes:    1 << 20,
-		IPRateLimit:        600,
-		guestRateLimit:     120,
-		principalRateLimit: 300,
-		rateWindow:         time.Minute,
-		logLevel:           valueOrDefault(lookup, "LOG_LEVEL", "info"),
+		sessionAuthorityURL:     requiredValue(lookup, "IDENTITY_SESSION_AUTHORITY_URL"),
+		sessionAuthorityKeyFile: requiredValue(lookup, "SESSION_AUTHORITY_HMAC_KEY_FILE"),
+		environment:             valueOrDefault(lookup, "APP_ENV", "development"),
+		httpAddress:             valueOrDefault(lookup, "HTTP_ADDRESS", ":8082"),
+		issuer:                  requiredValue(lookup, "JWT_ISSUER"),
+		audience:                requiredValue(lookup, "JWT_AUDIENCE"),
+		keyID:                   requiredValue(lookup, "JWT_KEY_ID"),
+		publicKeyFile:           requiredValue(lookup, "JWT_PUBLIC_KEY_FILE"),
+		redisURLFile:            requiredValue(lookup, "REDIS_URL_FILE"),
+		requestTimeout:          10 * time.Second,
+		shutdownTimeout:         10 * time.Second,
+		maxRequestBytes:         1 << 20,
+		IPRateLimit:             600,
+		guestRateLimit:          120,
+		principalRateLimit:      300,
+		rateWindow:              time.Minute,
+		logLevel:                valueOrDefault(lookup, "LOG_LEVEL", "info"),
+	}
+	if config.sessionAuthorityURL == "" || config.sessionAuthorityKeyFile == "" {
+		return runtimeConfig{}, fmt.Errorf("required current session authority configuration is missing")
+	}
+	if _, err := sessionauthority.ValidateURL(config.sessionAuthorityURL, config.environment == "development"); err != nil {
+		return runtimeConfig{}, fmt.Errorf("IDENTITY_SESSION_AUTHORITY_URL must be a fixed HTTPS origin (HTTP only in development)")
 	}
 	upstreamValue := requiredValue(lookup, "UPSTREAM_URL")
 	parsedUpstream, err := serviceURL(upstreamValue, config.environment)
@@ -219,6 +247,24 @@ func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error
 	config.upstreamRoutes, err = upstreamRoutes(requiredValue(lookup, "UPSTREAM_ROUTES"), config.environment)
 	if err != nil {
 		return runtimeConfig{}, err
+	}
+	switch strings.TrimSpace(requiredValue(lookup, "ACCOUNT_EXPORT_ROUTES_REQUIRED")) {
+	case "", "false":
+	case "true":
+		config.exportRoutesRequired = true
+	default:
+		return runtimeConfig{}, fmt.Errorf("ACCOUNT_EXPORT_ROUTES_REQUIRED must be true or false")
+	}
+	if config.exportRoutesRequired {
+		// An owner source must never accidentally fall through to the default
+		// transaction upstream. Require explicit ownership at startup, while
+		// retaining the normal service-URL validation above.
+		for _, owner := range []string{"identity", "transaction", "catalog", "media", "notification", "support", "administration"} {
+			prefix := "/v1/export-sources/" + owner
+			if config.upstreamRoutes[prefix] == nil {
+				return runtimeConfig{}, fmt.Errorf("ACCOUNT_EXPORT_ROUTES_REQUIRED requires explicit route %s", prefix)
+			}
+		}
 	}
 	config.anonymousRoutes, err = anonymousRoutes(requiredValue(lookup, "ANONYMOUS_ROUTES"))
 	if err != nil {

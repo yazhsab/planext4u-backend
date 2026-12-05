@@ -10,9 +10,22 @@ var (
 	ErrInvalidRequest = errors.New("invalid media request")
 	ErrNotFound       = errors.New("media asset not found")
 	ErrConflict       = errors.New("media state conflict")
+	ErrRetained       = errors.New("media asset requires governed deletion")
 	ErrExpired        = errors.New("media upload expired")
 	ErrDependency     = errors.New("media dependency unavailable")
 )
+
+func requiresGovernedDeletion(asset Asset) bool {
+	ready := asset.State == StateReady || asset.ReadyAt != nil
+	switch asset.Purpose {
+	case PurposeDeliveryPhoto:
+		return ready || asset.ProcessedAt != nil || asset.PrivateProcessingVersion != ""
+	case PurposeDeliverySignature, PurposeIdentityDocument:
+		return ready
+	default:
+		return false
+	}
+}
 
 type Repository interface {
 	Create(context.Context, Asset) error
@@ -32,8 +45,9 @@ func (repository *MemoryRepository) GetPublic(_ context.Context, tenantID, count
 }
 
 type MemoryRepository struct {
-	mu     sync.RWMutex
-	assets map[string]Asset
+	processing map[string]memoryProcessingJob
+	mu         sync.RWMutex
+	assets     map[string]Asset
 }
 
 func NewMemoryRepository() *MemoryRepository {
@@ -75,6 +89,10 @@ func (repository *MemoryRepository) Update(_ context.Context, asset Asset, expec
 }
 
 func cloneAsset(asset Asset) Asset {
+	if asset.ProcessedAt != nil {
+		processedAt := *asset.ProcessedAt
+		asset.ProcessedAt = &processedAt
+	}
 	if asset.ReadyAt != nil {
 		readyAt := *asset.ReadyAt
 		asset.ReadyAt = &readyAt

@@ -84,6 +84,12 @@ func run() int {
 		logger.Error("configure support handler", "error", err)
 		return 2
 	}
+	exportSources, err := configureAccountExportSources(startupContext, pool, os.LookupEnv)
+	if err != nil {
+		logger.Error("configure account export sources", "error", "source authentication, owner schema or configuration unavailable")
+		return 2
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	traceRatio := 1.0
@@ -102,7 +108,7 @@ func run() int {
 			logger.Warn("flush telemetry", "error", shutdownErr)
 		}
 	}()
-	httpServer := server.New(runtime.service, logger, version, server.WithTelemetry(observability), server.WithApplication(application, supportRoute), server.WithReadiness(repository.Ready))
+	httpServer := server.New(runtime.service, logger, version, server.WithTelemetry(observability), server.WithApplication(exportSources.Wrap(application), exportSources.Route(supportRoute)), server.WithReadiness(exportSources.Readiness(repository.Ready)))
 	logger.Info("support service starting", "environment", runtime.service.Environment, "address", runtime.service.HTTPAddress)
 	if err = httpServer.Serve(ctx); err != nil {
 		logger.Error("support service stopped unexpectedly", "error", err)

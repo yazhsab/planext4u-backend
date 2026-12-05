@@ -81,8 +81,14 @@ func (service *Service) SubmitDocuments(actor Actor, key string, revision int64,
 		}
 	}
 	return service.mutateApplication(actor, key, revision, "documents", request, func(value *Application) error {
-		if !hasRole(actor, "VENDOR") || value.VendorID != actor.Subject || value.Status != StatusRegistered {
+		if !hasRole(actor, "VENDOR") || value.VendorID != actor.Subject || (value.Status != StatusRegistered && value.Status != StatusRejected) {
 			return ErrInvalidTransition
+		}
+		if value.Status == StatusRejected {
+			value.Bank = nil
+			value.Visit = nil
+			value.Zones = nil
+			value.Verified = false
 		}
 		value.Documents = cloneDocuments(request.Documents)
 		for index := range value.Documents {
@@ -539,7 +545,7 @@ func allowedApplicationTransition(from, to ApplicationStatus, actor Actor) bool 
 
 func applicationActions(value Application) []string {
 	switch value.Status {
-	case StatusRegistered:
+	case StatusRegistered, StatusRejected:
 		return []string{"SUBMIT_DOCUMENTS"}
 	case StatusFieldVisitRequired, StatusFieldVisitScheduled:
 		return []string{"SCHEDULE_FIELD_VISIT"}

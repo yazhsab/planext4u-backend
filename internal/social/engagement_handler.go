@@ -304,7 +304,15 @@ func (handler *Handler) signalCall(writer http.ResponseWriter, request *http.Req
 	if !decodeSocialJSON(writer, request, &input) {
 		return
 	}
-	value, err := handler.service.SignalCall(actor, request.PathValue("call_id"), input)
+	var value CallSession
+	var err error
+	if relay, supported := handler.service.(interface {
+		SignalCallWithKey(Actor, string, string, SignalRequest) (CallSession, error)
+	}); supported {
+		value, err = relay.SignalCallWithKey(actor, request.PathValue("call_id"), request.Header.Get("Idempotency-Key"), input)
+	} else {
+		value, err = handler.service.SignalCall(actor, request.PathValue("call_id"), input)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return

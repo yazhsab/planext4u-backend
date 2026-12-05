@@ -29,4 +29,27 @@ The layout has skip navigation, semantic landmarks, labelled controls, visible f
 - Playwright covers desktop and mobile audit review, keyboard skip navigation and the mobile drawer. Axe reports no serious or critical violations at either viewport.
 - The production Vite build and browser console complete without warnings or errors.
 
-The upstream identity callback that exchanges a verified provider/MFA result for this administrator cookie remains an integration point, not browser-owned authentication logic. No provider secret or raw bearer token is introduced into the frontend.
+## Browser sign-in
+
+The portal's `/login` route starts OpenID Connect sign-in through the admin
+service. Route `/admin/api/v1/auth/login` and `/admin/api/v1/auth/callback`
+through the same HTTPS origin as the portal. Register the full callback URI
+with the workforce identity provider. The Go service performs the code
+exchange with PKCE and verifies the issuer, signature, audience, nonce, and
+fresh MFA. Browser code receives an opaque session cookie.
+
+Set `ADMIN_OIDC_ISSUER`, `ADMIN_OIDC_CLIENT_ID`,
+`ADMIN_OIDC_CLIENT_SECRET_FILE`, `ADMIN_OIDC_SUBJECTS_FILE`, and
+`ADMIN_OIDC_REDIRECT_URI` in the admin runtime. The callback origin must be in
+`ADMIN_ALLOWED_ORIGINS`. Store the client secret and subject mappings in
+protected files. The subject mapping is a JSON array with one entry per
+provider subject. Each entry contains `subject`, `subject_id`, `tenant_id`,
+`display_name`, and `countries`. Use existing Planext4u subject and tenant
+UUIDs. List the preferred country first. Each eligible country requires a
+current role binding in the administrator permission matrix.
+
+The provider must support authorization code flow with S256 PKCE and return
+an `auth_time` for the fresh authentication request. It must assert `mfa`
+in `amr`, or match the provider's explicitly configured MFA assurance level
+in `ADMIN_OIDC_MFA_ACR`. Browser sessions created by this flow read the live
+permission matrix and lose access when their scoped role is revoked.

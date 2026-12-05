@@ -23,12 +23,20 @@ service_environment = {
     JWT_AUDIENCE     = "planext4u"
     JWT_KEY_ID       = "replace-with-active-key-id"
     UPSTREAM_URL     = "http://transaction:8086"
+    IDENTITY_SESSION_AUTHORITY_URL = "https://identity-authority.staging.planext4u.internal"
     ANONYMOUS_ROUTES = jsonencode({
       "/v1/payments/webhooks/razorpay"      = ["POST"]
       "/v1/payments/webhooks/paystack"      = ["POST"]
       "/v1/provider/notification-receipts" = ["POST"]
     })
     UPSTREAM_ROUTES = jsonencode({
+      "/v1/export-sources/identity" = "http://identity:8083"
+      "/v1/export-sources/transaction" = "http://transaction:8086"
+      "/v1/export-sources/administration" = "http://admin:8090"
+      "/v1/export-sources/catalog" = "http://catalog:8085"
+      "/v1/export-sources/media" = "http://media:8087"
+      "/v1/export-sources/notification" = "http://notification:8089"
+      "/v1/export-sources/support" = "http://support:8092"
       "/v1/auth"                             = "http://identity:8083"
       "/v1/me"                               = "http://identity:8083"
       "/v1/bootstrap"                        = "http://configuration:8084"
@@ -46,23 +54,31 @@ service_environment = {
       "/v1/governance"                       = "http://admin:8090"
     })
   }
-  identity    = { TENANT_ID = "00000000-0000-4000-8000-000000000000", ALLOWED_COUNTRIES = "IN", JWT_ISSUER = "https://identity.staging.planext4u.example", JWT_AUDIENCE = "planext4u", JWT_KEY_ID = "replace-with-active-key-id", PROVIDER_BASE_URL = "https://approved-identity-provider.staging.example" }
+  identity    = { TENANT_ID = "00000000-0000-4000-8000-000000000000", ALLOWED_COUNTRIES = "IN", JWT_ISSUER = "https://identity.staging.planext4u.example", JWT_AUDIENCE = "planext4u", JWT_KEY_ID = "replace-with-active-key-id", FIREBASE_AUTH_PROJECT_ID = "replace-with-firebase-project", HTTPS_PROXY = "http://egress.staging.planext4u.internal:3128" }
   configuration = { WEB_DEPLOYMENT_ID = "replace-with-immutable-web-deployment-id" }
-  transaction = { TENANT_ID = "00000000-0000-4000-8000-000000000000", SUPPORTED_COUNTRIES = "IN", RAZORPAY_KEY_ID = "replace-with-key-id", RAZORPAY_BASE_URL = "https://api.razorpay.com", NOTIFICATION_BASE_URL = "http://notification:8089" }
+  transaction = { TENANT_ID = "00000000-0000-4000-8000-000000000000", SUPPORTED_COUNTRIES = "IN", RAZORPAY_KEY_ID = "rzp_test_replace_with_key", HTTPS_PROXY = "http://egress.staging.planext4u.internal:3128", RAZORPAY_BASE_URL = "https://api.razorpay.com", NOTIFICATION_BASE_URL = "http://notification:8089", MEDIA_BASE_URL = "http://media:8087", BANK_VERIFICATION_PROVIDER_URL = "https://bank-bridge.staging.example", BANK_VERIFICATION_RETURN_URL = "https://app.staging.example/bank-verification/return", BANK_VERIFICATION_HOSTED_HOSTS = "verify.approved-bank-provider.example", OWNER_VERIFICATION_PROVIDER_URL = "https://owner-bridge.staging.example", OWNER_VERIFICATION_RETURN_URL = "https://app.staging.example/owner-verification/return", OWNER_VERIFICATION_HOSTED_HOSTS = "identity.approved-provider.example", MARKETPLACE_PLAN_PROVIDER_URL = "https://listing-plan-bridge.staging.example", MARKETPLACE_PLAN_HOSTED_HOSTS = "checkout.approved-provider.example", MARKETPLACE_VALUATION_PROVIDER_URL = "https://valuation-bridge.staging.example", CASH_REFUND_PROVIDER_URL = "https://cash-refund-bridge.staging.example", SOCIAL_ICE_PROVIDER_URL = "https://rtc-ice-bridge.staging.example" }
   admin       = { ADMIN_ALLOWED_ORIGINS = "https://admin.staging.planext4u.example", ADMIN_REQUIRE_MFA = "true" }
   customer-web = { CUSTOMER_WEB_ALLOWED_ORIGINS = "https://staging.planext4u.example", IDENTITY_BASE_URL = "http://identity:8083", PLATFORM_GATEWAY_URL = "http://gateway:8082" }
-  media       = { MALWARE_SCANNER_URL = "https://scanner.staging.planext4u.internal" }
+  media       = { MALWARE_SCANNER_URL = "https://scanner.staging.planext4u.internal", PRIVATE_MEDIA_PROCESSOR_URL = "https://media-processor.staging.planext4u.internal" }
+  notification = {
+    NOTIFICATION_CONTACTABILITY_ENABLED = "true"
+    FIREBASE_AUTH_PROJECT_ID            = "replace-with-firebase-project"
+    SES_FROM_EMAIL                      = "orders@staging.planext4u.example"
+    SES_REGION                          = "ap-south-1"
+    HTTPS_PROXY                         = "http://egress.staging.planext4u.internal:3128"
+    NO_PROXY                            = "127.0.0.1,localhost,169.254.170.2,169.254.169.254,.planext4u.internal"
+  }
   messaging   = { WORKER_ID = "messaging-staging", NATS_STREAM = "P4U_EVENTS", NATS_SUBJECT_PREFIX = "planext4u.events" }
 }
 
 service_secret_arns = {
-  gateway      = { JWT_PUBLIC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:gateway-jwt-public", REDIS_URL_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:gateway-redis" }
-  identity     = { JWT_PRIVATE_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-jwt-private", REFRESH_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-refresh-hmac", GUEST_SESSION_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-guest-session-hmac" }
+  gateway      = { JWT_PUBLIC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:gateway-jwt-public", REDIS_URL_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:gateway-redis", SESSION_AUTHORITY_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-session-authority" }
+  identity     = { JWT_PRIVATE_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-jwt-private", REFRESH_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-refresh-hmac", GUEST_SESSION_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-guest-session-hmac", SESSION_AUTHORITY_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-session-authority", FIREBASE_AUTH_SERVICE_ACCOUNT_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:firebase-auth-verifier" }
   catalog      = { SERVICEABILITY_ZONES_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:catalog-serviceability-zones" }
-  transaction  = { WALLET_PROGRAM_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:wallet-program", BOOKING_OTP_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:booking-otp", EMERGENCY_DATA_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:emergency-data", LOCAL_VERTICALS_CONTACT_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:market-contact", RAZORPAY_API_SECRET_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:razorpay-api", RAZORPAY_WEBHOOK_SECRET_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:razorpay-webhook", ORDER_NOTIFICATION_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:order-notification" }
+  transaction  = { WALLET_PROGRAM_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:wallet-program", BOOKING_OTP_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:booking-otp", EMERGENCY_DATA_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:emergency-data", LOCAL_VERTICALS_CONTACT_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:market-contact", RAZORPAY_API_SECRET_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:razorpay-api", RAZORPAY_WEBHOOK_SECRET_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:razorpay-webhook", ORDER_NOTIFICATION_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:order-notification", BANK_VERIFICATION_PROVIDER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:bank-verification-provider", MEDIA_PRIVATE_READ_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:private-media-read-key", SOCIAL_CALL_RELAY_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:social-call-relay-key", SOCIAL_ICE_PROVIDER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:social-ice-provider-token", OWNER_VERIFICATION_PROVIDER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:owner-verification-provider", MARKETPLACE_PLAN_PROVIDER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:listing-plan-provider", MARKETPLACE_VALUATION_PROVIDER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:valuation-provider", CASH_REFUND_PROVIDER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:cash-refund-provider", CASH_REFUND_WEBHOOK_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:cash-refund-webhook" }
   admin        = { ADMIN_EXCHANGE_SECRET_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:admin-exchange" }
   customer-web = { GUEST_SESSION_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:identity-guest-session-hmac", CUSTOMER_WEB_TOKEN_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:customer-web-token-key" }
-  media        = { MALWARE_SCANNER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:scanner-token" }
+  media        = { MALWARE_SCANNER_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:scanner-token", PRIVATE_MEDIA_PROCESSOR_TOKEN_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:media-processor-token", MEDIA_PRIVATE_READ_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:private-media-read-key" }
   messaging    = { NATS_URL_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:nats-url", NATS_CREDENTIALS_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:nats-creds" }
-  notification = { DEVICE_TOKEN_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:device-token-key", FIREBASE_SERVICE_ACCOUNT_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:firebase-service-account", ORDER_NOTIFICATION_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:order-notification" }
+  notification = { DEVICE_TOKEN_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:device-token-key", FIREBASE_SERVICE_ACCOUNT_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:firebase-service-account", FIREBASE_AUTH_SERVICE_ACCOUNT_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:firebase-verified-email-lookup", ORDER_NOTIFICATION_HMAC_KEY_FILE_VALUE = "arn:aws:secretsmanager:ap-south-1:222222222222:secret:order-notification" }
 }

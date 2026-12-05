@@ -3,6 +3,7 @@ package order
 import (
 	"context"
 	"errors"
+	"github.com/yazhsab/planext4u-backend/internal/qcommerce"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type Money struct {
 }
 
 type LineSnapshot struct {
+	WalletPoints                int64  `json:"wallet_points,omitempty"`
 	VariantID                   string `json:"variant_id"`
 	ItemID                      string `json:"item_id"`
 	ItemName                    string `json:"item_name"`
@@ -60,29 +62,35 @@ type DeliverySnapshot struct {
 }
 
 type CheckoutSnapshot struct {
-	CartRevision            int64            `json:"cart_revision"`
-	Lines                   []LineSnapshot   `json:"lines"`
-	Address                 AddressSnapshot  `json:"address"`
-	Delivery                DeliverySnapshot `json:"delivery"`
-	Subtotal                Money            `json:"subtotal"`
-	Discount                Money            `json:"discount"`
-	Tax                     Money            `json:"tax"`
-	Fees                    Money            `json:"fees"`
-	ProductTax              Money            `json:"product_tax"`
-	ProductTaxTreatment     string           `json:"product_tax_treatment"`
-	PlatformFee             Money            `json:"platform_fee"`
-	PlatformFeeTax          Money            `json:"platform_fee_tax"`
-	DeliveryFee             Money            `json:"delivery_fee"`
-	MarketplaceCommission   Money            `json:"marketplace_commission"`
-	WalletRedemptionLimit   Money            `json:"wallet_redemption_limit"`
-	WalletApplied           Money            `json:"wallet_applied"`
-	Total                   Money            `json:"total"`
-	PromotionCode           string           `json:"promotion_code,omitempty"`
-	PricingPolicyVersion    string           `json:"pricing_policy_version"`
-	CommercialPolicyVersion string           `json:"commercial_policy_version"`
-	ReservationID           string           `json:"reservation_id"`
-	PaymentID               string           `json:"payment_id"`
-	PaymentMethod           string           `json:"payment_method"`
+	FulfillmentMode         string              `json:"fulfillment_mode,omitempty"`
+	QCommerceRoute          *qcommerce.Route    `json:"qcommerce_route,omitempty"`
+	CashTender              *CashTenderSnapshot `json:"cash_tender,omitempty"`
+	CheckoutReference       string              `json:"checkout_reference,omitempty"`
+	CartRevision            int64               `json:"cart_revision"`
+	Lines                   []LineSnapshot      `json:"lines"`
+	Address                 AddressSnapshot     `json:"address"`
+	Delivery                DeliverySnapshot    `json:"delivery"`
+	Subtotal                Money               `json:"subtotal"`
+	Discount                Money               `json:"discount"`
+	Tax                     Money               `json:"tax"`
+	Fees                    Money               `json:"fees"`
+	ProductTax              Money               `json:"product_tax"`
+	ProductTaxTreatment     string              `json:"product_tax_treatment"`
+	PlatformFee             Money               `json:"platform_fee"`
+	PlatformFeeTax          Money               `json:"platform_fee_tax"`
+	DeliveryFee             Money               `json:"delivery_fee"`
+	MarketplaceCommission   Money               `json:"marketplace_commission"`
+	WalletRedemptionLimit   Money               `json:"wallet_redemption_limit"`
+	WalletApplied           Money               `json:"wallet_applied"`
+	WalletPointValueMinor   int64               `json:"wallet_point_value_minor,omitempty"`
+	WalletAllocationVersion string              `json:"wallet_allocation_version,omitempty"`
+	Total                   Money               `json:"total"`
+	PromotionCode           string              `json:"promotion_code,omitempty"`
+	PricingPolicyVersion    string              `json:"pricing_policy_version"`
+	CommercialPolicyVersion string              `json:"commercial_policy_version"`
+	ReservationID           string              `json:"reservation_id"`
+	PaymentID               string              `json:"payment_id"`
+	PaymentMethod           string              `json:"payment_method"`
 }
 
 type Status string
@@ -172,9 +180,11 @@ type Order struct {
 	Timeline       []TimelineEvent  `json:"timeline"`
 	Proof          *Proof           `json:"proof,omitempty"`
 	Return         *ReturnCase      `json:"return,omitempty"`
+	Returns        []ReturnCase     `json:"returns,omitempty"`
 	Rating         *Rating          `json:"rating,omitempty"`
 	CreatedAt      time.Time        `json:"created_at"`
 	UpdatedAt      time.Time        `json:"updated_at"`
+	Shipments      []Shipment       `json:"shipments,omitempty"`
 	scope          Scope
 }
 

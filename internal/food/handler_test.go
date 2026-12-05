@@ -2,6 +2,9 @@ package food
 
 import (
 	"bytes"
+	"fmt"
+	pay "github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/walletcash"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,4 +46,22 @@ func foodRequest(method, target string, body []byte, subject, role string) *http
 	request.Header.Set("X-Planext4u-Roles", role)
 	request.Header.Set("X-Correlation-ID", "corr-synthetic-food")
 	return request
+}
+
+func TestFoodHTTPPendingPurchaseWinsOverItsWrappedFinancialCause(t *testing.T) {
+	for _, cause := range []error{walletcash.ErrInsufficient, pay.ErrProviderUnavailable, pay.ErrReconciliation} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			result := httptest.NewRecorder()
+			request := foodRequest(http.MethodPost, "/v1/food-orders", nil, "customer-http-food", "CUSTOMER")
+			(&Handler{}).problem(result, request, fmt.Errorf("%w: %w", ErrPlacementPending, cause))
+			if result.Code != http.StatusServiceUnavailable || result.Header().Get("Retry-After") != "2" || !bytes.Contains(result.Body.Bytes(), []byte(`"code":"FOOD_PLACEMENT_PENDING"`)) || !bytes.Contains(result.Body.Bytes(), []byte(`"retryable":true`)) {
+				t.Fatalf("unknown purchase was misclassified as an ordinary money rejection: %d %s", result.Code, result.Body.String())
+			}
+		})
+	}
+	result := httptest.NewRecorder()
+	(&Handler{}).problem(result, foodRequest(http.MethodPost, "/v1/food-carts/cart/tender-quote", nil, "customer-http-food", "CUSTOMER"), walletcash.ErrInsufficient)
+	if result.Code != http.StatusConflict || result.Header().Get("Retry-After") != "" || !bytes.Contains(result.Body.Bytes(), []byte(`"code":"FOOD_CASH_INSUFFICIENT"`)) {
+		t.Fatal("a balance-preview rejection became an unknown purchase", result.Code, result.Body.String())
+	}
 }

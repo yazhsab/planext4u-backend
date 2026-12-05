@@ -8,6 +8,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	pay "github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/purchasetender"
+	"github.com/yazhsab/planext4u-backend/internal/supplierterms"
+	"github.com/yazhsab/planext4u-backend/internal/walletcash"
 )
 
 type Application interface {
@@ -32,12 +37,37 @@ func NewHandler(service Application) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/restaurants", handler.restaurants)
 	mux.HandleFunc("GET /v1/restaurants/{restaurant_id}/menu", handler.menu)
 	mux.HandleFunc("POST /v1/food-carts", handler.cart)
+	mux.HandleFunc("POST /v1/food-carts/{cart_id}/tender-quote", handler.tenderQuote)
 	mux.HandleFunc("GET /v1/food-orders", handler.orders)
 	mux.HandleFunc("POST /v1/food-orders", handler.createOrder)
 	mux.HandleFunc("GET /v1/food-orders/{order_id}", handler.order)
 	mux.HandleFunc("POST /v1/food-orders/{order_id}/restaurant-transition", handler.restaurantTransition)
 	mux.HandleFunc("POST /v1/food-orders/{order_id}/dispatch-transition", handler.dispatchTransition)
 	return mux, nil
+}
+
+func (handler *Handler) tenderQuote(writer http.ResponseWriter, request *http.Request) {
+	actor, ok := foodActor(writer, request)
+	if !ok {
+		return
+	}
+	var input purchasetender.QuoteRequest
+	if !decodeFoodJSON(writer, request, &input) {
+		return
+	}
+	service, ok := handler.service.(interface {
+		TenderQuote(Actor, string, purchasetender.QuoteRequest) (purchasetender.Quote, error)
+	})
+	if !ok {
+		handler.problem(writer, request, pay.ErrProviderUnavailable)
+		return
+	}
+	value, err := service.TenderQuote(actor, request.PathValue("cart_id"), input)
+	if err != nil {
+		handler.problem(writer, request, err)
+		return
+	}
+	writeFoodJSON(writer, http.StatusOK, value)
 }
 
 func (handler *Handler) restaurants(writer http.ResponseWriter, request *http.Request) {
@@ -166,7 +196,26 @@ func (handler *Handler) dispatchTransition(writer http.ResponseWriter, request *
 func (handler *Handler) problem(writer http.ResponseWriter, request *http.Request, err error) {
 	status, code, detail := http.StatusInternalServerError, "FOOD_INTERNAL", "The food request could not be completed."
 	switch {
-	case errors.Is(err, ErrInvalidRequest):
+	case errors.Is(err, ErrPlacementPending):
+		writer.Header().Set("Retry-After", "2")
+		status, code, detail = http.StatusServiceUnavailable, "FOOD_PLACEMENT_PENDING", "Your order is being recovered. Retry with the same request key."
+	case errors.Is(err, ErrTenderChanged):
+		status, code, detail = http.StatusConflict, "FOOD_TENDER_CHANGED", "Review the updated rewards, monetary wallet and bank payment breakdown before placing this order."
+	case errors.Is(err, purchasetender.ErrPointsUnavailable):
+		status, code, detail = http.StatusConflict, "FOOD_POINTS_UNAVAILABLE", "Reward point redemption is unavailable for this restaurant. Review another payment breakdown."
+	case errors.Is(err, purchasetender.ErrPointsCap):
+		status, code, detail = http.StatusUnprocessableEntity, "FOOD_POINTS_CAP", "The selected reward points exceed this restaurant's permitted redemption amount."
+	case errors.Is(err, walletcash.ErrInsufficient):
+		status, code, detail = http.StatusConflict, "FOOD_CASH_INSUFFICIENT", "Your available monetary wallet balance changed. Review the payment breakdown."
+	case errors.Is(err, purchasetender.ErrInvalid):
+		status, code, detail = http.StatusUnprocessableEntity, "FOOD_TENDER_INVALID", "The selected payment breakdown is invalid."
+	case errors.Is(err, ErrPlacementCancelled):
+		status, code, detail = http.StatusConflict, "FOOD_PLACEMENT_CANCELLED", "This order authorization expired. Refresh your cart before placing another order."
+	case errors.Is(err, pay.ErrProviderUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "FOOD_PAYMENT_UNAVAILABLE", "Online payment setup is temporarily unavailable."
+	case errors.Is(err, pay.ErrReconciliation):
+		status, code, detail = http.StatusConflict, "FOOD_PAYMENT_UNCONFIRMED", "The payment could not be confirmed. Refresh the order before retrying."
+	case errors.Is(err, ErrInvalidRequest), errors.Is(err, pay.ErrInvalidRequest):
 		status, code, detail = http.StatusUnprocessableEntity, "FOOD_REQUEST_INVALID", "The food request is invalid."
 	case errors.Is(err, ErrNotFound):
 		status, code, detail = http.StatusNotFound, "FOOD_NOT_FOUND", "The food resource was not found."
@@ -180,6 +229,8 @@ func (handler *Handler) problem(writer http.ResponseWriter, request *http.Reques
 		status, code, detail = http.StatusConflict, "FOOD_IDEMPOTENCY_CONFLICT", "The idempotency key was already used for another command."
 	case errors.Is(err, ErrRestaurantClosed):
 		status, code, detail = http.StatusConflict, "FOOD_RESTAURANT_CLOSED", "The restaurant is outside its order acceptance window."
+	case errors.Is(err, supplierterms.ErrUnavailable), errors.Is(err, supplierterms.ErrInvalid):
+		status, code, detail = http.StatusServiceUnavailable, "FOOD_COMMERCIAL_TERMS_UNAVAILABLE", "This restaurant is temporarily unavailable. No new payment was started."
 	case errors.Is(err, ErrUnavailable):
 		status, code, detail = http.StatusConflict, "FOOD_ITEM_UNAVAILABLE", "A selected menu item or option is unavailable."
 	}

@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
+	"encoding/json"
 	"fmt"
+	"github.com/yazhsab/planext4u-backend/internal/commercialgeo"
+	"github.com/yazhsab/planext4u-backend/internal/financial"
+	"github.com/yazhsab/planext4u-backend/internal/promotions"
 	"math"
 	"sort"
 	"strings"
@@ -39,8 +42,9 @@ type addressReplay struct {
 }
 
 type refillProcess struct {
-	scope Scope
-	offer wallet.RefillOffer
+	scope           Scope
+	offer           wallet.RefillOffer
+	creditExpiresAt time.Time
 }
 
 type refillReplay struct {
@@ -56,21 +60,22 @@ type process struct {
 }
 
 type Service struct {
-	deps          Dependencies
-	config        Configuration
-	clock         func() time.Time
-	store         stateStore
-	configuration ConfigurationProvider
-	mu            sync.Mutex
-	quotes        map[string]Quote
-	quoteReqs     map[string]quoteReplay
-	placeReqs     map[string]placeReplay
-	inflight      map[string]*placeCall
-	processes     map[string]process
-	addresses     map[string]Address
-	addressReqs   map[string]addressReplay
-	refills       map[string]refillProcess
-	refillReqs    map[string]refillReplay
+	deps                Dependencies
+	config              Configuration
+	clock               func() time.Time
+	store               stateStore
+	configuration       ConfigurationProvider
+	providerOutcomeHook func(context.Context, payment.Payment) error
+	mu                  sync.Mutex
+	quotes              map[string]Quote
+	quoteReqs           map[string]quoteReplay
+	placeReqs           map[string]placeReplay
+	inflight            map[string]*placeCall
+	processes           map[string]process
+	addresses           map[string]Address
+	addressReqs         map[string]addressReplay
+	refills             map[string]refillProcess
+	refillReqs          map[string]refillReplay
 }
 
 func NewService(dependencies Dependencies, configuration Configuration, clock func() time.Time) (*Service, error) {
@@ -111,6 +116,11 @@ func NewPersistentService(dependencies Dependencies, configuration Configuration
 	if err != nil {
 		return nil, err
 	}
+	configureGeography(store, dependencies.Geography)
+	configureQCommerce(store, dependencies.QCommerce)
+	if err := configurePromotions(store, dependencies.Promotions); err != nil {
+		return nil, err
+	}
 	service.store = store
 	return service, nil
 }
@@ -120,6 +130,11 @@ func NewPersistentService(dependencies Dependencies, configuration Configuration
 func NewDynamicPersistentService(dependencies Dependencies, configuration ConfigurationProvider, store stateStore, clock func() time.Time) (*Service, error) {
 	if dependencies.Cart == nil || dependencies.Inventory == nil || dependencies.Wallet == nil || dependencies.Payment == nil || dependencies.Orders == nil || dependencies.CommercialTerms == nil || configuration == nil || store == nil || clock == nil {
 		return nil, ErrInvalidRequest
+	}
+	configureGeography(store, dependencies.Geography)
+	configureQCommerce(store, dependencies.QCommerce)
+	if err := configurePromotions(store, dependencies.Promotions); err != nil {
+		return nil, err
 	}
 	return &Service{
 		deps: dependencies, configuration: configuration, store: store, clock: clock,
@@ -146,6 +161,9 @@ func (service *Service) ApplyReferral(scope Scope, idempotencyKey, code string) 
 func (service *Service) CreateWalletRefill(ctx context.Context, scope Scope, idempotencyKey, offerID string, method payment.Method) (WalletRefillResult, bool, error) {
 	if !validScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !safeID(offerID) {
 		return WalletRefillResult{}, false, ErrInvalidRequest
+	}
+	if store, ok := service.store.(refillIntentStore); ok {
+		return service.createRefillDurably(ctx, store, scope, idempotencyKey, offerID, method)
 	}
 	offer, err := service.deps.Wallet.RefillOffer(wallet.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, offerID)
 	if err != nil || !containsString(offer.PaymentMethods, string(method)) {
@@ -224,11 +242,18 @@ func (service *Service) FinalizeProviderWalletRefill(paymentID string) (wallet.L
 		return wallet.LedgerEntry{}, false, payment.ErrPaymentNotFound
 	}
 	paymentValue, err := service.deps.Payment.Get(payment.Scope{TenantID: value.scope.TenantID, Country: value.scope.Country, CustomerID: value.scope.CustomerID}, paymentID)
+	if err == nil {
+		if paymentValue.Status == payment.StatusRefundRequested || paymentValue.Status == payment.StatusRefundSubmitted || paymentValue.Status == payment.StatusRefundFailed {
+			return wallet.LedgerEntry{}, false, ErrPlacementPending
+		}
+		if paymentValue.Status == payment.StatusRefunded {
+			return wallet.LedgerEntry{}, false, ErrPlacementCancelled
+		}
+	}
 	if err != nil || (paymentValue.Status != payment.StatusCaptured && paymentValue.Status != payment.StatusReconciled) {
 		return wallet.LedgerEntry{}, false, payment.ErrReconciliation
 	}
-	points := value.offer.Points + value.offer.BonusPoints
-	return service.deps.Wallet.Credit(wallet.Scope{TenantID: value.scope.TenantID, Country: value.scope.Country, CustomerID: value.scope.CustomerID}, "wallet-refill-credit-"+paymentID, "WALLET_REFILL", paymentID, points, service.clock().UTC().Add(value.offer.ExpiresAfter))
+	return service.creditPurchasedRefill(value, paymentValue)
 }
 
 func (service *Service) Addresses(scope Scope) ([]Address, error) {
@@ -454,6 +479,9 @@ func (service *Service) Place(ctx context.Context, scope Scope, idempotencyKey, 
 		} else if found {
 			return replay, true, nil
 		}
+		if intents, ok := service.store.(placeIntentStore); ok {
+			return service.placeDurably(ctx, intents, scope, idempotencyKey, fingerprint, quoteID, method)
+		}
 		value, err := service.place(ctx, scope, idempotencyKey, quoteID, method)
 		if err != nil {
 			return PlaceResult{}, false, err
@@ -522,6 +550,9 @@ func (service *Service) place(ctx context.Context, scope Scope, idempotencyKey, 
 	if !exists || quoted.scope != scope {
 		return PlaceResult{}, ErrQuoteNotFound
 	}
+	if quoteCash(quoted) > 0 || quoted.FulfillmentMode == FulfillmentQCommerce {
+		return PlaceResult{}, payment.ErrProviderUnavailable
+	}
 	now := service.clock().UTC()
 	if !now.Before(quoted.ExpiresAt) {
 		return PlaceResult{}, ErrQuoteExpired
@@ -529,7 +560,7 @@ func (service *Service) place(ctx context.Context, scope Scope, idempotencyKey, 
 	if !containsMethod(quoted.PaymentMethods, method) {
 		return PlaceResult{}, ErrPaymentMethod
 	}
-	repriced, err := service.calculate(ctx, scope, "place-"+idempotencyKey, QuoteRequest{CartRevision: quoted.CartRevision, AddressID: quoted.Address.ID, DeliverySlot: quoted.Delivery.ID, PromotionCode: quoted.PromotionCode, WalletPoints: quoted.WalletPointsRedeemed})
+	repriced, err := service.calculate(ctx, scope, "place-"+idempotencyKey, QuoteRequest{CartRevision: quoted.CartRevision, AddressID: quoted.Address.ID, DeliverySlot: quoted.Delivery.ID, PromotionCode: quoted.PromotionCode, WalletPoints: quoted.WalletPointsRedeemed, CashWalletMinor: quoteCash(quoted), FulfillmentMode: quoted.FulfillmentMode})
 	if err != nil || quoteValueFingerprint(repriced) != quoteValueFingerprint(quoted) {
 		return PlaceResult{}, ErrQuoteStale
 	}
@@ -540,6 +571,10 @@ func (service *Service) place(ctx context.Context, scope Scope, idempotencyKey, 
 	policy, found := pricingPolicy(configuration, scope.Country)
 	if !found || policy.Version != quoted.PricingPolicyVersion {
 		return PlaceResult{}, ErrQuoteStale
+	}
+	preflight := service.orderSnapshot(quoted, "", payment.Payment{}, policy)
+	if len(preflight.Lines) != len(quoted.Items) {
+		return PlaceResult{}, ErrInvalidRequest
 	}
 	checkoutReference := deterministicID("checkout", scopeKey(scope)+"\x00"+idempotencyKey)
 	reservationLines := make([]inventory.Line, 0, len(quoted.Items))
@@ -611,9 +646,6 @@ func (service *Service) FinalizeCapturedPayment(scope Scope, idempotencyKey, pay
 	if err != nil || (paymentValue.Status != payment.StatusCaptured && paymentValue.Status != payment.StatusReconciled) {
 		return order.Order{}, false, payment.ErrReconciliation
 	}
-	if _, err := service.deps.Inventory.Commit(inventory.Scope{TenantID: scope.TenantID, Country: scope.Country}, value.reservationID); err != nil {
-		return order.Order{}, false, err
-	}
 	orderScope := order.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}
 	current, err := service.deps.Orders.Get(orderScope, value.orderID)
 	if err != nil {
@@ -621,6 +653,12 @@ func (service *Service) FinalizeCapturedPayment(scope Scope, idempotencyKey, pay
 	}
 	if current.Status == order.StatusPlaced {
 		return current, true, nil
+	}
+	if err = service.verifyCashPurchase(context.Background(), scope, current); err != nil {
+		return order.Order{}, false, err
+	}
+	if _, err := service.deps.Inventory.Commit(inventory.Scope{TenantID: scope.TenantID, Country: scope.Country}, value.reservationID); err != nil {
+		return order.Order{}, false, err
 	}
 	placed, replayed, err := service.deps.Orders.Transition(orderScope, idempotencyKey, current.ID, current.Revision, order.StatusPlaced, "PLATFORM", "Payment captured")
 	if err == nil {
@@ -672,9 +710,10 @@ func (service *Service) ApproveReturn(ctx context.Context, scope Scope, idempote
 }
 
 func (service *Service) receiveApprovedReturn(ctx context.Context, scope Scope, idempotencyKey string, approved order.Order) (ReturnResult, error) {
-	if approved.Return == nil || approved.Status != order.StatusReturnApproved {
+	if !returnState(approved, order.StatusReturnApproved) {
 		return ReturnResult{}, order.ErrInvalidTransition
 	}
+	idempotencyKey = "return-recovery-" + approved.Return.ID
 	orderValueScope := order.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}
 	checkoutProcess, exists, loadErr := service.checkoutProcess(approved.Snapshot.PaymentID)
 	if loadErr != nil {
@@ -692,7 +731,14 @@ func (service *Service) receiveApprovedReturn(ctx context.Context, scope Scope, 
 	if err != nil {
 		return ReturnResult{}, err
 	}
-	providerMinor := approved.Return.RefundAmount.AmountMinor - walletMinor
+	cashMoney, err := order.ReturnCashTender(approved, approved.Return.ID)
+	if err != nil {
+		return ReturnResult{}, err
+	}
+	providerMinor := approved.Return.RefundAmount.AmountMinor - walletMinor - cashMoney.AmountMinor
+	if providerMinor < 0 {
+		return ReturnResult{}, payment.ErrReconciliation
+	}
 	var providerRefund *payment.Payment
 	if providerMinor > 0 {
 		if paymentValue.Method == payment.MethodCOD && paymentValue.Status == payment.StatusAuthorisationPending {
@@ -701,7 +747,27 @@ func (service *Service) receiveApprovedReturn(ctx context.Context, scope Scope, 
 				return ReturnResult{}, err
 			}
 		}
-		value, refundErr := service.deps.Payment.RequestRefundWithProvider(ctx, paymentScope, paymentValue.ID, payment.Money{AmountMinor: providerMinor, Currency: approved.Return.RefundAmount.Currency}, approved.Return.Reason)
+		var value payment.Payment
+		var refundErr error
+		if len(approved.Shipments) > 0 || approved.Snapshot.CashTender != nil {
+			refunder, ok := service.deps.Payment.(payment.AllocationRefunder)
+			if !ok {
+				return ReturnResult{Order: approved, Pending: true}, payment.ErrProviderUnavailable
+			}
+			allocation, allocationErr := refunder.RefundAllocationOnce(ctx, paymentScope, paymentValue.ID, "return-"+approved.Return.ID, payment.Money{AmountMinor: providerMinor, Currency: approved.Return.RefundAmount.Currency}, approved.Return.Reason)
+			value = paymentValue
+			value.Status = allocation.Status
+			value.ProviderRefundReference = allocation.ProviderRefundReference
+			refundErr = allocationErr
+		} else {
+			once, ok := service.deps.Payment.(interface {
+				RequestRefundOnce(context.Context, payment.Scope, string, payment.Money, string) (payment.Payment, error)
+			})
+			if !ok {
+				return ReturnResult{Order: approved, Pending: true}, payment.ErrProviderUnavailable
+			}
+			value, refundErr = once.RequestRefundOnce(ctx, paymentScope, paymentValue.ID, payment.Money{AmountMinor: providerMinor, Currency: approved.Return.RefundAmount.Currency}, approved.Return.Reason)
+		}
 		if refundErr != nil {
 			return ReturnResult{Order: approved, Payment: &value, Pending: true}, refundErr
 		}
@@ -723,9 +789,13 @@ func (service *Service) receiveApprovedReturn(ctx context.Context, scope Scope, 
 		}
 		walletRefund = &entry
 	}
-	returned, _, err := service.deps.Orders.Transition(order.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, idempotencyKey+"-received", approved.ID, approved.Revision, order.StatusReturned, "PLATFORM", "Returned items received")
+	cashRefund, err := service.refundCash(ctx, scope, "cash-return-"+approved.Return.ID, approved, cashMoney.AmountMinor)
 	if err != nil {
 		return ReturnResult{Order: approved, Payment: providerRefund, WalletRefund: walletRefund, Inventory: restocked, Pending: true}, err
+	}
+	returned, _, err := service.deps.Orders.Transition(order.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, idempotencyKey+"-received", approved.ID, approved.Revision, order.StatusReturned, "PLATFORM", "Returned items received")
+	if err != nil {
+		return ReturnResult{Order: approved, Payment: providerRefund, WalletRefund: walletRefund, CashWalletRefund: cashRefund, Inventory: restocked, Pending: true}, err
 	}
 	pending := providerRefund != nil && providerRefund.Status != payment.StatusRefunded
 	if !pending {
@@ -737,14 +807,16 @@ func (service *Service) receiveApprovedReturn(ctx context.Context, scope Scope, 
 			}
 		} else if walletRefund != nil {
 			refundReference = walletRefund.ID
+		} else if cashRefund != nil {
+			refundReference = cashRefund.ID
 		}
 		returned, _, err = service.deps.Orders.RecordRefund(orderValueScope, idempotencyKey+"-refunded", returned.ID, returned.Revision, refundReference, returned.Return.RefundAmount)
 		if err != nil {
-			return ReturnResult{Order: returned, Payment: providerRefund, WalletRefund: walletRefund, Inventory: restocked, Pending: true}, err
+			return ReturnResult{Order: returned, Payment: providerRefund, WalletRefund: walletRefund, CashWalletRefund: cashRefund, Inventory: restocked, Pending: true}, err
 		}
 	}
 	service.drainOrderNotifications(ctx)
-	return ReturnResult{Order: returned, Payment: providerRefund, WalletRefund: walletRefund, Inventory: restocked, Pending: pending}, nil
+	return ReturnResult{Order: returned, Payment: providerRefund, WalletRefund: walletRefund, CashWalletRefund: cashRefund, Inventory: restocked, Pending: pending}, nil
 }
 
 // FinalizeProviderRefund completes the order ledger after a signed provider
@@ -762,7 +834,7 @@ func (service *Service) FinalizeProviderRefund(idempotencyKey, paymentID string)
 	}
 	scope := checkoutProcess.scope
 	paymentValue, err := service.deps.Payment.Get(payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, paymentID)
-	if err != nil || paymentValue.Status != payment.StatusRefunded {
+	if err != nil {
 		return order.Order{}, false, payment.ErrReconciliation
 	}
 	orderScope := order.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}
@@ -773,11 +845,51 @@ func (service *Service) FinalizeProviderRefund(idempotencyKey, paymentID string)
 	if current.Status == order.StatusRefunded && current.Return != nil {
 		return current, true, nil
 	}
-	if current.Status == order.StatusCancelled {
+	if current.Status == order.StatusCancelled || current.Status == order.StatusRejected {
 		return current, true, nil
 	}
-	if current.Status != order.StatusReturned || current.Return == nil {
+	if !returnState(current, order.StatusReturned) {
 		return order.Order{}, false, order.ErrInvalidTransition
+	}
+	_, pointMinor, err := service.refundTenderSplit(current, checkoutProcess, paymentValue.Method)
+	if err != nil {
+		return order.Order{}, false, err
+	}
+	cashMoney, err := order.ReturnCashTender(current, current.Return.ID)
+	if err != nil {
+		return order.Order{}, false, err
+	}
+	providerMinor := current.Return.RefundAmount.AmountMinor - pointMinor - cashMoney.AmountMinor
+	if providerMinor < 0 {
+		return order.Order{}, false, payment.ErrReconciliation
+	}
+	if providerMinor == 0 {
+		cashRefund, err := service.refundCash(context.Background(), scope, "cash-return-"+current.Return.ID, current, cashMoney.AmountMinor)
+		if err != nil {
+			return order.Order{}, false, err
+		}
+		reference := "refund-wallet-" + current.Return.ID
+		if cashRefund != nil {
+			reference = cashRefund.ID
+		}
+		return service.deps.Orders.RecordRefund(orderScope, idempotencyKey, current.ID, current.Revision, reference, current.Return.RefundAmount)
+	}
+	if len(current.Shipments) > 0 || current.Snapshot.CashTender != nil {
+		reader, ok := service.deps.Payment.(interface {
+			GetRefundAllocation(context.Context, payment.Scope, string, string) (payment.RefundAllocation, error)
+		})
+		if !ok {
+			return order.Order{}, false, payment.ErrProviderUnavailable
+		}
+		allocation, err := reader.GetRefundAllocation(context.Background(), payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, paymentID, "return-"+current.Return.ID)
+		if err != nil || allocation.Status != payment.StatusRefunded || allocation.Amount != (payment.Money{AmountMinor: providerMinor, Currency: current.Return.RefundAmount.Currency}) {
+			return order.Order{}, false, payment.ErrReconciliation
+		}
+		paymentValue.Status = allocation.Status
+		paymentValue.ProviderRefundReference = allocation.ProviderRefundReference
+	}
+	if (len(current.Shipments) == 0 && current.Snapshot.CashTender == nil && (paymentValue.RefundAmount == nil || *paymentValue.RefundAmount != (payment.Money{AmountMinor: providerMinor, Currency: current.Return.RefundAmount.Currency}))) || paymentValue.Status != payment.StatusRefunded {
+		return order.Order{}, false, payment.ErrReconciliation
 	}
 	reference := paymentValue.ProviderRefundReference
 	if reference == "" {
@@ -794,80 +906,19 @@ func (service *Service) FinalizeProviderRefund(idempotencyKey, paymentID string)
 // request. It cancels an uncaptured payment or submits a full provider refund,
 // restores inventory and reverses redeemed points exactly once.
 func (service *Service) FinalizeCancellation(ctx context.Context, scope Scope, idempotencyKey, orderID string, expectedRevision int64, reason string) (CancellationResult, bool, error) {
-	if !validScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !safeID(orderID) || expectedRevision < 1 || strings.TrimSpace(reason) == "" || len(reason) > 500 {
+	if ctx == nil || !validScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || len(idempotencyKey) > 128 || !safeID(orderID) || expectedRevision < 1 || strings.TrimSpace(reason) == "" || len(reason) > 500 {
 		return CancellationResult{}, false, ErrInvalidRequest
 	}
-	orderValueScope := order.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}
-	current, err := service.deps.Orders.Get(orderValueScope, orderID)
+	current, err := service.deps.Orders.Get(orderScope(scope), orderID)
 	if err != nil {
 		return CancellationResult{}, false, err
 	}
-	if current.Status == order.StatusCancelled {
-		paymentValue, paymentErr := service.deps.Payment.Get(payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, current.Snapshot.PaymentID)
-		return CancellationResult{Order: current, Payment: paymentValue, RefundPending: paymentValue.Status == payment.StatusRefundSubmitted}, true, paymentErr
-	}
-	if current.Status != order.StatusCancelRequested || current.Revision != expectedRevision {
+	replayed := current.Status == order.StatusCancelled
+	if !replayed && (current.Status != order.StatusCancelRequested || current.Revision != expectedRevision) {
 		return CancellationResult{}, false, order.ErrRevisionConflict
 	}
-	checkoutProcess, exists, loadErr := service.checkoutProcess(current.Snapshot.PaymentID)
-	if loadErr != nil {
-		return CancellationResult{}, false, loadErr
-	}
-	if !exists || checkoutProcess.scope != scope {
-		return CancellationResult{}, false, payment.ErrPaymentNotFound
-	}
-	paymentScope := payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}
-	paymentValue, err := service.deps.Payment.Get(paymentScope, current.Snapshot.PaymentID)
-	if err != nil {
-		return CancellationResult{}, false, err
-	}
-	refundPending := false
-	switch paymentValue.Status {
-	case payment.StatusCaptured, payment.StatusReconciled, payment.StatusRefundFailed:
-		paymentValue, err = service.deps.Payment.RequestRefundWithProvider(ctx, paymentScope, paymentValue.ID, paymentValue.Amount, reason)
-		if err != nil {
-			return CancellationResult{Order: current, Payment: paymentValue, RefundPending: true}, false, err
-		}
-		refundPending = paymentValue.Status != payment.StatusRefunded
-	default:
-		paymentValue, err = service.deps.Payment.CancelUncaptured(paymentScope, paymentValue.ID)
-		if err != nil {
-			return CancellationResult{}, false, err
-		}
-	}
-	inventoryScope := inventory.Scope{TenantID: scope.TenantID, Country: scope.Country}
-	reservation, err := service.deps.Inventory.Get(inventoryScope, checkoutProcess.reservationID)
-	if err != nil {
-		return CancellationResult{Order: current, Payment: paymentValue, RefundPending: refundPending}, false, err
-	}
-	switch reservation.State {
-	case inventory.StateReserved:
-		reservation, err = service.deps.Inventory.Release(inventoryScope, reservation.ID)
-	case inventory.StateCommitted:
-		reservation, _, err = service.deps.Inventory.Restock(inventoryScope, idempotencyKey+"-restock", reservation.ID, reservation.Lines)
-	case inventory.StateReleased:
-		err = nil
-	default:
-		err = inventory.ErrInvalidTransition
-	}
-	if err != nil {
-		return CancellationResult{Order: current, Payment: paymentValue, Inventory: reservation, RefundPending: refundPending}, false, err
-	}
-	var walletRefund *wallet.LedgerEntry
-	if checkoutProcess.walletDebitID != "" {
-		entry, _, reverseErr := service.deps.Wallet.ReverseDebit(wallet.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, idempotencyKey+"-wallet", checkoutProcess.walletDebitID, current.ID)
-		if reverseErr != nil && !errors.Is(reverseErr, wallet.ErrAlreadyReversed) {
-			return CancellationResult{Order: current, Payment: paymentValue, Inventory: reservation, RefundPending: refundPending}, false, reverseErr
-		}
-		if reverseErr == nil {
-			walletRefund = &entry
-		}
-	}
-	cancelled, replayed, err := service.deps.Orders.Transition(orderValueScope, idempotencyKey+"-cancelled", current.ID, current.Revision, order.StatusCancelled, "PLATFORM", reason)
-	if err == nil {
-		service.drainOrderNotifications(ctx)
-	}
-	return CancellationResult{Order: cancelled, Payment: paymentValue, WalletRefund: walletRefund, Inventory: reservation, RefundPending: refundPending}, replayed, err
+	result, _, err := service.compensateCustomerCancellation(ctx, scope, current)
+	return result, replayed, err
 }
 
 func (service *Service) drainOrderNotifications(ctx context.Context) {
@@ -885,6 +936,9 @@ func (service *Service) drainOrderNotifications(ctx context.Context) {
 func (service *Service) refundTenderSplit(value order.Order, checkoutProcess process, method payment.Method) (int64, int64, error) {
 	if value.Return == nil {
 		return 0, 0, order.ErrReturnNotFound
+	}
+	if (len(value.Shipments) > 0 || value.Snapshot.WalletAllocationVersion == order.WalletAllocationPerUnit) && value.Snapshot.WalletApplied.AmountMinor > 0 {
+		return shipmentReturnWallet(value)
 	}
 	walletApplied := value.Snapshot.WalletApplied.AmountMinor
 	if walletApplied == 0 {
@@ -913,6 +967,9 @@ func (service *Service) refundTenderSplit(value order.Order, checkoutProcess pro
 		return 0, 0, ErrInvalidRequest
 	}
 	pointValue := policy.WalletPointValueMinor
+	if value.Snapshot.WalletPointValueMinor > 0 {
+		pointValue = value.Snapshot.WalletPointValueMinor
+	}
 	if pointValue < 1 {
 		return 0, 0, ErrInvalidRequest
 	}
@@ -948,10 +1005,15 @@ func (service *Service) calculate(ctx context.Context, scope Scope, seed string,
 		return Quote{}, ErrInvalidRequest
 	}
 	discount := int64(0)
+	var promotionAuthority *promotions.Authority
 	if request.PromotionCode != "" {
-		promotion, promotionFound := checkoutPromotion(configuration, scope.Country, request.PromotionCode)
+		var promotion Promotion
+		promotion, promotionAuthority, err = service.promotion(ctx, scope, configuration, request.PromotionCode, cart.Subtotal.Currency)
+		if err != nil {
+			return Quote{}, err
+		}
 		now := service.clock().UTC()
-		if !promotionFound || cart.Subtotal.AmountMinor < promotion.MinimumSubtotal || now.Before(promotion.StartsAt) || !now.Before(promotion.EndsAt) {
+		if cart.Subtotal.AmountMinor < promotion.MinimumSubtotal || now.Before(promotion.StartsAt) || !now.Before(promotion.EndsAt) {
 			return Quote{}, ErrPromotionInvalid
 		}
 		discount, err = basisPointsAmount(cart.Subtotal.AmountMinor, promotion.DiscountBasisPts, false)
@@ -990,9 +1052,14 @@ func (service *Service) calculate(ctx context.Context, scope Scope, seed string,
 	if err != nil {
 		return Quote{}, ErrInvalidRequest
 	}
-	discounts := allocate(cart.Items, discount)
+	discounts, err := allocate(cart.Items, discount)
+	if err != nil {
+		return Quote{}, ErrInvalidRequest
+	}
 	lineTerms := make([]LineCommercialTerms, 0, len(cart.Items))
 	commercialPolicyVersion := ""
+	geographyDecisions := []commercialgeo.Decision{}
+	geoVendors := map[string]bool{}
 	marketplaceCommission, redemptionLimitMinor := int64(0), int64(0)
 	for index, line := range cart.Items {
 		terms, termsErr := service.deps.CommercialTerms.Resolve(ctx, scope, line.ItemID, line.VariantID, line.VendorID)
@@ -1000,6 +1067,17 @@ func (service *Service) calculate(ctx context.Context, scope Scope, seed string,
 			return Quote{}, ErrCommercialTerms
 		}
 		commercialPolicyVersion = terms.PolicyVersion
+		if terms.PolicyVersion == financial.Version && !geoVendors[line.VendorID] {
+			if service.deps.Geography == nil {
+				return Quote{}, ErrCommercialTerms
+			}
+			decision, e := service.deps.Geography.Resolve(ctx, geoScope(scope), line.VendorID, address.ID, terms.VendorTier, terms.PolicyVersion)
+			if e != nil {
+				return Quote{}, ErrCommercialTerms
+			}
+			geographyDecisions = append(geographyDecisions, decision)
+			geoVendors[line.VendorID] = true
+		}
 		commission, amountErr := basisPointsAmount(line.LineTotal.AmountMinor, terms.CommissionBasisPoints, true)
 		if amountErr != nil {
 			return Quote{}, ErrInvalidRequest
@@ -1023,6 +1101,9 @@ func (service *Service) calculate(ctx context.Context, scope Scope, seed string,
 			Commission: money(commission, cart.Subtotal.Currency), WalletRedemptionLimit: money(lineLimit, cart.Subtotal.Currency), Source: terms.Source,
 		})
 	}
+	if promotionAuthority != nil && !promotionPayables(cart.Items, lineTerms, discount, cart.Subtotal.Currency) {
+		return Quote{}, ErrPromotionInvalid
+	}
 	account, err := service.deps.Wallet.Account(wallet.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID})
 	if err != nil {
 		return Quote{}, err
@@ -1044,6 +1125,11 @@ func (service *Service) calculate(ctx context.Context, scope Scope, seed string,
 	if points > 0 && points > math.MaxInt64/policy.WalletPointValueMinor {
 		return Quote{}, ErrInvalidRequest
 	}
+	if service.deps.RequirePointConsent && points > 0 {
+		if err := service.pointConsentReady(ctx); err != nil {
+			return Quote{}, err
+		}
+	}
 	walletApplied := points * policy.WalletPointValueMinor
 	total := gross - walletApplied
 	methods := paymentMethods(scope.Country, total, policy.WalletMode)
@@ -1054,13 +1140,45 @@ func (service *Service) calculate(ctx context.Context, scope Scope, seed string,
 	if cart.PricingStatus == "REPRICED" {
 		warnings = append(warnings, "CART_REPRICED")
 	}
-	return Quote{
-		ID: deterministicID("quote", scopeKey(scope)+"\x00"+seed), CartRevision: cart.Revision, Items: append([]commerce.CartLine(nil), cart.Items...), Address: address, Delivery: slot,
+	quoted := Quote{
+		PromotionAuthority: promotionAuthority, GeographyDecisions: geographyDecisions, ID: deterministicID("quote", scopeKey(scope)+"\x00"+seed), CartRevision: cart.Revision, Items: append([]commerce.CartLine(nil), cart.Items...), Address: address, Delivery: slot,
 		Subtotal: money(cart.Subtotal.AmountMinor, cart.Subtotal.Currency), Discount: money(discount, cart.Subtotal.Currency), Tax: money(tax, cart.Subtotal.Currency), Fees: money(fees, cart.Subtotal.Currency),
 		ProductTax: money(productTax, cart.Subtotal.Currency), PlatformFee: money(policy.PlatformFeeMinor, cart.Subtotal.Currency), PlatformFeeTax: money(platformFeeTax, cart.Subtotal.Currency), DeliveryFee: money(slot.Fee.AmountMinor, cart.Subtotal.Currency),
 		MarketplaceCommission: money(marketplaceCommission, cart.Subtotal.Currency), WalletRedemptionLimit: money(redemptionLimitMinor, cart.Subtotal.Currency), WalletApplied: money(walletApplied, cart.Subtotal.Currency), WalletPointsRedeemed: points, LineCommercialTerms: lineTerms, Total: money(total, cart.Subtotal.Currency),
 		PromotionCode: request.PromotionCode, PricingPolicyVersion: policy.Version, CommercialPolicyVersion: commercialPolicyVersion, PaymentMethods: methods, Warnings: warnings, AllowedActions: []string{"PLACE_ORDER", "EDIT_CHECKOUT"}, ExpiresAt: now.Add(policy.QuoteTTL), CreatedAt: now, scope: scope, cartID: cart.ID,
-	}, nil
+	}
+	if !validQuoteGeography(scope, quoted) {
+		return Quote{}, ErrCommercialTerms
+	}
+	// Every refundable unit owns whole points. Cap before any money effect so
+	// partial returns never need a cash refund against a wallet-only payment.
+	planQuote := quoted
+	planQuote.WalletApplied.AmountMinor = 0
+	planQuote.WalletPointsRedeemed = 0
+	planQuote.Total.AmountMinor = gross
+	planSnapshot := service.orderSnapshot(planQuote, "", payment.Payment{}, policy)
+	capacity, planErr := order.WalletPointCap(planSnapshot.Lines, policy.WalletPointValueMinor, string(policy.ProductTaxTreatment))
+	if planErr != nil {
+		return Quote{}, ErrInvalidRequest
+	}
+	if quoted.WalletPointsRedeemed > capacity {
+		quoted.WalletPointsRedeemed = capacity
+		quoted.WalletApplied.AmountMinor = capacity * policy.WalletPointValueMinor
+		quoted.Total.AmountMinor = gross - quoted.WalletApplied.AmountMinor
+		quoted.PaymentMethods = paymentMethods(scope.Country, quoted.Total.AmountMinor, policy.WalletMode)
+		quoted.Warnings = append(quoted.Warnings, "WALLET_REDEMPTION_CAPPED_BY_REFUNDABLE_UNITS")
+		if policy.WalletMode == WalletPointsOnly && quoted.Total.AmountMinor != 0 {
+			return Quote{}, ErrPaymentMethod
+		}
+	}
+	if err = service.resolveQCommerce(ctx, scope, &quoted, request.FulfillmentMode); err != nil {
+		return Quote{}, err
+	}
+	if err = service.quoteCashTender(ctx, scope, &quoted, request.CashWalletMinor, policy.WalletMode); err != nil {
+		return Quote{}, err
+	}
+	return quoted, nil
+
 }
 
 func (service *Service) compensate(scope Scope, idempotencyKey, reference, reservationID string, debit *wallet.LedgerEntry) {
@@ -1071,56 +1189,53 @@ func (service *Service) compensate(scope Scope, idempotencyKey, reference, reser
 }
 
 func (service *Service) orderSnapshot(value Quote, reservationID string, paymentValue payment.Payment, policy PricingPolicy) order.CheckoutSnapshot {
-	discounts := allocate(value.Items, value.Discount.AmountMinor)
+	discounts, err := allocate(value.Items, value.Discount.AmountMinor)
+	if err != nil {
+		return order.CheckoutSnapshot{}
+	}
 	chargedProductTax := value.ProductTax.AmountMinor
 	if policy.ProductTaxTreatment == ProductTaxInclusive {
 		chargedProductTax = 0
 	}
-	taxes := allocate(value.Items, chargedProductTax)
+	taxes, err := allocate(value.Items, chargedProductTax)
+	if err != nil {
+		return order.CheckoutSnapshot{}
+	}
 	lines := make([]order.LineSnapshot, 0, len(value.Items))
 	for index, item := range value.Items {
 		terms := value.LineCommercialTerms[index]
 		lines = append(lines, order.LineSnapshot{VariantID: item.VariantID, ItemID: item.ItemID, VendorID: item.VendorID, ItemName: item.ItemName, VariantName: item.VariantName, Quantity: item.Quantity, UnitPrice: order.Money{AmountMinor: item.UnitPrice.AmountMinor, Currency: item.UnitPrice.Currency}, LineTotal: order.Money{AmountMinor: item.LineTotal.AmountMinor, Currency: item.LineTotal.Currency}, DiscountMinor: discounts[index], TaxMinor: taxes[index], VendorTier: terms.VendorTier, CommissionBasisPoints: terms.CommissionBasisPoints, WalletRedemptionBasisPoints: terms.WalletRedemptionBasisPoints, CommissionMinor: terms.Commission.AmountMinor, CommercialRuleSource: string(terms.Source)})
 	}
-	return order.CheckoutSnapshot{CartRevision: value.CartRevision, Lines: lines, Address: order.AddressSnapshot{AddressID: value.Address.ID, Label: value.Address.Label, PostalCode: value.Address.PostalCode, Locality: value.Address.Locality}, Delivery: order.DeliverySnapshot{SlotID: value.Delivery.ID, WindowStart: value.Delivery.WindowStart, WindowEnd: value.Delivery.WindowEnd, Fee: order.Money{AmountMinor: value.Delivery.Fee.AmountMinor, Currency: value.Delivery.Fee.Currency}}, Subtotal: orderMoney(value.Subtotal), Discount: orderMoney(value.Discount), Tax: orderMoney(value.Tax), Fees: orderMoney(value.Fees), ProductTax: orderMoney(value.ProductTax), ProductTaxTreatment: string(policy.ProductTaxTreatment), PlatformFee: orderMoney(value.PlatformFee), PlatformFeeTax: orderMoney(value.PlatformFeeTax), DeliveryFee: orderMoney(value.DeliveryFee), MarketplaceCommission: orderMoney(value.MarketplaceCommission), WalletRedemptionLimit: orderMoney(value.WalletRedemptionLimit), WalletApplied: orderMoney(value.WalletApplied), Total: orderMoney(value.Total), PromotionCode: value.PromotionCode, PricingPolicyVersion: value.PricingPolicyVersion, CommercialPolicyVersion: value.CommercialPolicyVersion, ReservationID: reservationID, PaymentID: paymentValue.ID, PaymentMethod: string(paymentValue.Method)}
-}
-
-func allocate(items []commerce.CartLine, total int64) []int64 {
-	result := make([]int64, len(items))
-	if total == 0 || len(items) == 0 {
-		return result
+	allocated, allocationErr := order.AllocateWalletPoints(lines, value.WalletPointsRedeemed, policy.WalletPointValueMinor, string(policy.ProductTaxTreatment))
+	if allocationErr != nil {
+		return order.CheckoutSnapshot{}
 	}
-	var subtotal int64
-	for _, item := range items {
-		subtotal += item.LineTotal.AmountMinor
-	}
-	var allocated int64
-	for index, item := range items {
-		if index == len(items)-1 {
-			result[index] = total - allocated
-		} else {
-			result[index] = total * item.LineTotal.AmountMinor / subtotal
-			allocated += result[index]
+	lines = allocated
+	snapshot := order.CheckoutSnapshot{WalletAllocationVersion: order.WalletAllocationPerUnit, CheckoutReference: paymentValue.OrderReference, CartRevision: value.CartRevision, Lines: lines, Address: order.AddressSnapshot{AddressID: value.Address.ID, Label: value.Address.Label, PostalCode: value.Address.PostalCode, Locality: value.Address.Locality}, Delivery: order.DeliverySnapshot{SlotID: value.Delivery.ID, WindowStart: value.Delivery.WindowStart, WindowEnd: value.Delivery.WindowEnd, Fee: order.Money{AmountMinor: value.Delivery.Fee.AmountMinor, Currency: value.Delivery.Fee.Currency}}, Subtotal: orderMoney(value.Subtotal), Discount: orderMoney(value.Discount), Tax: orderMoney(value.Tax), Fees: orderMoney(value.Fees), ProductTax: orderMoney(value.ProductTax), ProductTaxTreatment: string(policy.ProductTaxTreatment), PlatformFee: orderMoney(value.PlatformFee), PlatformFeeTax: orderMoney(value.PlatformFeeTax), DeliveryFee: orderMoney(value.DeliveryFee), MarketplaceCommission: orderMoney(value.MarketplaceCommission), WalletRedemptionLimit: orderMoney(value.WalletRedemptionLimit), WalletApplied: orderMoney(value.WalletApplied), WalletPointValueMinor: policy.WalletPointValueMinor, Total: orderMoney(value.Total), PromotionCode: value.PromotionCode, PricingPolicyVersion: value.PricingPolicyVersion, CommercialPolicyVersion: value.CommercialPolicyVersion, ReservationID: reservationID, PaymentID: paymentValue.ID, PaymentMethod: string(paymentValue.Method)}
+	if value.CashWalletApplied != nil {
+		snapshot.CashTender, err = order.AllocateCashTender(snapshot, orderMoney(*value.CashWalletApplied), "")
+		if err != nil {
+			return order.CheckoutSnapshot{}
 		}
 	}
-	return result
+	applyQCommerceSnapshot(&snapshot, value)
+	return snapshot
+}
+
+func allocate(items []commerce.CartLine, total int64) ([]int64, error) {
+	weights := make([]int64, len(items))
+	for i, item := range items {
+		weights[i] = item.LineTotal.AmountMinor
+	}
+	return financial.Allocate(total, weights)
 }
 
 func basisPointsAmount(amount, basisPoints int64, round bool) (int64, error) {
-	if amount < 0 || !validBasisPoints(basisPoints) {
+	value, err := financial.BasisPoints(amount, basisPoints, round)
+	if err != nil {
 		return 0, ErrInvalidRequest
 	}
-	if amount == 0 || basisPoints == 0 {
-		return 0, nil
-	}
-	adjustment := int64(0)
-	if round {
-		adjustment = 5000
-	}
-	if amount > (math.MaxInt64-adjustment)/basisPoints {
-		return 0, ErrInvalidRequest
-	}
-	return (amount*basisPoints + adjustment) / 10000, nil
+	return value, nil
 }
 
 func addAmounts(values ...int64) (int64, error) {
@@ -1135,6 +1250,9 @@ func addAmounts(values ...int64) (int64, error) {
 }
 
 func validResolvedTerms(value CommercialTerms) bool {
+	if value.PolicyVersion == financial.Version && !financial.ValidRedemptionTerms(value.VendorTier, value.WalletRedemptionBasisPoints) {
+		return false
+	}
 	return safeID(value.PolicyVersion) && safeID(value.VendorTier) && validBasisPoints(value.CommissionBasisPoints) && validBasisPoints(value.WalletRedemptionBasisPoints) &&
 		(value.Source == CommercialRulePlan || value.Source == CommercialRuleVendor || value.Source == CommercialRuleProduct)
 }
@@ -1172,7 +1290,7 @@ func validConfiguration(value Configuration) bool {
 }
 
 func validQuoteRequest(value QuoteRequest) bool {
-	return value.CartRevision >= 0 && safeID(value.AddressID) && safeID(value.DeliverySlot) && (value.PromotionCode == "" || safeID(value.PromotionCode)) && value.WalletPoints >= 0
+	return value.CartRevision >= 0 && safeID(value.AddressID) && safeID(value.DeliverySlot) && (value.PromotionCode == "" || safeID(value.PromotionCode)) && value.WalletPoints >= 0 && value.CashWalletMinor >= 0 && value.CashWalletMinor <= financial.MaxSafeMinor && validFulfillmentMode(value.FulfillmentMode)
 }
 func validScope(value Scope) bool {
 	return safeID(value.TenantID) && safeID(value.CustomerID) && len(value.Country) == 2 && value.Country == strings.ToUpper(value.Country)
@@ -1378,12 +1496,37 @@ func deterministicID(prefix, seed string) string {
 	return prefix + "-" + hex.EncodeToString(digest[:8])
 }
 func quoteFingerprint(value QuoteRequest) string {
-	return fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%d", value.CartRevision, value.AddressID, value.DeliverySlot, value.PromotionCode, value.WalletPoints)
+	result := fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%d", value.CartRevision, value.AddressID, value.DeliverySlot, value.PromotionCode, value.WalletPoints)
+	if value.CashWalletMinor > 0 {
+		result += fmt.Sprintf("\x00cash-wallet:%d", value.CashWalletMinor)
+	}
+	result += qcommerceRequestFingerprint(value.FulfillmentMode)
+	return result
 }
 func quoteValueFingerprint(value Quote) string {
-	return fmt.Sprintf("%+v\x00%+v\x00%+v\x00%+v\x00%+v\x00%+v\x00%d\x00%+v\x00%s\x00%s", value.Items, value.Subtotal, value.Discount, value.Tax, value.Fees, value.WalletApplied, value.WalletPointsRedeemed, value.Total, value.PaymentMethods, value.PricingPolicyVersion)
+	result := fmt.Sprintf("%+v\x00%+v\x00%+v\x00%+v\x00%+v\x00%+v\x00%d\x00%+v\x00%s\x00%s", value.Items, value.Subtotal, value.Discount, value.Tax, value.Fees, value.WalletApplied, value.WalletPointsRedeemed, value.Total, value.PaymentMethods, value.PricingPolicyVersion)
+	if value.CashWalletApplied != nil {
+		result += fmt.Sprintf("\x00cash-wallet:%d:%s", value.CashWalletApplied.AmountMinor, value.CashWalletApplied.Currency)
+	}
+	if len(value.GeographyDecisions) > 0 {
+		raw, _ := json.Marshal(value.GeographyDecisions)
+		result += "\x00geography:" + string(raw)
+	}
+	result += qcommerceQuoteFingerprint(value)
+	result += promotionQuoteFingerprint(value)
+	return result
 }
 func cloneQuote(value Quote) Quote {
+	if value.PromotionAuthority != nil {
+		copy := *value.PromotionAuthority
+		value.PromotionAuthority = &copy
+	}
+	value.QCommerceRoute = cloneQCommerce(value.QCommerceRoute)
+	if value.CashWalletApplied != nil {
+		copy := *value.CashWalletApplied
+		value.CashWalletApplied = &copy
+	}
+	value.GeographyDecisions = cloneGeo(value.GeographyDecisions)
 	value.Items = append([]commerce.CartLine{}, value.Items...)
 	value.PaymentMethods = append([]payment.Method{}, value.PaymentMethods...)
 	value.Warnings = append([]string{}, value.Warnings...)
@@ -1391,6 +1534,10 @@ func cloneQuote(value Quote) Quote {
 	return value
 }
 func clonePlaceResult(value PlaceResult) PlaceResult {
+	if value.CashWalletDebit != nil {
+		copy := *value.CashWalletDebit
+		value.CashWalletDebit = &copy
+	}
 	value.Quote = cloneQuote(value.Quote)
 	if value.WalletDebit != nil {
 		copy := *value.WalletDebit

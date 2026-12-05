@@ -5,6 +5,8 @@ package fulfillment
 import (
 	"context"
 	"errors"
+	"github.com/yazhsab/planext4u-backend/internal/bankverification"
+	"github.com/yazhsab/planext4u-backend/internal/media"
 	"os"
 	"sync"
 	"testing"
@@ -60,6 +62,13 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 		"../../migrations/fulfillment/000001_fulfillment.up.sql",
 		"../../migrations/fulfillment/000002_durable_driver_runtime.up.sql",
 		"../../migrations/fulfillment/000004_offer_declines.up.sql",
+		"../../migrations/fulfillment/000005_onboarding_review_reason.up.sql",
+		"../../migrations/fulfillment/000006_scoped_rider_recovery.up.sql",
+		"../../migrations/fulfillment/000007_delivery_sync_outbox.up.sql",
+		"../../migrations/fulfillment/000008_shipment_delivery_scope.up.sql",
+		"../../migrations/fulfillment/000009_shipment_cash_collection.up.sql",
+		"../../migrations/fulfillment/000010_location_capture_freshness.up.sql",
+		"../../migrations/fulfillment/000027_exact_rider_duty_locations.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -72,6 +81,11 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 	seedPostgresFulfillment(t, ctx, pool, now)
 	service, err := NewPostgresService(pool, func() time.Time { return now })
+	if service != nil {
+		service.SetMediaValidator(domainTestMediaAuthority{})
+		service.SetDispatchAuthority(domainTestDispatchAuthority{})
+		service.SetBankAuthority(domainTestBankAuthority{})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +102,26 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 		profile, replay, err := service.RegisterRider(rider, "rider-registration-postgres-000"+string(rune('1'+index)), RiderRegistrationRequest{FullName: "Production Rider", PhoneMasked: "****1234", VehicleType: "BIKE", VehicleNumber: "TN01AB1234", Documents: []RiderDocument{{Kind: "IDENTITY", AssetID: fulfillmentDocumentOne}, {Kind: "LICENSE", AssetID: fulfillmentDocumentTwo}}, BankReference: "bankref_production001", Zones: []string{"600001"}})
 		if err != nil || replay || profile.Status != RiderKYCReview {
 			t.Fatalf("register rider %d value=%#v replay=%t err=%v", index, profile, replay, err)
+		}
+		service.SetBankAuthority(nil)
+		if _, _, err := service.ReviewRider(admin, "bank-review-unavailable-000"+string(rune('1'+index)), rider.Subject, profile.Revision, true, "Provider unavailable must deny"); !errors.Is(err, bankverification.ErrUnavailable) {
+			t.Fatalf("rider bank authority bypass: %v", err)
+		}
+		service.SetBankAuthority(domainTestBankAuthority{})
+		if index == 0 {
+			originalID := profile.ID
+			profile, _, err = service.ReviewRider(admin, "rider-reject-for-correction", rider.Subject, profile.Revision, false, "Please correct registration documents")
+			if err != nil || profile.Status != RiderSuspended || profile.ReviewReason == "" {
+				t.Fatalf("review feedback: %+v %v", profile, err)
+			}
+			draft := RiderRegistrationRequest{FullName: "Production Rider", VehicleType: "BIKE", VehicleNumber: "TN01AB1234", Documents: []RiderDocument{{Kind: "IDENTITY", AssetID: fulfillmentDocumentOne}, {Kind: "LICENSE", AssetID: fulfillmentDocumentTwo}}, BankReference: "bankref_production001", Zones: []string{"600001"}}
+			if _, _, err = service.ResubmitRider(rider, "rider-resubmit-stale-key-01", 1, draft); !errors.Is(err, ErrConflict) {
+				t.Fatalf("stale resubmission: %v", err)
+			}
+			profile, _, err = service.ResubmitRider(rider, "rider-resubmit-corrected-01", profile.Revision, draft)
+			if err != nil || profile.ID != originalID || profile.Status != RiderKYCReview || profile.ReviewReason != "" {
+				t.Fatalf("resubmission: %+v %v", profile, err)
+			}
 		}
 		profile, replay, err = service.ReviewRider(admin, "rider-review-postgres-000000"+string(rune('1'+index)), rider.Subject, profile.Revision, true, "Verified production onboarding evidence")
 		if err != nil || replay || profile.Status != RiderApproved || profile.BankStatus != "VERIFIED" {
@@ -144,6 +178,11 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 	}
 
 	restarted, err := NewPostgresService(pool, func() time.Time { return now })
+	if restarted != nil {
+		restarted.SetMediaValidator(domainTestMediaAuthority{})
+		restarted.SetDispatchAuthority(domainTestDispatchAuthority{})
+		restarted.SetBankAuthority(domainTestBankAuthority{})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,13 +198,97 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 	if err != nil || replay || location.Sequence != 1 {
 		t.Fatalf("location=%#v replay=%t err=%v", location, replay, err)
 	}
+	trackingCustomer := Actor{TenantID: fulfillmentTenantOne, Country: "IN", Subject: fulfillmentCustomer, Roles: []string{"CUSTOMER"}}
+	if _, err := restarted.Location(trackingCustomer, winner.Subject); err != nil {
+		t.Fatalf("customer tracking denied: %v", err)
+	}
+	unrelated := trackingCustomer
+	unrelated.Subject = "40000000-0000-4000-8000-000000000099"
+	if _, err := restarted.Location(unrelated, winner.Subject); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unrelated customer location leak: %v", err)
+	}
+	wrongRole := trackingCustomer
+	wrongRole.Roles = []string{"RESTAURANT_VENDOR"}
+	if _, err := restarted.Location(wrongRole, winner.Subject); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("customer impersonated vendor: %v", err)
+	}
+	offline := OfflineCommand{DeviceSequence: 1, CommandID: "offline-scoped-location-001", Kind: "LOCATION", Payload: map[string]any{"latitude": 13.083, "longitude": 80.271, "accuracy_m": 10.0, "captured_at": now.Format(time.RFC3339)}}
+	recovered, err := restarted.RecoverOffline(winner, []OfflineCommand{offline})
+	if err != nil || len(recovered) != 1 {
+		t.Fatalf("offline apply: %v", err)
+	}
+	if _, err = restarted.RecoverOffline(winner, []OfflineCommand{offline}); err != nil {
+		t.Fatalf("offline replay: %v", err)
+	}
+	tampered := offline
+	tampered.Revision = 99
+	if _, err = restarted.RecoverOffline(winner, []OfflineCommand{tampered}); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("tampered replay accepted: %v", err)
+	}
+	otherScope := winner
+	otherScope.Country = "NG"
+	if _, err = restarted.RecoverOffline(otherScope, []OfflineCommand{offline}); err == nil {
+		t.Fatal("cross-country offline replay leaked")
+	}
+	otherScope = winner
+	otherScope.TenantID = fulfillmentTenantTwo
+	if _, err = restarted.RecoverOffline(otherScope, []OfflineCommand{offline}); err == nil {
+		t.Fatal("cross-tenant offline replay leaked")
+	}
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION fulfillment.reject_test_delivery_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated outbox insert failure'; END $$; CREATE TRIGGER reject_test_delivery_event BEFORE INSERT ON fulfillment.delivery_sync_outbox FOR EACH ROW EXECUTE FUNCTION fulfillment.reject_test_delivery_event()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := restarted.MarkPickedUp(winner, "pickup-atomic-outbox-test1", assigned.ID, assigned.Revision); err == nil {
+		t.Fatal("pickup succeeded without durable event")
+	}
+	unchanged, err := loadPostgresTask(ctx, pool, winner.TenantID, winner.Country, assigned.ID, false)
+	if err != nil || unchanged.Status != "ASSIGNED" || unchanged.Revision != assigned.Revision {
+		t.Fatalf("pickup escaped rollback: %+v %v", unchanged, err)
+	}
+	if _, err := pool.Exec(ctx, `DROP TRIGGER reject_test_delivery_event ON fulfillment.delivery_sync_outbox; DROP FUNCTION fulfillment.reject_test_delivery_event()`); err != nil {
+		t.Fatal(err)
+	}
 	pickedUp, _, err := restarted.MarkPickedUp(winner, "rider-pickup-postgres-00001", assigned.ID, assigned.Revision)
 	if err != nil || pickedUp.Status != "PICKED_UP" {
 		t.Fatalf("pickup=%#v err=%v", pickedUp, err)
 	}
+
+	restarted.SetMediaValidator(domainMediaValidatorFunc(func(_ context.Context, tenant, country, owner, id string, purpose media.Purpose, resources ...string) error {
+		if owner != winner.Subject || id != fulfillmentPhoto || purpose != media.PurposeDeliveryPhoto || len(resources) != 1 || resources[0] != pickedUp.ID {
+			t.Error("delivery media verification did not bind owner, purpose and task")
+		}
+		return media.ErrNotFound
+	}))
+	if _, _, err := restarted.CompleteDelivery(winner, "rider-complete-postgres-0001", pickedUp.ID, pickedUp.Revision, CompletionRequest{OTP: "123456", BlurredPhotoAssetID: fulfillmentPhoto}); !errors.Is(err, media.ErrNotFound) {
+		t.Fatalf("invalid delivery evidence accepted: %v", err)
+	}
+	restarted.SetMediaValidator(domainTestMediaAuthority{})
+	restarted.SetDispatchAuthority(domainTestDispatchAuthority{})
+	restarted.SetBankAuthority(domainTestBankAuthority{})
 	delivered, _, err := restarted.CompleteDelivery(winner, "rider-complete-postgres-0001", pickedUp.ID, pickedUp.Revision, CompletionRequest{OTP: "123456", BlurredPhotoAssetID: fulfillmentPhoto})
 	if err != nil || delivered.Status != "DELIVERED" {
 		t.Fatalf("delivered=%#v err=%v", delivered, err)
+	}
+	if _, err := restarted.Location(trackingCustomer, winner.Subject); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("tracking survived delivery: %v", err)
+	}
+	sink := &recordingDeliverySink{fail: true}
+	if count, err := restarted.ProcessDeliveryEvents(ctx, sink, 100); err == nil || count != 0 || len(sink.events) != 0 {
+		t.Fatalf("outbox failure did not block later revisions: count=%d events=%d err=%v", count, len(sink.events), err)
+	}
+	now = now.Add(3 * time.Second)
+	syncRestart, _ := NewPostgresService(pool, func() time.Time { return now })
+	if count, err := syncRestart.ProcessDeliveryEvents(ctx, sink, 100); err != nil || count != 3 || len(sink.events) != 3 {
+		t.Fatalf("outbox recovery: count=%d events=%d err=%v", count, len(sink.events), err)
+	}
+	for index, status := range []string{"ASSIGNED", "PICKED_UP", "DELIVERED"} {
+		event := sink.events[index]
+		if event.Status != status || event.CustomerID != fulfillmentCustomer || event.CounterpartyID != fulfillmentVendor || event.RiderID != winner.Subject {
+			t.Fatalf("incorrect event: %+v", event)
+		}
+	}
+	if count, err := syncRestart.ProcessDeliveryEvents(ctx, sink, 100); err != nil || count != 0 {
+		t.Fatalf("completed events repeated: %d %v", count, err)
 	}
 	ledger, err := restarted.Ledger(winner, winner.Subject)
 	if err != nil || len(ledger) != 1 || ledger[0].Net.AmountMinor != 14213 {
@@ -201,12 +324,12 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 		t.Fatalf("second approval=%#v err=%v", payout, err)
 	}
 	worker := Actor{TenantID: fulfillmentTenantOne, Country: "IN", Subject: fulfillmentWorker, Roles: []string{"PAYOUT_WORKER"}}
-	payout, _, err = restarted.ExecutePayout(worker, "payout-execute-postgres-001", payout.ID, payout.Revision, "provider_ref_0001", true)
-	if err != nil || payout.Status != "PAID" {
-		t.Fatalf("execute=%#v err=%v", payout, err)
+	_, _, err = restarted.ExecutePayout(worker, "payout-execute-postgres-001", payout.ID, payout.Revision, "provider_ref_0001", true)
+	if !errors.Is(err, ErrPayoutAuthority) {
+		t.Fatalf("operator boolean established paid authority: %v", err)
 	}
 	reconciliation, err := restarted.Reconcile(financeOne, winner.Subject)
-	if err != nil || reconciliation.VarianceMinor != 0 || reconciliation.PaidMinor != ledger[0].Net.AmountMinor {
+	if err != nil || reconciliation.VarianceMinor != 0 || reconciliation.PaidMinor != 0 || reconciliation.PendingMinor != ledger[0].Net.AmountMinor {
 		t.Fatalf("reconciliation=%#v err=%v", reconciliation, err)
 	}
 
@@ -250,6 +373,11 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 		t.Fatalf("declined=%#v replay=%t err=%v", declined, replay, err)
 	}
 	afterDeclineRestart, _ := NewPostgresService(pool, func() time.Time { return now })
+	if afterDeclineRestart != nil {
+		afterDeclineRestart.SetMediaValidator(domainTestMediaAuthority{})
+		afterDeclineRestart.SetDispatchAuthority(domainTestDispatchAuthority{})
+		afterDeclineRestart.SetBankAuthority(domainTestBankAuthority{})
+	}
 	declinedAgain, replay, err := afterDeclineRestart.DeclineOffer(riders[0], "rider-decline-postgres-0001", declineTask.ID, declineTask.Revision, declineRequest)
 	if err != nil || !replay || declinedAgain.TaskID != declined.TaskID {
 		t.Fatalf("durable decline replay=%#v replay=%t err=%v", declinedAgain, replay, err)
@@ -268,9 +396,21 @@ func TestPostgresFulfillmentConcurrentAcceptanceRestartLifecycleAndControls(t *t
 		t.Fatalf("other rider acceptance=%#v err=%v", acceptedByOther, err)
 	}
 
+	if _, _, err := afterDeclineRestart.Reassign(dispatch, "reassign-revoke-chat-0001", acceptedByOther.ID, acceptedByOther.Revision, "Rider is no longer available"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := afterDeclineRestart.Conversation(riders[1], acceptedByOther.OrderID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("reassigned rider retained chat access: %v", err)
+	}
+
 	expiredTask, _ := restarted.SeedTask(dispatch, postgresFulfillmentTaskSeed("80000000-0000-4000-8000-000000000012", "90000000-0000-4000-8000-000000000012"))
 	expiredTask, _, _ = restarted.OfferTask(dispatch, "dispatch-expired-postgres-001", expiredTask.ID, expiredTask.Revision)
 	expiredService, _ := NewPostgresService(pool, func() time.Time { return now.Add(301 * time.Second) })
+	if expiredService != nil {
+		expiredService.SetMediaValidator(domainTestMediaAuthority{})
+		expiredService.SetDispatchAuthority(domainTestDispatchAuthority{})
+		expiredService.SetBankAuthority(domainTestBankAuthority{})
+	}
 	if _, _, err := expiredService.DeclineOffer(riders[0], "rider-expired-postgres-0001", expiredTask.ID, expiredTask.Revision, OfferDeclineRequest{ReasonCode: "ENDING_DUTY"}); !errors.Is(err, ErrOfferExpired) {
 		t.Fatalf("expired postgres decline error=%v", err)
 	}

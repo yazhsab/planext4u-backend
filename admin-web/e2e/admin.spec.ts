@@ -10,6 +10,13 @@ test.beforeEach(async ({page}) => {
       await route.fulfill({status: 200, contentType: "application/json", body: JSON.stringify(adminSession)});
       return;
     }
+    if (path === "/admin/api/v1/franchise/payouts") {
+      await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({provider_configured:false,accounts:[],payouts:[]})});return;
+    }
+    if (path === "/admin/api/v1/franchise") {
+      await route.fulfill({status: 200, contentType: "application/json", body: JSON.stringify({policy_version: "prd-finance-v1", centers: [], licenses: [], costs: [], statements: [], entries: []})});
+      return;
+    }
     if (path === "/admin/api/v1/audit/events") {
       await route.fulfill({status: 200, contentType: "application/json", body: JSON.stringify(auditPage)});
       return;
@@ -55,6 +62,49 @@ test.beforeEach(async ({page}) => {
     }
     await route.fulfill({status: 404});
   });
+});
+
+test("franchise finance forms remain accessible on desktop and mobile", async ({page}) => {
+  await page.goto("/franchise");
+  await expect(page.getByRole("heading", {name: "Franchise finance", exact: true})).toBeVisible();
+  await expect(page.getByText("No order costs have been approved.")).toBeVisible();
+  await page.getByRole("combobox", {name: "Operation", exact: true}).selectOption("CREATE_CENTER");
+  await expect(page.getByRole("textbox", {name: "Centre name", exact: true})).toBeVisible();
+  const results = await new AxeBuilder({page}).analyze();
+  expect(results.violations.filter(v => ["serious", "critical"].includes(v.impact ?? ""))).toEqual([]);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(overflow).toBe(false);
+});
+
+test("retained return costs show exact evidence and blank amounts on desktop and mobile", async ({page}, testInfo) => {
+  const sourceID = "10000000-0000-4000-8000-000000000001";
+  await page.route("**/admin/api/v1/franchise/retained-returns**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    const body = path.endsWith("/preview") ? {
+      source_id: sourceID, currency: "INR", original_revenue_minor: 200000,
+      returned_minor: 100000, retained_revenue_minor: 100000, return_count: 1,
+      return_fingerprint: "a".repeat(64), cost_revision: 3,
+      authority_revision: 0, authority_active: false,
+    } : {enabled: true, jobs: []};
+    await route.fulfill({status: 200, contentType: "application/json", body: JSON.stringify(body)});
+  });
+  await page.goto("/franchise/retained-returns");
+  await expect(page.getByRole("heading", {name: "Return accounting", exact: true})).toBeVisible();
+  await page.getByLabel("Catalog order reference").fill(sourceID);
+  await page.getByRole("button", {name: "Review source", exact: true}).click();
+  const form = page.getByRole("form", {name: "Approve absolute retained costs"});
+  await expect(form).toBeVisible();
+  await expect(page.getByText("a".repeat(64), {exact: true})).toBeVisible();
+  await expect(form.getByPlaceholder("Enter verified amount")).toHaveCount(5);
+  for (const input of await form.getByPlaceholder("Enter verified amount").all()) {
+    await expect(input).toHaveValue("");
+  }
+  await expect(page.getByText("Blank values are not treated as zero.", {exact: true})).toBeVisible();
+  const results = await new AxeBuilder({page}).analyze();
+  expect(results.violations.filter(v => ["serious", "critical"].includes(v.impact ?? ""))).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  await page.evaluate(() => {if(document.activeElement instanceof HTMLElement)document.activeElement.blur();window.scrollTo(0,0);});
+  await page.screenshot({path: testInfo.outputPath("retained-return-reviewed.png"), fullPage: true});
 });
 
 test("authorized administrator can review the audit trail", async ({page}) => {

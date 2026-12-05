@@ -108,6 +108,8 @@ type Delivery struct {
 	LastErrorCode     string            `json:"last_error_code,omitempty"`
 	CreatedAt         time.Time         `json:"created_at"`
 	UpdatedAt         time.Time         `json:"updated_at"`
+	claimToken        string
+	resendReference   string
 }
 
 type ProviderMessage struct {

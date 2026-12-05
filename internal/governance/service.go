@@ -27,6 +27,9 @@ func (service *Service) Dashboard(actor Actor) (Dashboard, error) {
 	if !allowed(actor) {
 		return Dashboard{}, ErrForbidden
 	}
+	if actor.TenantID != service.config.TenantID {
+		return Dashboard{}, ErrForbidden
+	}
 	countries := []CountryControl{}
 	for _, country := range service.config.Countries {
 		if country.Country == actor.Country || hasRole(actor, "SUPER_ADMIN") {
@@ -59,6 +62,9 @@ func validActor(actor Actor) bool {
 	return safeID.MatchString(actor.TenantID) && regexp.MustCompile(`^[A-Z]{2}$`).MatchString(actor.Country) && safeID.MatchString(actor.Subject) && len(actor.Roles) > 0
 }
 func allowed(actor Actor) bool {
+	if actor.Capabilities != nil {
+		return actor.Capabilities["admin.governance.read"]
+	}
 	return hasRole(actor, "SUPER_ADMIN") || hasRole(actor, "COUNTRY_ADMIN") || hasRole(actor, "AUDITOR") || hasRole(actor, "OPS_ADMIN") || hasRole(actor, "FINANCE") || hasRole(actor, "CONTENT_ADMIN") || hasRole(actor, "FRANCHISE_ADMIN") || hasRole(actor, "EMERGENCY_ADMIN")
 }
 func hasRole(actor Actor, expected string) bool {

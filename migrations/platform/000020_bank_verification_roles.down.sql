@@ -1,0 +1,3 @@
+REVOKE planext4u_bankverification_runtime FROM planext4u_transaction_runtime;
+DROP ROLE IF EXISTS planext4u_bankverification_runtime;
+DROP ROLE IF EXISTS planext4u_bankverification_owner;

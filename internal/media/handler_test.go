@@ -33,6 +33,69 @@ func TestMediaHandlerDeniesMissingAndCrossOwnerScope(t *testing.T) {
 	}
 }
 
+func TestOwnerDeletePreservesReadyDeliverySignature(t *testing.T) {
+	t.Parallel()
+	testOwnerDeletePreservesRetainedUpload(t, signatureTestRequest())
+}
+
+func TestOwnerDeletePreservesReadyIdentityDocument(t *testing.T) {
+	t.Parallel()
+	testOwnerDeletePreservesRetainedUpload(t, PresignRequest{
+		Purpose: PurposeIdentityDocument, ContentType: "image/png", SizeBytes: 4096, SHA256: strings.Repeat("a", 64),
+	})
+}
+
+func testOwnerDeletePreservesRetainedUpload(t *testing.T, input PresignRequest) {
+	t.Helper()
+	ctx := t.Context()
+	service, objects, _, _ := mediaFixture(t)
+	handler, err := NewHandler(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	presign := func() Asset {
+		t.Helper()
+		grant, err := service.Presign(ctx, "tenant-synthetic", "IN", "rider-synthetic", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grant.Asset
+	}
+	deleteAsOwner := func(asset Asset) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodDelete, "/v1/media/"+asset.ID, nil)
+		request.Header.Set("X-Planext4u-Tenant", asset.TenantID)
+		request.Header.Set("X-Planext4u-Country", asset.Country)
+		request.Header.Set("X-Planext4u-Subject", asset.OwnerID)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	uploaded := presign()
+	objects.metadata[uploaded.ObjectKey] = ObjectMetadata{ContentType: uploaded.ContentType, SizeBytes: uploaded.SizeBytes, SHA256: uploaded.SHA256}
+	ready, err := service.Complete(ctx, uploaded.TenantID, uploaded.OwnerID, uploaded.ID)
+	if err != nil || ready.State != StateReady {
+		t.Fatalf("complete upload state=%s err=%v", ready.State, err)
+	}
+	blocked := deleteAsOwner(ready)
+	if blocked.Code != http.StatusConflict || !strings.Contains(blocked.Body.String(), `"code":"MEDIA_RETENTION_REQUIRED"`) || !strings.Contains(blocked.Body.String(), `"retryable":false`) {
+		t.Fatalf("delete retained upload response=%d %s", blocked.Code, blocked.Body.String())
+	}
+	stored, err := service.Get(ctx, ready.TenantID, ready.OwnerID, ready.ID)
+	if err != nil || stored.State != StateReady || stored.Version != ready.Version || objects.deleted[ready.ObjectKey] {
+		t.Fatalf("retained upload changed state=%s version=%d err=%v", stored.State, stored.Version, err)
+	}
+	if _, found, err := service.repository.(ProcessingQueue).ClaimProcessing(ctx); err != nil || found {
+		t.Fatalf("retained upload queued for cleanup found=%v err=%v", found, err)
+	}
+
+	pending := presign()
+	if response := deleteAsOwner(pending); response.Code != http.StatusNoContent || !objects.deleted[pending.ObjectKey] {
+		t.Fatalf("discard unused upload response=%d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestMediaHandlerResolvesTypedPublicPresentation(t *testing.T) {
 	t.Parallel()
 	service, objects, _, _ := mediaFixture(t)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yazhsab/planext4u-backend/internal/adminops"
+	"github.com/yazhsab/planext4u-backend/internal/adminpolicy"
 )
 
 const sessionCookieName = "__Host-p4u_admin"
@@ -157,6 +158,8 @@ func capabilities(roles []Role) map[string]bool {
 		result[CapabilityShellRead] = true
 		switch role {
 		case RoleSuperAdmin:
+			result[adminpolicy.CapabilityGlobal] = true
+			result[adminpolicy.CapabilityAccess] = true
 			result[CapabilityAuditRead] = true
 			grantAllOperations(result)
 			result[CapabilityContentManage] = true
@@ -188,6 +191,12 @@ func capabilities(roles []Role) map[string]bool {
 			result[CapabilityOperationsRead] = true
 			result[adminops.CapabilityReporting] = true
 			result[CapabilityGovernanceRead] = true
+		case RolePlatformAdmin, RoleTenantAdmin, RoleProgramAdmin, RolePromotionManager, RoleParticipantAdmin, RoleViewer:
+			for capability, allowed := range adminpolicy.DefaultAccess([]string{string(role)}, true).Capabilities {
+				if allowed {
+					result[capability] = true
+				}
+			}
 		}
 	}
 	return result
@@ -252,7 +261,7 @@ func validPrincipal(principal Principal) bool {
 
 func validRole(role Role) bool {
 	switch role {
-	case RoleSuperAdmin, RoleCountryAdmin, RoleContentAdmin, RoleSupportAdmin, RoleAuditor:
+	case RoleSuperAdmin, RoleCountryAdmin, RoleContentAdmin, RoleSupportAdmin, RoleAuditor, RolePlatformAdmin, RoleTenantAdmin, RoleProgramAdmin, RolePromotionManager, RoleParticipantAdmin, RoleViewer:
 		return true
 	default:
 		return false

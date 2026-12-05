@@ -96,6 +96,7 @@ type ProviderVerification struct {
 	ProviderTransactionReference string
 	Status                       Status
 	Amount                       Money
+	hostedCaptureDigest          string
 }
 
 // ProviderVerifier reads the authoritative transaction state directly from
@@ -106,6 +107,11 @@ type ProviderVerifier interface {
 }
 
 type ProviderRefundRequest struct {
+	TenantID                     string
+	Country                      string
+	CustomerID                   string
+	AllocationID                 string
+	OrderReference               string
 	PaymentID                    string
 	ProviderReference            string
 	ProviderTransactionReference string
@@ -126,6 +132,8 @@ type ProviderRefunder interface {
 }
 
 type Payment struct {
+	CODCollectedAmount           *Money         `json:"cod_collected_amount,omitempty"`
+	CODCancelledAmount           *Money         `json:"cod_cancelled_amount,omitempty"`
 	ID                           string         `json:"id"`
 	OrderReference               string         `json:"order_reference"`
 	Method                       Method         `json:"method"`
@@ -141,9 +149,15 @@ type Payment struct {
 	UpdatedAt                    time.Time      `json:"updated_at"`
 	scope                        Scope
 	payer                        Payer
+	initializationExpiresAt      *time.Time
 }
 
 type ProviderEvent struct {
+	TenantID                     string `json:"tenant_id,omitempty"`
+	Country                      string `json:"country,omitempty"`
+	CustomerID                   string `json:"customer_id,omitempty"`
+	AllocationID                 string `json:"allocation_id,omitempty"`
+	ProviderRefundReference      string `json:"provider_refund_reference,omitempty"`
 	EventID                      string `json:"event_id"`
 	PaymentID                    string `json:"payment_id"`
 	ProviderReference            string `json:"provider_reference"`
@@ -151,6 +165,7 @@ type ProviderEvent struct {
 	Status                       Status `json:"status"`
 	AmountMinor                  int64  `json:"amount_minor"`
 	Currency                     string `json:"currency"`
+	nativeHostedCapture          bool
 }
 
 // PaymentService is the checkout-facing payment boundary shared by the

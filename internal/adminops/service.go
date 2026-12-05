@@ -1,16 +1,21 @@
 package adminops
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yazhsab/planext4u-backend/internal/erasurepolicy"
 )
 
 type Service struct {
+	authz    authorizationState
 	clock    func() time.Time
 	executor Executor
 	mu       sync.Mutex
@@ -41,7 +46,13 @@ func newService(clock func() time.Time, executor Executor) (*Service, error) {
 }
 
 func (service *Service) Submit(principal Principal, command Command) (Change, error) {
-	if !validPrincipal(principal) || !validCommand(command) || !principal.Capabilities[capability(command.Domain)] {
+	if IsAdCashReconciliation(command) || command.Domain == DomainPolicy && erasurepolicy.IsExecutionAction(command.Action) {
+		return Change{}, ErrForbidden
+	}
+	if IsVendorPromotionReview(command) || IsVendorBankReplacement(command) || IsVendorBoostRatePublication(command) || IsCarrierConsignmentApproval(command) {
+		return Change{}, ErrForbidden
+	}
+	if !validPrincipal(principal) || !validCommand(command) {
 		service.record(principal, command, "DENIED", "CAPABILITY_OR_INPUT_INVALID")
 		return Change{}, ErrForbidden
 	}
@@ -61,6 +72,17 @@ func (service *Service) Submit(principal Principal, command Command) (Change, er
 		status = StatusPending
 	}
 	value := Change{ID: "change-" + hex.EncodeToString(digest[:8]), Revision: 1, TenantID: principal.TenantID, Country: principal.Country, Command: cloneCommand(command), Risk: risk, Status: status, RequestedBy: principal.SubjectID, CreatedAt: now, UpdatedAt: now}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var err error
+	principal, err = service.authz.check(ctx, "SUBMIT", principal, value)
+	if err != nil {
+		return Change{}, err
+	}
+	if !principal.Capabilities[capability(command.Domain)] {
+		service.record(principal, command, "DENIED", "CAPABILITY_OR_INPUT_INVALID")
+		return Change{}, ErrForbidden
+	}
 	service.mu.Lock()
 	if existing, exists := service.changes[value.ID]; exists {
 		service.mu.Unlock()
@@ -68,6 +90,10 @@ func (service *Service) Submit(principal Principal, command Command) (Change, er
 	}
 	service.mu.Unlock()
 	if status == StatusExecuted && service.executor != nil {
+		principal, err = service.authz.check(ctx, "DISPATCH", principal, value)
+		if err != nil {
+			return Change{}, err
+		}
 		if err := service.executor.Execute(principal, cloneChange(value)); err != nil {
 			service.record(principal, command, "FAILED", "DOMAIN_EXECUTION_FAILED")
 			return Change{}, ErrExecutionFailed
@@ -94,6 +120,14 @@ func (service *Service) Approve(principal Principal, changeID string, expectedRe
 		service.mu.Unlock()
 		return Change{}, ErrChangeNotFound
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var err error
+	principal, err = service.authz.check(ctx, "APPROVE", principal, value)
+	if err != nil {
+		service.mu.Unlock()
+		return Change{}, err
+	}
 	if !principal.Capabilities[capability(value.Command.Domain)] {
 		service.mu.Unlock()
 		return Change{}, ErrForbidden
@@ -112,6 +146,10 @@ func (service *Service) Approve(principal Principal, changeID string, expectedRe
 	}
 	service.mu.Unlock()
 	if service.executor != nil {
+		principal, err = service.authz.check(ctx, "DISPATCH", principal, value)
+		if err != nil {
+			return Change{}, err
+		}
 		if err := service.executor.Execute(principal, cloneChange(value)); err != nil {
 			service.record(principal, value.Command, "FAILED", "DOMAIN_EXECUTION_FAILED")
 			return Change{}, ErrExecutionFailed
@@ -140,6 +178,13 @@ func (service *Service) Reject(principal Principal, changeID string, expectedRev
 	if !exists || value.TenantID != principal.TenantID || value.Country != principal.Country {
 		return Change{}, ErrChangeNotFound
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var err error
+	principal, err = service.authz.check(ctx, "REJECT", principal, value)
+	if err != nil {
+		return Change{}, err
+	}
 	if !principal.Capabilities[capability(value.Command.Domain)] {
 		return Change{}, ErrForbidden
 	}
@@ -162,11 +207,24 @@ func (service *Service) List(principal Principal) ([]Change, error) {
 	if !validPrincipal(principal) {
 		return nil, ErrForbidden
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var err error
+	principal, err = service.authz.check(ctx, "LIST", principal, Change{})
+	if err != nil {
+		return nil, err
+	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	result := []Change{}
 	for _, value := range service.changes {
 		if value.TenantID == principal.TenantID && value.Country == principal.Country && principal.Capabilities[capability(value.Command.Domain)] {
+			if _, e := service.authz.check(ctx, "READ", principal, value); e != nil {
+				if e == ErrForbidden {
+					continue
+				}
+				return nil, e
+			}
 			result = append(result, cloneChange(value))
 		}
 	}
@@ -180,7 +238,17 @@ func (service *Service) List(principal Principal) ([]Change, error) {
 }
 
 func (service *Service) Audit(principal Principal) ([]AuditEvent, error) {
-	if !validPrincipal(principal) || !principal.Capabilities[CapabilityReporting] {
+	if !validPrincipal(principal) {
+		return nil, ErrForbidden
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var err error
+	principal, err = service.authz.check(ctx, "AUDIT", principal, Change{})
+	if err != nil {
+		return nil, err
+	}
+	if !principal.Capabilities[CapabilityReporting] {
 		return nil, ErrForbidden
 	}
 	service.mu.Lock()
@@ -236,13 +304,19 @@ func validCommand(value Command) bool {
 }
 
 func validAction(domain Domain, action string) bool {
+	if domain == DomainPolicy && action == ActionReplaceVendorBank {
+		return true
+	}
+	if domain == DomainPolicy && (erasurepolicy.IsAction(action) || IsAdCashReconciliation(Command{Domain: domain, Action: action})) {
+		return true
+	}
 	allowed := map[Domain]map[string]bool{
 		DomainCatalog: {
 			ActionCatalogUpsert: true, ActionCatalogPublish: true, ActionCatalogUnpublish: true,
 			ActionCatalogApprove: true, ActionCatalogReject: true,
 		},
 		DomainOrder: {
-			ActionOrderCancel: true, ActionOrderOverride: true, ActionOrderRefundApprove: true,
+			ActionOrderCancel: true, ActionOrderOverride: true, ActionOrderRefundApprove: true, ActionApproveCarrierConsignment: true,
 		},
 		DomainPayment: {
 			ActionPaymentRefund: true, ActionPaymentReconcile: true, ActionPaymentCODCollect: true,
@@ -252,12 +326,14 @@ func validAction(domain Domain, action string) bool {
 		},
 		DomainCampaign: {
 			ActionCampaignUpsert: true, ActionCampaignActivate: true, ActionCampaignPause: true,
+			ActionVendorPromotionApprove: true, ActionVendorPromotionReject: true, ActionPublishVendorBoostRate: true,
 		},
 		DomainCMS: {
 			ActionCMSUpsert: true, ActionCMSPublish: true, ActionCMSRollback: true,
 		},
 		DomainSupport: {
-			ActionSupportUpdate: true, ActionSupportEscalate: true, ActionSupportResolve: true,
+			ActionSupportUpdate: true, ActionSupportEscalate: true, ActionSupportResolve: true, ActionPublishOrderEmailTemplate: true,
+			ActionScheduleSegmentedPush: true, ActionCancelSegmentedPush: true,
 		},
 		DomainReporting: {
 			ActionReportingExport: true,
@@ -265,11 +341,11 @@ func validAction(domain Domain, action string) bool {
 		DomainSupply:       {ActionSupplyApprove: true, ActionSupplyReject: true, ActionSupplyVisitVerify: true},
 		DomainRestaurant:   {ActionRestaurantApprove: true, ActionRestaurantSuspend: true, ActionRestaurantOverride: true},
 		DomainDispatch:     {ActionDispatchOffer: true, ActionDispatchReassign: true, ActionDispatchSuspend: true},
-		DomainSettlement:   {ActionSettlementApprove: true, ActionSettlementReconcile: true, ActionSettlementRetry: true},
-		DomainFranchise:    {ActionFranchiseAssign: true, ActionFranchiseSLA: true, ActionFranchiseCheckIn: true},
+		DomainSettlement:   {ActionSettlementApprove: true, ActionSettlementReconcile: true, ActionSettlementRetry: true, ActionSettlementCancel: true, "PUBLISH_SUPPLIER_SETTLEMENT_POLICY": true, "SET_QCOMMERCE_DISPATCH_POLICY": true},
+		DomainFranchise:    {ActionFranchiseAssign: true, ActionFranchiseSLA: true, ActionFranchiseCheckIn: true, "PUBLISH_FINANCIAL_RULES": true, "CREATE_CENTER": true, "UPDATE_CENTER_RADIUS": true, "GRANT_LICENSE": true, "REVOKE_LICENSE": true, "RECORD_PROFIT": true, "AMEND_PROFIT": true, "POST_DISTRIBUTION": true, "REVERSE_DISTRIBUTION": true, "REQUEST_PAYOUT": true, "CANCEL_PAYOUT": true, "RETRY_PAYOUT": true, "APPROVE_RETAINED_RETURN_COSTS": true, "REVOKE_RETAINED_RETURN_COSTS": true},
 		DomainContent:      {ActionContentModerate: true, ActionContentRestore: true},
-		DomainPolicy:       {ActionPolicyUpsert: true, ActionPolicyPublish: true},
-		DomainCountry:      {ActionCountryUpdate: true},
+		DomainPolicy:       {ActionPolicyUpsert: true, ActionPolicyPublish: true, "PUBLISH_REGISTRATION_REWARD_POLICY": true, "PUBLISH_AD_PLACEMENT": true, "SET_SOCIAL_REWARD_POLICY": true, "SET_PERMISSION": true, "SET_ADMIN_ROLES": true, "REGISTER_PARTICIPANT": true, "UPDATE_PARTICIPANT": true, "SET_PARTICIPANT_STATUS": true, "CREATE_AUDIENCE": true, "UPDATE_AUDIENCE": true, "DEACTIVATE_AUDIENCE": true, "SET_AUDIENCE_MEMBERS": true, "RECOMPUTE_AUDIENCE": true},
+		DomainCountry:      {"CREATE_CLASSIFIED_AREA": true, "UPDATE_CLASSIFIED_AREA": true, "ASSIGN_CLASSIFIED_DISTRICT": true, ActionCountryUpdate: true, "CREATE_GEOGRAPHY": true, "UPDATE_GEOGRAPHY": true, "REPARENT_GEOGRAPHY": true, "CREATE_REPORTING_NODE": true, "UPDATE_REPORTING_NODE": true, "REPARENT_REPORTING_NODE": true, "ASSIGN_REPORTING_MEMBER": true, "END_REPORTING_MEMBER": true, "SET_VENDOR_REACH": true, "REVOKE_VENDOR_REACH": true, "ATTEST_DELIVERY_LOCATION": true, "REVOKE_DELIVERY_LOCATION": true, "SET_FACILITY": true, "RECEIVE_FACILITY_STOCK": true, "TRANSFER_FACILITY_STOCK": true, "RECONCILE_FACILITY_STOCK": true},
 		DomainEmergency:    {ActionEmergencyEscalate: true, ActionEmergencySLA: true},
 		DomainIntelligence: {ActionIntelligencePublish: true, ActionIntelligenceDismiss: true},
 	}
@@ -307,7 +383,22 @@ func safeID(value string) bool {
 func safeReason(value string) bool {
 	return len(value) >= 8 && len(value) <= 500 && strings.TrimSpace(value) == value
 }
-func cloneCommand(value Command) Command { value.Payload = cloneMap(value.Payload); return value }
+
+// HasExactPayloadNumbers identifies commands with typed scalar terms whose
+// original integer encoding must survive authorization and storage.
+func (value Command) HasExactPayloadNumbers() bool {
+	return IsVendorBankReplacement(value) || IsVendorBoostRatePublication(value) || IsCarrierConsignmentApproval(value) || IsSegmentedPush(value) ||
+		value.Domain == DomainPolicy && (value.Action == erasurepolicy.RecoverBoundDeliverySignatures || value.Action == erasurepolicy.RecoverBoundDeliveryPhotos)
+}
+
+func cloneCommand(value Command) Command {
+	if value.HasExactPayloadNumbers() {
+		value.Payload = maps.Clone(value.Payload)
+	} else {
+		value.Payload = cloneMap(value.Payload)
+	}
+	return value
+}
 func cloneMap(value map[string]any) map[string]any {
 	encoded, _ := json.Marshal(value)
 	var result map[string]any

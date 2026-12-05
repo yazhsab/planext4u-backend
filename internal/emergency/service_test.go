@@ -120,6 +120,13 @@ func TestBEP5009RequesterAndAssignedResponderCanCommunicate(t *testing.T) {
 	if err != nil || len(messages) != 2 || messages[1].SenderID != responder.Subject {
 		t.Fatalf("messages=%#v err=%v", messages, err)
 	}
+	other := emergencyActorFor("responder-unassigned-001", "EMERGENCY_RESPONDER", true)
+	if _, err := service.Messages(other, created.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unassigned responder read private communications: %v", err)
+	}
+	if _, _, err := service.SendMessage(other, "emergency-unassigned-message01", created.ID, MessageRequest{Body: "Unassigned"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("unassigned responder sent message: %v", err)
+	}
 }
 
 func emergencyActorFor(subject, role string, mfa bool) Actor {

@@ -310,7 +310,7 @@ func TestBEVSlicePhase4ServiceHoldWalletBookingAndCompensation(t *testing.T) {
 		ID string `json:"id"`
 	}
 	decodeVerticalJSON(t, hold, &holdPayload)
-	createdBody, _ := json.Marshal(map[string]string{"hold_id": holdPayload.ID, "payment_method": "WALLET"})
+	createdBody, _ := json.Marshal(map[string]string{"hold_id": holdPayload.ID, "address_id": "address-home-001", "payment_method": "WALLET"})
 	created := verticalRequestWithHeaders(t, client, http.MethodPost, server.URL+"/v1/service-bookings", string(createdBody), authPayload.Tokens.AccessToken, map[string]string{"Idempotency-Key": "idem-phase4-booking-001"})
 	assertVerticalResponse(t, created, http.StatusCreated, `"status":"REQUESTED"`, `"amount_minor":5000`, `"method":"WALLET"`, `"RESCHEDULE"`)
 	if created.Header.Get("ETag") != `"1"` {

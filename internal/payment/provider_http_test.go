@@ -90,6 +90,11 @@ func TestRazorpayProviderCreatesServerOwnedOrderAndPublicHandoff(t *testing.T) {
 	if err != nil || refunded.Status != StatusRefundSubmitted || refunded.ProviderRefundReference != "rfnd_provider_001" {
 		t.Fatalf("refund = %#v err=%v", refunded, err)
 	}
+	refundBody := mustJSON(t, map[string]any{"event": "refund.processed", "payload": map[string]any{"refund": map[string]any{"entity": map[string]any{"id": "rfnd_provider_001", "payment_id": "pay_provider_001", "status": "processed", "amount": 4785, "currency": "INR"}}}})
+	confirmed, replay, err := service.HandleProviderWebhook(MethodRazorpay, Sign(webhookSecret, refundBody), "native-refund-no-notes-001", refundBody)
+	if err != nil || replay || confirmed.ID != created.ID || confirmed.Status != StatusRefunded {
+		t.Fatalf("native refund without copied notes = %#v replay=%v err=%v", confirmed, replay, err)
+	}
 }
 
 func TestPaystackProviderAndNativeSHA512Webhook(t *testing.T) {
@@ -157,6 +162,30 @@ func TestPaystackProviderAndNativeSHA512Webhook(t *testing.T) {
 	refunded, err := service.RequestRefundWithProvider(context.Background(), scope, created.ID, Money{AmountMinor: 125000, Currency: "NGN"}, "Partial returned line")
 	if err != nil || refunded.Status != StatusRefundSubmitted || refunded.ProviderRefundReference != "paystack-refund-765432" {
 		t.Fatalf("refund = %#v err=%v", refunded, err)
+	}
+	refundBody := mustJSON(t, map[string]any{"event": "refund.processed", "data": map[string]any{"id": 765432, "status": "processed", "deducted_amount": 125000, "currency": "NGN", "transaction": map[string]any{"id": 987654, "reference": created.ProviderReference, "currency": "NGN"}}})
+	mac = hmac.New(sha512.New, webhookSecret)
+	_, _ = mac.Write(refundBody)
+	confirmed, replay, err := service.HandleProviderWebhook(MethodPaystack, hex.EncodeToString(mac.Sum(nil)), "", refundBody)
+	if err != nil || replay || confirmed.ID != created.ID || confirmed.Status != StatusRefunded {
+		t.Fatalf("native nested refund without metadata = %#v replay=%v err=%v", confirmed, replay, err)
+	}
+}
+
+func TestNativeRefundRejectsConflictingParentBindings(t *testing.T) {
+	t.Parallel()
+	for _, data := range []map[string]any{
+		{"reference": "parent-order-001", "transaction": map[string]any{"id": 1234, "reference": "different-order-001"}},
+		{"metadata": map[string]string{"planext4u_payment_id": "payment-one-001"}, "transaction": map[string]any{"id": 1234, "reference": "parent-order-001", "metadata": map[string]string{"planext4u_payment_id": "payment-two-001"}}},
+		{"transaction": map[string]any{"id": "not-a-number", "reference": "parent-order-001"}},
+		{"transaction": map[string]any{"id": 0, "reference": "parent-order-001"}},
+		{"transaction": map[string]any{"id": 1234, "reference": "parent-order-001", "currency": "INR"}},
+		{"transaction": map[string]any{}},
+	} {
+		data["id"], data["amount"], data["currency"] = 765432, 100, "NGN"
+		if _, err := normalizePaystackEvent(mustJSON(t, map[string]any{"event": "refund.processed", "data": data})); err == nil {
+			t.Errorf("accepted conflicting or unbound native refund: %#v", data)
+		}
 	}
 }
 

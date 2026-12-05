@@ -1,0 +1,12 @@
+SET ROLE planext4u_fulfillment_owner;
+DROP VIEW fulfillment.payout_provider_reference_registry;
+REVOKE SELECT ON fulfillment.ledger_entries,fulfillment.payouts,fulfillment.payout_entry_claims,fulfillment.rider_profiles FROM planext4u_admin_runtime;
+REVOKE DELETE ON fulfillment.payout_entry_claims FROM planext4u_admin_runtime;
+REVOKE UPDATE(revision,status,first_approver_identity_id,second_approver_identity_id,provider_reference,attempt_count,updated_at) ON fulfillment.payouts FROM planext4u_admin_runtime;
+DROP TABLE fulfillment.settlement_payout_anomalies,fulfillment.settlement_payout_commands,fulfillment.settlement_payout_receipts,fulfillment.settlement_payout_transfers;
+ALTER TABLE fulfillment.payouts DROP CONSTRAINT settlement_payout_scope_amount;
+DROP TABLE fulfillment.rider_earning_terms;
+DROP INDEX fulfillment.settlement_canonical_earning;
+ALTER TABLE fulfillment.ledger_entries DROP COLUMN source_fingerprint,DROP COLUMN source_snapshot,DROP COLUMN source_kind;
+GRANT UPDATE,DELETE ON fulfillment.ledger_entries TO planext4u_fulfillment_runtime;
+RESET ROLE;

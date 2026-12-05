@@ -15,7 +15,13 @@ const checkoutConfigurationTimeout = 5 * time.Second
 // PostgresConfigurationProvider reads only active, published checkout rules.
 // Administrative writes use the same tables, so changes become visible to
 // subsequent quote and address operations without a process restart.
-type PostgresConfigurationProvider struct{ pool *pgxpool.Pool }
+type PostgresConfigurationProvider struct {
+	pool               *pgxpool.Pool
+	governedPromotions bool
+}
+
+// UseGovernedPromotions is startup-only after paired reader readiness.
+func (p *PostgresConfigurationProvider) UseGovernedPromotions() { p.governedPromotions = true }
 
 func NewPostgresConfigurationProvider(pool *pgxpool.Pool) (*PostgresConfigurationProvider, error) {
 	if pool == nil {
@@ -25,6 +31,11 @@ func NewPostgresConfigurationProvider(pool *pgxpool.Pool) (*PostgresConfiguratio
 }
 
 func (provider *PostgresConfigurationProvider) Ready(ctx context.Context) error {
+	if !provider.governedPromotions {
+		if err := provider.legacyPromotionReady(ctx); err != nil {
+			return err
+		}
+	}
 	var ready bool
 	if err := provider.pool.QueryRow(ctx, `
 		SELECT to_regclass('commerce.pricing_policies') IS NOT NULL
@@ -45,6 +56,11 @@ func (provider *PostgresConfigurationProvider) Configuration(parent context.Cont
 	}
 	ctx, cancel := context.WithTimeout(parent, checkoutConfigurationTimeout)
 	defer cancel()
+	if !provider.governedPromotions {
+		if err := provider.legacyPromotionReady(ctx); err != nil {
+			return Configuration{}, err
+		}
+	}
 	result := Configuration{}
 
 	rows, err := provider.pool.Query(ctx, `
@@ -98,29 +114,31 @@ func (provider *PostgresConfigurationProvider) Configuration(parent context.Cont
 	}
 	rows.Close()
 
-	rows, err = provider.pool.Query(ctx, `
+	if !provider.governedPromotions {
+		rows, err = provider.pool.Query(ctx, `
 		SELECT code,minimum_subtotal_minor,discount_basis_points,maximum_discount_minor,starts_at,ends_at
 		FROM commerce.promotions
 		WHERE tenant_id=$1 AND country=$2 AND active
 		ORDER BY code`, scope.TenantID, scope.Country)
-	if err != nil {
-		return Configuration{}, fmt.Errorf("load checkout promotions: %w", err)
-	}
-	for rows.Next() {
-		var value Promotion
-		if err := rows.Scan(&value.Code, &value.MinimumSubtotal, &value.DiscountBasisPts, &value.MaximumDiscount, &value.StartsAt, &value.EndsAt); err != nil {
-			rows.Close()
-			return Configuration{}, fmt.Errorf("scan checkout promotion: %w", err)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("load checkout promotions: %w", err)
 		}
-		value.Country = scope.Country
-		result.Promotions = append(result.Promotions, value)
-	}
-	if err := rows.Err(); err != nil {
+		for rows.Next() {
+			var value Promotion
+			if err := rows.Scan(&value.Code, &value.MinimumSubtotal, &value.DiscountBasisPts, &value.MaximumDiscount, &value.StartsAt, &value.EndsAt); err != nil {
+				rows.Close()
+				return Configuration{}, fmt.Errorf("scan checkout promotion: %w", err)
+			}
+			value.Country = scope.Country
+			result.Promotions = append(result.Promotions, value)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return Configuration{}, fmt.Errorf("iterate checkout promotions: %w", err)
+		}
 		rows.Close()
-		return Configuration{}, fmt.Errorf("iterate checkout promotions: %w", err)
-	}
-	rows.Close()
 
+	}
 	rows, err = provider.pool.Query(ctx, `
 		SELECT postal_code,locality FROM commerce.postal_zones
 		WHERE tenant_id=$1 AND country=$2 AND active

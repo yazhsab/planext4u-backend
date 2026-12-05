@@ -1,0 +1,22 @@
+SET ROLE planext4u_identity_owner;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM identity.registration_reward_completions) THEN RAISE EXCEPTION 'authorized registration completions require roll-forward recovery';END IF;END $$;
+DROP FUNCTION identity.registration_reward_devices_distinct(text,text,text,text,text);
+DROP FUNCTION identity.social_messaging_allowed(text,text,text);
+DROP VIEW identity.registration_reward_completion_authority;
+DROP VIEW identity.registration_reward_consent_authority;
+DROP VIEW identity.registration_reward_session_authority;
+DROP VIEW identity.registration_reward_subject_authority;
+DROP TRIGGER registration_reward_first_session ON identity.sessions;
+DROP FUNCTION identity.record_registration_reward_source();
+DROP TRIGGER registration_reward_session_mutation ON identity.sessions;
+DROP TRIGGER registration_reward_session_insert ON identity.sessions;
+DROP TRIGGER registration_reward_deletion_mutation ON identity.account_deletion_requests;
+DROP TRIGGER registration_reward_consent_mutation ON identity.consent_evidence;
+DROP TRIGGER registration_reward_role_mutation ON identity.identity_roles;
+DROP TRIGGER registration_reward_profile_mutation ON identity.profiles;
+DROP TRIGGER registration_reward_identity_mutation ON identity.identities;
+DROP FUNCTION identity.lock_registration_reward_mutation();
+DROP TABLE identity.registration_reward_completions;
+DROP TABLE identity.registration_reward_registrations;
+-- Retain additive mandatory-consent evidence on rollback; no recorded consent is erased.
+RESET ROLE;

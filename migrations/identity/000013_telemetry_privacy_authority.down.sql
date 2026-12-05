@@ -1,0 +1,12 @@
+SET ROLE planext4u_identity_owner;
+DROP TRIGGER telemetry_role_mutation ON identity.identity_roles;
+DROP TRIGGER telemetry_identity_mutation ON identity.identities;
+DROP TRIGGER telemetry_deletion_mutation ON identity.account_deletion_requests;
+DROP TRIGGER telemetry_consent_mutation ON identity.consent_evidence;
+DROP TRIGGER telemetry_session_mutation ON identity.sessions;
+DROP FUNCTION identity.lock_telemetry_privacy_mutation();
+DROP FUNCTION identity.telemetry_event_authorized(text,text,text,text,text,bigint,timestamptz);
+DROP FUNCTION identity.telemetry_session_is_current(text,text,text,text,text,timestamptz);
+DROP FUNCTION identity.telemetry_device_is_current(text,text,text,text,timestamptz);
+DROP VIEW identity.telemetry_subject_authority;
+RESET ROLE;

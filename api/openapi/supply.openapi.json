@@ -37,6 +37,83 @@
       }
     },
     "schemas": {
+      "CancelVendorBankReplacementRequest": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "VendorBankReplacementInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_application_revision",
+          "replacement_bank_reference"
+        ],
+        "properties": {
+          "expected_application_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "replacement_bank_reference": {
+            "type": "string",
+            "pattern": "^bankref_[a-f0-9]{32}$",
+            "x-planext4u-sensitive": true
+          }
+        }
+      },
+      "VendorBankReplacementProposal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "expected_application_revision",
+          "status",
+          "candidate_last4",
+          "verification_session_id",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expected_application_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING_APPROVAL",
+              "CANCELLED",
+              "APPLIED"
+            ]
+          },
+          "candidate_last4": {
+            "type": "string",
+            "pattern": "^[0-9]{4}$"
+          },
+          "verification_session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "applied_application_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
       "ApplicationStatus": {
         "enum": [
           "REGISTERED",
@@ -180,6 +257,116 @@
         ],
         "type": "object"
       },
+      "BoostPlacementPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next_cursor": {
+            "maxLength": 64,
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "placements": {
+            "items": {
+              "maxLength": 64,
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "promotion_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "promotion_revision": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "promotion_id",
+          "promotion_revision",
+          "placements"
+        ],
+        "type": "object"
+      },
+      "BoostPlacementQuote": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "description": "True when an explicit current rate matches this approved proposal and its planning budget.",
+            "type": "boolean"
+          },
+          "placement_code": {
+            "maxLength": 64,
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "promotion_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "promotion_revision": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "terms": {
+            "$ref": "#/components/schemas/BoostPlacementTerms"
+          }
+        },
+        "required": [
+          "promotion_id",
+          "promotion_revision",
+          "placement_code",
+          "available"
+        ],
+        "type": "object"
+      },
+      "BoostPlacementTerms": {
+        "additionalProperties": false,
+        "properties": {
+          "ends_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "rate_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "rate_revision": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "valid_until": {
+            "description": "Exclusive expiry of these observed terms. A later operation must recheck the current rate and authorities.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rate_id",
+          "rate_revision",
+          "price",
+          "starts_at",
+          "ends_at",
+          "valid_until"
+        ],
+        "type": "object"
+      },
       "Money": {
         "additionalProperties": false,
         "properties": {
@@ -243,6 +430,26 @@
           "status",
           "title",
           "vendor_id"
+        ],
+        "type": "object"
+      },
+      "PromotionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Promotion"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "next_cursor": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -885,6 +1092,411 @@
           "reason"
         ],
         "type": "object"
+      },
+      "HostedBankAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reference",
+          "holder_name",
+          "last4",
+          "ifsc"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string",
+            "pattern": "^bankref_[a-f0-9]{32}$",
+            "x-planext4u-sensitive": true
+          },
+          "holder_name": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120,
+            "x-planext4u-sensitive": true
+          },
+          "last4": {
+            "type": "string",
+            "pattern": "^[0-9]{4}$"
+          },
+          "ifsc": {
+            "type": "string",
+            "pattern": "^[A-Z]{4}0[A-Z0-9]{6}$"
+          }
+        }
+      },
+      "HostedBankSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status",
+          "expected_holder_name",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "CREATING",
+              "PENDING",
+              "VERIFIED",
+              "REJECTED",
+              "EXPIRED"
+            ]
+          },
+          "expected_holder_name": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120,
+            "x-planext4u-sensitive": true
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "continue_url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://",
+            "x-planext4u-sensitive": true
+          },
+          "account": {
+            "$ref": "#/components/schemas/HostedBankAccount"
+          }
+        }
+      },
+      "StartHostedBankRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "holder_name"
+        ],
+        "properties": {
+          "holder_name": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120,
+            "x-planext4u-sensitive": true
+          }
+        }
+      },
+      "RefreshHostedBankRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "VendorQueueItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "revision",
+          "status",
+          "title",
+          "customer_label",
+          "total",
+          "allowed_actions",
+          "updated_at",
+          "lines"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "PRODUCT",
+              "FOOD",
+              "SERVICE"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "customer_label": {
+            "type": "string",
+            "description": "Generic label; no customer identity or contact data."
+          },
+          "total": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "allowed_actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VendorQueueLine"
+            }
+          },
+          "service_address": {
+            "$ref": "#/components/schemas/ServiceAddress"
+          },
+          "shipment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "refund_state": {
+            "type": "string"
+          },
+          "carrier_shipping": {
+            "type": "boolean",
+            "description": "Carrier handoff discovery is enabled for this ready Product."
+          }
+        }
+      },
+      "VendorQueuePage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/VendorQueueItem"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      },
+      "VendorQueueCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACCEPTED",
+              "REJECTED",
+              "PACKING",
+              "READY_FOR_HANDOVER",
+              "PREPARING",
+              "READY",
+              "DECLINED",
+              "PROVIDER_EN_ROUTE",
+              "ARRIVED",
+              "START_OTP_REQUIRED",
+              "COMPLETION_EVIDENCE_REQUIRED",
+              "START",
+              "COMPLETE_WITH_EVIDENCE"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 500,
+            "description": "Required for rejection/decline. At least 8 characters for FOOD rejection; at least 3 for PRODUCT rejection and SERVICE decline."
+          },
+          "otp": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "x-planext4u-sensitive": true
+          },
+          "photo_asset_id": {
+            "type": "string",
+            "format": "uuid",
+            "x-planext4u-sensitive": true
+          },
+          "shipment_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "VendorQueueLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "quantity",
+          "options"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "variant": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 240
+          }
+        },
+        "description": "Only the authenticated vendor\u2019s immutable order lines. Preparation notes belong to this restaurant order."
+      },
+      "ServiceAddress": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "address_id",
+          "revision",
+          "label",
+          "line1",
+          "postal_code",
+          "locality",
+          "country"
+        ],
+        "properties": {
+          "address_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "label": {
+            "type": "string"
+          },
+          "line1": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "line2": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "locality": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}$"
+          },
+          "latitude": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90,
+            "x-planext4u-sensitive": true
+          },
+          "longitude": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180,
+            "x-planext4u-sensitive": true
+          }
+        },
+        "description": "Immutable snapshot of an active customer-owned saved address at booking creation. Provider disclosure is limited to accepted active service states."
+      },
+      "VendorCarrierHandoff": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approval_id",
+          "expires_at"
+        ],
+        "properties": {
+          "approval_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "bound_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "VendorCarrierBindingCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approval_id"
+        ],
+        "properties": {
+          "approval_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shipment_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "VendorCarrierBindingReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "binding_id",
+          "state",
+          "updated_at"
+        ],
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "BOUND"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "securitySchemes": {
@@ -901,6 +1513,101 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/vendor/bank-replacement-requests": {
+      "post": {
+        "operationId": "submitVendorBankReplacement",
+        "description": "Submit the exact newly verified payout account for independent review. Only the authenticated vendor can submit a request for their approved application.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorBankReplacementInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Masked, owner-scoped proposal metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorBankReplacementProposal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vendor/bank-replacement-requests/current": {
+      "get": {
+        "operationId": "getCurrentVendorBankReplacement",
+        "responses": {
+          "200": {
+            "description": "Masked, owner-scoped proposal metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorBankReplacementProposal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No proposal exists in the current vendor scope, or the workflow is unavailable."
+          }
+        }
+      }
+    },
+    "/v1/vendor/bank-replacement-requests/{request_id}/cancel": {
+      "post": {
+        "operationId": "cancelVendorBankReplacement",
+        "description": "The authenticated vendor can withdraw their exact pending proposal.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelVendorBankReplacementRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Masked, owner-scoped proposal metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorBankReplacementProposal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/vendor/application": {
       "get": {
         "operationId": "getVendorApplication",
@@ -1433,6 +2140,93 @@
       }
     },
     "/v1/vendor/promotions": {
+      "get": {
+        "description": "List saved promotions scoped to the authenticated vendor and selected country, including planning review outcomes.",
+        "operationId": "listVendorPromotions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque last ID from the previous page in the current account and country.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionPage"
+                }
+              }
+            },
+            "description": "Saved vendor promotions"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          }
+        }
+      },
       "post": {
         "operationId": "createVendorPromotion",
         "parameters": [
@@ -1464,6 +2258,410 @@
         }
       }
     },
+    "/v1/vendor/promotions/{promotion_id}": {
+      "get": {
+        "description": "Read the current revision of a promotion owned by the authenticated vendor in the selected country.",
+        "operationId": "getVendorPromotion",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "promotion_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Promotion"
+                }
+              }
+            },
+            "description": "Current saved promotion",
+            "headers": {
+              "ETag": {
+                "description": "Quoted current promotion revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          }
+        }
+      }
+    },
+    "/v1/vendor/promotions/{promotion_id}/boost-placements": {
+      "get": {
+        "description": "Discover eligible placement codes for the exact planning-approved BOOST revision owned by the current vendor. Check a current quote after choosing a placement.",
+        "operationId": "discoverVendorBoostPlacements",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "promotion_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+              "type": "string"
+            },
+            "description": "The last code from the previous page, supplied only when next_cursor is present."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoostPlacementPage"
+                }
+              }
+            },
+            "description": "Up to 20 eligible placement codes in ascending order. An empty list means no eligible placement is currently available.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          }
+        }
+      }
+    },
+    "/v1/vendor/promotions/{promotion_id}/boost-quote": {
+      "get": {
+        "description": "Read explicit fixed-package terms for the exact planning-approved BOOST revision owned by the current vendor. The selected tenant and country come from the authenticated context.",
+        "operationId": "quoteVendorBoostPlacement",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "promotion_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "placement_code",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoostPlacementQuote"
+                }
+              }
+            },
+            "description": "Informational placement quote. Terms appear only when available. This request reserves no placement and creates no charge.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          }
+        }
+      }
+    },
+    "/v1/vendor/promotions/{promotion_id}/submit": {
+      "post": {
+        "description": "Submit the selected draft revision for independently governed planning review. An exact retry returns its original receipt. Read the detail endpoint for current state. An empty body or an empty JSON object is accepted.",
+        "operationId": "submitVendorPromotionReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "promotion_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Promotion"
+                }
+              }
+            },
+            "description": "Draft submitted for planning review",
+            "headers": {
+              "ETag": {
+                "description": "Quoted current promotion revision.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Idempotency-Replayed": {
+                "description": "Present when this is the original receipt for a previously committed submission.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A structured supply error."
+          }
+        },
+        "x-planext4u-bodyless-command": true
+      }
+    },
     "/v1/vendor/work": {
       "get": {
         "operationId": "listVendorWork",
@@ -1490,7 +2688,9 @@
             },
             "description": "Work queue"
           }
-        }
+        },
+        "deprecated": true,
+        "description": "Independent work_items are retired in the production transaction runtime. Upgrade to /v1/vendor/queue; production returns 410 VENDOR_QUEUE_UPGRADE_REQUIRED."
       }
     },
     "/v1/vendor/work/{work_id}/transition": {
@@ -1529,6 +2729,376 @@
               }
             },
             "description": "Transitioned"
+          }
+        },
+        "deprecated": true,
+        "description": "Independent work_items are retired in the production transaction runtime. Upgrade to /v1/vendor/queue; production returns 410 VENDOR_QUEUE_UPGRADE_REQUIRED."
+      }
+    },
+    "/v1/vendor/bank-verifications": {
+      "post": {
+        "operationId": "startVendorBankVerification",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartHostedBankRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vendor/bank-verifications/current": {
+      "get": {
+        "operationId": "getCurrentVendorBankVerification",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vendor/bank-verifications/{session_id}/refresh": {
+      "post": {
+        "operationId": "refreshVendorBankVerification",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshHostedBankRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vendor/application/profile": {
+      "put": {
+        "operationId": "updateVendorApplicationProfile",
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterVendorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorApplication"
+                }
+              }
+            },
+            "description": "Registered"
+          }
+        }
+      }
+    },
+    "/v1/vendor/queue": {
+      "get": {
+        "operationId": "listVendorQueue",
+        "description": "Authoritative tenant/country/vendor source queue for an approved vendor. Active view is the default; history and all are explicitly paginated. Never includes customer identifiers, contact data or service start codes. Multi-merchant product records show own-line totals without aggregate mutation actions.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "history",
+                "all"
+              ],
+              "default": "active"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorQueuePage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vendor/queue/{kind}/{id}/transition": {
+      "post": {
+        "operationId": "transitionVendorQueue",
+        "description": "Revisioned source lifecycle command. Rejection requires a reason. START requires a customer-supplied service OTP. COMPLETE_WITH_EVIDENCE requires a provider-owned READY SERVICE_COMPLETION image bound to this booking. Vendor cannot mark delivery/customer confirmation/refund complete.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]*\"$"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "PRODUCT",
+                "FOOD",
+                "SERVICE"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorQueueCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated authoritative queue item; a replay returns the original response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorQueueItem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vendor/queue/PRODUCT/{id}/carrier": {
+      "get": {
+        "operationId": "readVendorCarrierHandoff",
+        "description": "Read the current approved carrier handoff or recover a committed binding for this exact order and optional merchant shipment. Only opaque IDs and timestamps are returned.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]*\"$"
+            }
+          },
+          {
+            "name": "shipment_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current approval or committed binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorCarrierHandoff"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A current Vendor role is required"
+          },
+          "404": {
+            "description": "No exact handoff is available in this vendor scope"
+          },
+          "422": {
+            "description": "Invalid order, revision, shipment, or command"
+          },
+          "503": {
+            "description": "Carrier source is temporarily unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "bindVendorCarrierHandoff",
+        "description": "Bind the separately approved exact Product shipment. An exact replay returns the original binding.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]*\"$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorCarrierBindingCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed or replayed binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorCarrierBindingReceipt"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A current Vendor role is required"
+          },
+          "404": {
+            "description": "No exact handoff is available in this vendor scope"
+          },
+          "422": {
+            "description": "Invalid order, revision, shipment, or command"
+          },
+          "503": {
+            "description": "Carrier source is temporarily unavailable"
+          },
+          "409": {
+            "description": "The binding conflicts with current order custody"
           }
         }
       }

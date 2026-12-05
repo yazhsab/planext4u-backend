@@ -3,6 +3,7 @@ package checkout
 import (
 	"context"
 	"fmt"
+	"github.com/yazhsab/planext4u-backend/internal/financial"
 )
 
 type CommercialRuleSource string
@@ -119,6 +120,21 @@ func (resolver *StaticCommercialTermsResolver) Resolve(_ context.Context, scope 
 }
 
 func validCommercialPolicy(policy CommercialTermsPolicy) bool {
+	if policy.Version == financial.Version {
+		if !financial.ValidRedemptionTerms(policy.DefaultVendorTier, policy.DefaultWalletBasisPoints) {
+			return false
+		}
+		for _, r := range policy.Vendors {
+			if !financial.ValidRedemptionTerms(r.VendorTier, r.WalletRedemptionBasisPoints) {
+				return false
+			}
+		}
+		for _, r := range policy.Products {
+			if !financial.ValidRedemptionTerms(r.VendorTier, r.WalletRedemptionBasisPoints) {
+				return false
+			}
+		}
+	}
 	if !safeID(policy.TenantID) || len(policy.Country) != 2 || !safeID(policy.Version) || !safeID(policy.DefaultVendorTier) ||
 		!validBasisPoints(policy.DefaultCommissionBasisPoints) || !validBasisPoints(policy.DefaultWalletBasisPoints) {
 		return false

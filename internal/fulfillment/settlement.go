@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/yazhsab/planext4u-backend/internal/financial"
 	"github.com/yazhsab/planext4u-backend/internal/order"
 )
 
@@ -54,8 +55,8 @@ func (service *Service) SeedOrderSettlement(actor Actor, accountID, referenceID,
 	if grossMinor <= 0 || commissionMinor < 0 || commissionMinor > grossMinor {
 		return LedgerEntry{}, ErrInvalidRequest
 	}
-	taxMinor, ok := settlementBasisPoints(commissionMinor, service.configuration.TaxBasisPoints)
-	if !ok {
+	taxMinor, taxErr := financial.SupplierWithholding(snapshot.CommercialPolicyVersion, commissionMinor, service.configuration.TaxBasisPoints)
+	if taxErr != nil {
 		return LedgerEntry{}, ErrInvalidRequest
 	}
 	return service.seedSettlementAmounts(actor, accountID, referenceID, kind, Money{AmountMinor: grossMinor, Currency: currency}, commissionMinor, taxMinor, "order:"+snapshot.PricingPolicyVersion+":"+snapshot.CommercialPolicyVersion)
@@ -204,6 +205,9 @@ func (service *Service) ApprovePayout(actor Actor, key, payoutID string, revisio
 }
 
 func (service *Service) ExecutePayout(actor Actor, key, payoutID string, revision int64, providerReference string, success bool) (Payout, bool, error) {
+	// Nonproduction memory fixtures retain their scripted outcome adapter for
+	// old unit scenarios. The HTTP route rejects it, and PostgreSQL never calls
+	// it; real cash outcomes are owned only by authenticated provider receipts.
 	if !validActor(actor) || !hasAnyRole(actor, "PAYOUT_WORKER", "FINANCE") || !validKey(key) || !safeID(providerReference) {
 		return Payout{}, false, ErrForbidden
 	}

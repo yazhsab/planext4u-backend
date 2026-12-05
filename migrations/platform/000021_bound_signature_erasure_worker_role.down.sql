@@ -1,0 +1,1 @@
+DROP ROLE IF EXISTS planext4u_media_bound_erasure_runtime;

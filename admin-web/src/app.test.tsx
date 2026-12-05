@@ -182,6 +182,179 @@ describe("administrator application", () => {
     await waitFor(() => { expect(fetchMock.mock.calls.some(([input]) => requestURL(input).includes("from=2026-08-01"))).toBe(true); });
   });
 
+  it("previews order confirmation text and reuses the exact draft request after a failure", async () => {
+    const submissions: {correlation: string | null; payload: string | null}[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      if (input.includes("/support/order-email-templates")) return Promise.resolve(Response.json({active_version: 0, items: []}));
+      if (input.endsWith("/operations") && init?.method === "POST") {
+        const payload = typeof init.body === "string" ? init.body : null;
+        submissions.push({correlation: new Headers(init.headers).get("X-Correlation-ID"), payload});
+        if (submissions.length === 1) return Promise.resolve(problem(503, "TEMPORARY", "Try again shortly."));
+        return Promise.resolve(Response.json({...operationPage.changes[0], status: "PENDING_APPROVAL"}));
+      }
+      return Promise.resolve(Response.json({...adminSession, selected_country: "IN",
+        capabilities: [...adminSession.capabilities, "admin.support.manage"],
+        navigation: [...adminSession.navigation, {id:"email-templates", label:"Email templates",
+          path:"/support/email-templates", capability:"admin.support.manage"}]}));
+    }));
+    renderApp("/support/email-templates");
+    const user = userEvent.setup();
+    expect(await screen.findByRole("heading", {name: "No template approved in Admin"})).toBeVisible();
+    await user.type(screen.getByLabelText("Subject", {selector:"input"}), "Order confirmation");
+    const message = screen.getByLabelText("Message", {selector:"textarea"});
+    fireEvent.change(message, {target:{value:"Order {{order_id}} was placed."}});
+    expect(screen.getByText("Order 00000000-0000-4000-8000-000000000001 was placed.")).toBeVisible();
+    await user.type(screen.getByLabelText("Approval reason"), "Review the updated wording");
+    const request = screen.getByRole("button", {name:"Request independent approval"});
+    await user.click(request);
+    expect(await screen.findByText("Try again shortly.")).toBeVisible();
+    await user.click(request);
+    expect(await screen.findByText("Submitted for independent approval.")).toBeVisible();
+    expect(submissions).toHaveLength(2);
+    expect(submissions[0]).toEqual(submissions[1]);
+    expect(submissions[0]?.payload).toContain('"expected_active_version":0');
+  });
+
+  it("pages published templates and lets an eligible operator reuse a version as a draft", async () => {
+    const requests: string[] = [];
+    const version = (value: number) => ({
+      version: value, subject: `Confirmation version ${String(value)}`, body: "Your order {{order_id}} is confirmed.",
+      change_id: `change-${"b".repeat(64)}`, published_at: "2026-12-02T06:00:00Z",
+    });
+    stubFetch((path) => {
+      if (path.includes("/support/order-email-templates")) {
+        requests.push(path);
+        return path.includes("?before=2")
+          ? Response.json({active_version: 2, items: [version(1)]})
+          : Response.json({active_version: 2, items: [version(2)], next_before: 2});
+      }
+      return Response.json({...adminSession, selected_country: "IN",
+        capabilities: [...adminSession.capabilities, "admin.support.manage"],
+        navigation: [...adminSession.navigation, {id:"email-templates", label:"Email templates",
+          path:"/support/email-templates", capability:"admin.support.manage"}]});
+    });
+    renderApp("/support/email-templates");
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Active")).toBeVisible();
+    await user.click(screen.getByRole("button", {name:"Older versions"}));
+    await user.click(await screen.findByText(/^Version 1 ·/));
+    await user.click(screen.getByRole("button", {name:"Use as draft"}));
+    expect(screen.getByLabelText("Subject", {selector:"input"})).toHaveValue("Confirmation version 1");
+
+    await user.click(screen.getByRole("button", {name:"Newer versions"}));
+    expect(await screen.findByText("Active")).toBeVisible();
+    await user.click(screen.getByRole("button", {name:"Refresh templates"}));
+    await waitFor(() => { expect(requests).toHaveLength(4); });
+    expect(requests[1]).toMatch(/\?before=2$/);
+    expect(screen.getByLabelText("Subject", {selector:"input"})).toHaveValue("Confirmation version 1");
+  });
+
+  it("schedules a scoped broadcast with the precise generation and retries the same proposal", async () => {
+    const audienceID = "d1c43e1a-7624-492f-b95b-c5fed85ddae5";
+    const pageBefore = "a26eee1d-09e5-4d0f-8b19-4a308f41fda1";
+    const sent: {body: string; correlation: string | null}[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      if (input.includes("/support/broadcast-audiences")) {
+        return Promise.resolve(Response.json(input.includes("?before=")
+          ? {items: [{id: audienceID, name: "India beta audience", revision: 2, membership_revision: 21}]}
+          : {items: [], next_before: pageBefore}));
+      }
+      if (input.includes("/support/broadcasts")) return Promise.resolve(Response.json({items: []}));
+      if (input.endsWith("/operations") && init?.method === "POST") {
+        sent.push({body: typeof init.body === "string" ? init.body : "", correlation: new Headers(init.headers).get("X-Correlation-ID")});
+        return Promise.resolve(sent.length === 1 ? problem(503, "TEMPORARY", "Try again shortly.") : Response.json(operationPage.changes[0]));
+      }
+      return Promise.resolve(Response.json({...adminSession, navigation: [...adminSession.navigation,
+        {id: "broadcasts", label: "Broadcasts", path: "/support/broadcasts", capability: "admin.support.manage"}]}));
+    }));
+    renderApp("/support/broadcasts");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", {name: "More audiences"}));
+    expect(await screen.findByRole("option", {name: "India beta audience · generation 21"})).toBeVisible();
+    await user.click(screen.getByRole("button", {name: "Previous audiences"}));
+    expect(await screen.findByText("No active, computed audiences are available.")).toBeVisible();
+    await user.click(screen.getByRole("button", {name: "More audiences"}));
+    await screen.findByRole("option", {name: "India beta audience · generation 21"});
+    await user.selectOptions(screen.getByLabelText("Audience", {selector: "select"}), audienceID);
+    await user.type(screen.getByLabelText("Push title"), "Local update");
+    fireEvent.change(screen.getByLabelText("Push message"), {target: {value: "Visit our shop."}});
+    fireEvent.change(screen.getByLabelText("Schedule in India time, optional"), {target: {value: "2026-12-03T14:45"}});
+    await user.type(screen.getByLabelText("Approval reason"), "Review this holiday push");
+    expect(screen.getByLabelText("Push preview")).toHaveTextContent("Visit our shop.");
+    await user.click(screen.getByRole("button", {name: "Request independent approval"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Try again shortly.");
+    await user.click(screen.getByRole("button", {name: "Request independent approval"}));
+    expect(await screen.findByRole("link", {name: "Open Operations"})).toBeVisible();
+    expect(sent[0]).toEqual(sent[1]);
+    expect(sent[0]?.body).toContain('"membership_revision":21');
+    expect(sent[0]?.body).toContain('"scheduled_at":"2026-12-03T09:15:00Z"');
+  });
+
+  it("shows delivery outcomes and lets a publisher request cancellation", async () => {
+    const id = "946bce5d-4cfe-43e4-bb87-a724b7930ca5";
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      if (input.includes("/support/broadcast-audiences")) return Promise.resolve(Response.json({items: []}));
+      if (input.includes("/support/broadcasts")) {
+        return Promise.resolve(Response.json({items: [{
+          id, audience_id: id, audience_revision: 2, membership_revision: 4, member_count: 5,
+          due_at: "2026-12-02T08:00:00Z", expires_at: "2100-01-01T08:00:00Z", created_at: "2026-12-02T08:00:00Z",
+          cancelled: false, subject: "Pending update", body: "Delivery recap", targets: 5,
+          pending: 2, accepted: 1, suppressed: 1, failed: 0, unknown: 1, stopped: 0,
+        }]}));
+      }
+      if (input.endsWith("/operations") && init?.method === "POST") {
+        if (typeof init.body === "string") calls.push(init.body);
+        return Promise.resolve(Response.json(operationPage.changes[0]));
+      }
+      return Promise.resolve(Response.json({...adminSession, navigation: [...adminSession.navigation,
+        {id: "broadcasts", label:"Broadcasts", path:"/support/broadcasts", capability:"admin.support.manage"}]}));
+    }));
+    renderApp("/support/broadcasts");
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(/^Pending update ·/));
+    expect(screen.getByText("Outcome unknown")).toBeVisible();
+    await user.type(screen.getByLabelText("Cancellation reason"), "Prevent remaining pushes");
+    await user.click(screen.getByRole("button", {name: "Request cancellation"}));
+    expect(await screen.findByRole("link", {name: "Open Operations"})).toBeVisible();
+    expect(calls[0]).toContain('"action":"CANCEL_SEGMENTED_PUSH"');
+    expect(calls[0]).toContain(id);
+  });
+
+  it("loads scoped order email statuses and opens their signed receipts", async () => {
+    const deliveryId = "bc3e5cf6-9ae2-4c2e-85ac-cf62f96eadc2";
+    const orderId = "b738aacd-b00e-47dd-8fb3-720fba73fbd0";
+    const stamp = "2026-12-02T06:00:00Z";
+    const delivery = {id: deliveryId, status: "DELIVERED", needs_review: true, created_at: stamp, updated_at: stamp};
+    const requests: string[] = [];
+    stubFetch((path) => {
+      if (path.includes("/support/email-deliveries")) requests.push(path);
+      if (path.includes(`/support/email-deliveries/${deliveryId}`)) return Response.json({
+        delivery, events: [{id: "msg_fixture", event_type: "email.failed", projected_status: "FAILED", disposition: "CONFLICT", occurred_at: stamp}],
+      });
+      if (path.includes("/support/email-deliveries")) return Response.json({items: [delivery]});
+      return Response.json({...adminSession, selected_country: "IN", navigation: [...adminSession.navigation,
+        {id: "email-deliveries", label: "Email delivery", path: "/support/email-deliveries", capability: "admin.support.manage"}]});
+    });
+    renderApp("/support/email-deliveries");
+    const user = userEvent.setup();
+    expect(await screen.findByText("Needs review")).toBeVisible();
+    await user.type(screen.getByLabelText("Reference"), orderId);
+    await user.click(screen.getByRole("button", {name: "Search"}));
+    await waitFor(() => { expect(requests.some((path) => path.includes(`order_id=${orderId}`))).toBe(true); });
+    await user.click(await screen.findByRole("button", {name: `View receipts for delivery ${deliveryId}`}));
+    expect(await screen.findByText("Conflicting evidence")).toBeVisible();
+  });
+
+  it("keeps the email review route unavailable when the server omits access", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(adminSession)));
+    vi.stubGlobal("fetch", fetchMock);
+    renderApp("/support/email-deliveries");
+    expect(await screen.findByRole("heading", {name: "Email delivery access unavailable"})).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("renders the country-scoped support queue without contact PII", async () => {
     stubFetch((input) => input.includes("/support/tickets") ? Response.json(supportTicketPage) : Response.json(adminSession));
     renderApp("/support");
@@ -557,6 +730,25 @@ describe("administrator application", () => {
     expect(fetchMock).toHaveBeenCalledTimes(initialCalls);
   });
 
+  it("shows exact advertising evidence to an independent reviewer without exposing the binding fingerprint", async () => {
+    const user = userEvent.setup();
+    const fingerprint = "a".repeat(64);
+    const change = operationPage.changes[0];
+    if (!change) throw new Error("Missing operation test fixture.");
+    const cashPage = {changes: [{...change, command: {...change.command, domain: "POLICY", action: "RECONCILE_AD_CASH_RECEIPT",
+      target_id: "advertising-cash-receipt", reason: "Verify finalized remittance against the bank credit",
+      payload: {remittance_reference: "admob:remittance-001", bank_movement_reference: "bank:credit-001", binding_sha256: fingerprint},
+    }}]};
+    stubFetch((input) => input.endsWith("/operations") ? Response.json(cashPage) : Response.json(adminSession));
+    renderApp("/operations");
+    await user.click(await screen.findByText("Review", {selector: "summary"}));
+    expect(screen.getByText("admob:remittance-001")).toBeVisible();
+    expect(screen.getByText("bank:credit-001")).toBeVisible();
+    expect(screen.getByText(/Verify finalized remittance/)).toBeVisible();
+    expect(screen.queryByText(fingerprint)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "Approve"})).toBeEnabled();
+  });
+
   it("requires another administrator and supports approve or reject decisions", async () => {
     const user = userEvent.setup();
     const selfPage = {changes: [{...operationPage.changes[0], requested_by: adminSession.subject_id}]};
@@ -653,6 +845,24 @@ describe("administrator application", () => {
 
     expect(await screen.findByRole("heading", {name: "Multi-factor verification required"})).toBeVisible();
     expect(screen.getByRole("link", {name: "Verify identity"})).toHaveAttribute("href", "/login?reauth=mfa");
+  });
+
+  it("starts sign-in from the public login route without requiring a session", () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    renderApp("/login");
+
+    expect(screen.getByRole("heading", {name: "Sign in to Planext4u Administration"})).toBeVisible();
+    expect(screen.getByRole("link", {name: "Continue to identity provider"})).toHaveAttribute("href", "/admin/api/v1/auth/login");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("offers retry after the provider rejects fresh multi-factor verification", () => {
+    renderApp("/login?issue=mfa");
+
+    expect(screen.getByRole("heading", {name: "Verify your identity"})).toBeVisible();
+    expect(screen.getByText("Complete a fresh multi-factor verification with your identity provider.")).toBeVisible();
+    expect(screen.getByRole("link", {name: "Continue to identity provider"})).toHaveAttribute("href", "/admin/api/v1/auth/login");
   });
 
   it("recovers when an unavailable session service succeeds on retry", async () => {

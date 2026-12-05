@@ -1,6 +1,7 @@
 package adminops
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/erasurepolicy"
 )
 
 const adminOperationTimeout = 10 * time.Second
@@ -41,6 +43,9 @@ func (executor *PostgresDomainExecutor) Ready(ctx context.Context) error {
 }
 
 func (executor *PostgresDomainExecutor) Execute(principal Principal, change Change) error {
+	if change.Command.Domain == DomainSettlement {
+		return ErrForbidden
+	}
 	if !postgresPrincipal(principal) || principal.TenantID != change.TenantID || principal.Country != change.Country || change.Status == StatusRejected {
 		return ErrForbidden
 	}
@@ -140,9 +145,16 @@ func (executor *PostgresDomainExecutor) Record(ctx context.Context, tenantID, co
 }
 
 type PostgresService struct {
-	pool     *pgxpool.Pool
-	clock    func() time.Time
-	executor Executor
+	authz                       authorizationState
+	pool                        *pgxpool.Pool
+	clock                       func() time.Time
+	executor                    Executor
+	vendorBankReplacement       *vendorBankReplacementExecutor
+	vendorBoostRatePolicy       PromotionPolicyAuthorizer
+	orderEmailPublicationPolicy OrderEmailPublicationAuthorizer
+	segmentedPushPolicy         SegmentedPushAuthorizer
+	carrierConsignmentPolicy    CarrierConsignmentAuthorizer
+	carrierConsignmentPool      *pgxpool.Pool
 }
 
 func NewPostgresService(pool *pgxpool.Pool, clock func() time.Time, executor Executor) (*PostgresService, error) {
@@ -164,8 +176,88 @@ func (service *PostgresService) Ready(ctx context.Context) error {
 }
 
 func (service *PostgresService) Submit(principal Principal, command Command) (Change, error) {
-	if !postgresPrincipal(principal) || !validCommand(command) || !principal.Capabilities[capability(command.Domain)] {
+	if !postgresPrincipal(principal) || !validCommand(command) {
 		return Change{}, ErrForbidden
+	}
+	isSegmentedPush := IsSegmentedPush(command)
+	if isSegmentedPush {
+		if service.segmentedPushPolicy == nil || !service.authz.hasAuthorizer() {
+			return Change{}, ErrForbidden
+		}
+		if err := validateSegmentedPush(principal, command); err != nil {
+			return Change{}, err
+		}
+	}
+	isOrderEmail := IsOrderEmailPublication(command)
+	if isOrderEmail {
+		if service.orderEmailPublicationPolicy == nil || !service.authz.hasAuthorizer() {
+			return Change{}, ErrForbidden
+		}
+		if _, err := orderEmailPublicationDraft(principal, command); err != nil {
+			return Change{}, err
+		}
+	}
+	if IsVendorPromotionReview(command) {
+		if _, err := vendorPromotionDecision(command); err != nil {
+			return Change{}, err
+		}
+	}
+	isCarrier := IsCarrierConsignmentApproval(command)
+	if isCarrier {
+		if service.carrierConsignmentPolicy == nil || !service.authz.hasAuthorizer() {
+			return Change{}, ErrForbidden
+		}
+		if err := validateCarrierConsignment(command, principal); err != nil {
+			return Change{}, err
+		}
+	}
+	isBoostRate := IsVendorBoostRatePublication(command)
+	if isBoostRate {
+		if service.vendorBoostRatePolicy == nil || !service.authz.hasAuthorizer() {
+			return Change{}, ErrForbidden
+		}
+		// Past effective times remain valid for recovering an existing receipt.
+		if err := validateVendorBoostRate(command, principal.Country, time.Time{}); err != nil {
+			return Change{}, err
+		}
+	}
+	isVendorBank := IsVendorBankReplacement(command)
+	if isVendorBank {
+		if service.vendorBankReplacement == nil || !service.authz.hasAuthorizer() {
+			return Change{}, ErrForbidden
+		}
+		if _, _, err := vendorBankReplacementTerms(command); err != nil {
+			return Change{}, err
+		}
+	}
+	isAdCash := IsAdCashReconciliation(command)
+	var cashBinding string
+	if isAdCash {
+		if _, _, ok := adCashReferences(command, false); !ok {
+			return Change{}, ErrInvalidRequest
+		}
+		executor, ok := service.executor.(advertisingCashApprovalExecutor)
+		if !ok || !service.authz.hasAuthorizer() {
+			return Change{}, ErrForbidden
+		}
+		binding, ok := executor.adCashBinding(principal.TenantID, principal.Country)
+		if !ok || (command.Action == ActionReconcileAdCashAdjustment && !binding.AdjustmentsEnabled) ||
+			(command.Action == ActionReconcileAdCashNetting && !binding.NettingEnabled) || command.Action == ActionAttributeAdGeography && binding.GeographicAuthorityID == "" {
+			return Change{}, ErrForbidden
+		}
+		if command.Action == ActionReconcileAdZeroCash && !binding.ZeroCashEnabled {
+			return Change{}, ErrForbidden
+		}
+		if command.Action == ActionReconcileAdSplitCredits && !binding.SplitCreditsEnabled {
+			return Change{}, ErrForbidden
+		}
+		if command.Action == ActionReconcileAdSplitDebit && !binding.SplitDebitsEnabled {
+			return Change{}, ErrForbidden
+		}
+		if command.Action == ActionReconcileAdFeeTax && !binding.FeeTaxEnabled {
+			return Change{}, ErrForbidden
+		}
+		cashBinding = binding.commandFingerprint(command)
 	}
 	risk := commandRisk(command)
 	if !mfaSatisfied(principal) || risk == RiskHigh && !fresh(principal, service.clock().UTC()) {
@@ -181,13 +273,58 @@ func (service *PostgresService) Submit(principal Principal, command Command) (Ch
 	if risk == RiskHigh {
 		status = StatusPending
 	}
-	value := Change{ID: "change-" + hex.EncodeToString(digest[:8]), Revision: 1, TenantID: principal.TenantID, Country: principal.Country, Command: cloneCommand(command), Risk: risk, Status: status, RequestedBy: principal.SubjectID, CreatedAt: now, UpdatedAt: now}
+	changeID := "change-" + hex.EncodeToString(digest[:8])
+	if isOrderEmail || isSegmentedPush || isAdCash || isVendorBank || isBoostRate || isCarrier || command.Domain == DomainPolicy && erasurepolicy.IsExecutionAction(command.Action) {
+		changeID = "change-" + hex.EncodeToString(digest[:])
+	}
+	value := Change{ID: changeID, Revision: 1, TenantID: principal.TenantID, Country: principal.Country, Command: cloneCommand(command), Risk: risk, Status: status, RequestedBy: principal.SubjectID, CreatedAt: now, UpdatedAt: now}
+	authCtx, authCancel := context.WithTimeout(context.Background(), adminOperationTimeout)
+	defer authCancel()
+	if isAdCash {
+		// Hash only the caller's request so that a retry never creates a new
+		// proposal after configuration changes. An existing proposal keeps the
+		// trusted binding originally reviewed by the requester.
+		existing, found, err := service.change(authCtx, changeID)
+		if err != nil {
+			return Change{}, err
+		}
+		if found {
+			if existing.TenantID != value.TenantID || existing.Country != value.Country || existing.RequestedBy != value.RequestedBy || !IsAdCashReconciliation(existing.Command) {
+				return Change{}, ErrForbidden
+			}
+			value = existing
+		} else {
+			value.Command.Payload["binding_sha256"] = cashBinding
+		}
+	}
+	var authErr error
+	principal, authErr = service.authz.check(authCtx, "SUBMIT", principal, value)
+	if authErr != nil {
+		return Change{}, authErr
+	}
+	if !principal.Capabilities[capability(command.Domain)] {
+		return Change{}, ErrForbidden
+	}
 	if existing, found, err := service.change(context.Background(), value.ID); err != nil {
 		return Change{}, err
 	} else if found {
 		return existing, nil
 	}
+	if isBoostRate {
+		if err := validateVendorBoostRate(command, principal.Country, service.clock().UTC()); err != nil {
+			return Change{}, err
+		}
+	}
+	if isVendorBank {
+		if err := service.vendorBankReplacement.validateProposal(authCtx, principal, command); err != nil {
+			return Change{}, err
+		}
+	}
 	if status == StatusExecuted {
+		principal, authErr = service.authz.check(authCtx, "DISPATCH", principal, value)
+		if authErr != nil {
+			return Change{}, authErr
+		}
 		if err := service.executor.Execute(principal, value); err != nil {
 			return Change{}, ErrExecutionFailed
 		}
@@ -200,6 +337,14 @@ func (service *PostgresService) Submit(principal Principal, command Command) (Ch
 		return Change{}, fmt.Errorf("begin admin change persistence: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	// Governance decisions and audit witnesses use PostgreSQL time. A small
+	// application/database clock difference must not create a proposal whose
+	// creation appears later than its independently approved database decision.
+	if err := transaction.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return Change{}, fmt.Errorf("read admin proposal database time: %w", err)
+	}
+	now = now.UTC()
+	value.CreatedAt, value.UpdatedAt = now, now
 	commandTag, err := transaction.Exec(ctx, `
 		INSERT INTO admin.changes (id,revision,tenant_id,country,command,risk,status,requested_by,created_at,updated_at)
 		VALUES ($1,1,$2,$3,$4::jsonb,$5,$6,$7,$8,$8) ON CONFLICT (id) DO NOTHING`,
@@ -208,6 +353,11 @@ func (service *PostgresService) Submit(principal Principal, command Command) (Ch
 		return Change{}, fmt.Errorf("persist admin change: %w", err)
 	}
 	if commandTag.RowsAffected() == 0 {
+		// Release the held owner connection before reading the existing receipt.
+		// Concurrent duplicate submissions must also work with a one-slot pool.
+		if err := transaction.Rollback(ctx); err != nil {
+			return Change{}, fmt.Errorf("release duplicate admin change transaction: %w", err)
+		}
 		return service.mustChange(ctx, value.ID)
 	}
 	if err := appendEvent(ctx, transaction, principal, command, "SUCCEEDED", string(status), now); err != nil {
@@ -230,17 +380,144 @@ func (service *PostgresService) Approve(principal Principal, changeID string, ex
 	if !found || value.TenantID != principal.TenantID || value.Country != principal.Country {
 		return Change{}, ErrChangeNotFound
 	}
+	authCtx, authCancel := context.WithTimeout(context.Background(), adminOperationTimeout)
+	defer authCancel()
+	principal, err = service.authz.check(authCtx, "APPROVE", principal, value)
+	if err != nil {
+		return Change{}, err
+	}
 	if !principal.Capabilities[capability(value.Command.Domain)] {
 		return Change{}, ErrForbidden
 	}
 	if value.RequestedBy == principal.SubjectID {
 		return Change{}, ErrFourEyesRequired
 	}
+	isErasure := value.Command.Domain == DomainPolicy && erasurepolicy.IsAction(value.Command.Action)
+	isVendorReview := IsVendorPromotionReview(value.Command)
+	isAdCash := IsAdCashReconciliation(value.Command)
+	isVendorBank := IsVendorBankReplacement(value.Command)
+	isBoostRate := IsVendorBoostRatePublication(value.Command)
+	isCarrier := IsCarrierConsignmentApproval(value.Command)
+	isSegmentedPush := IsSegmentedPush(value.Command)
+	if isSegmentedPush && (service.segmentedPushPolicy == nil || !service.authz.hasAuthorizer()) {
+		return Change{}, ErrForbidden
+	}
+	isOrderEmail := IsOrderEmailPublication(value.Command)
+	if isOrderEmail && (service.orderEmailPublicationPolicy == nil || !service.authz.hasAuthorizer()) {
+		return Change{}, ErrForbidden
+	}
+	if isCarrier && (service.carrierConsignmentPolicy == nil || !service.authz.hasAuthorizer()) {
+		return Change{}, ErrForbidden
+	}
+	if (isErasure || isVendorReview || isAdCash || isVendorBank || isBoostRate || isCarrier || isOrderEmail || isSegmentedPush) && value.Status == StatusExecuted && value.ApprovedBy == principal.SubjectID &&
+		value.Revision-1 == expectedRevision {
+		// Owner changes and the approval receipt committed together. Return the
+		// existing receipt after an HTTP acknowledgement loss.
+		return value, nil
+	}
 	if value.Revision != expectedRevision {
 		return Change{}, ErrRevisionConflict
 	}
 	if value.Status != StatusPending {
 		return Change{}, ErrInvalidState
+	}
+	principal, err = service.authz.check(authCtx, "DISPATCH", principal, value)
+	if err != nil {
+		return Change{}, err
+	}
+	if isErasure || isVendorReview || isAdCash || isVendorBank || isBoostRate || isCarrier || isOrderEmail || isSegmentedPush {
+		finalize := func(ctx context.Context, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `UPDATE admin.changes SET status='EXECUTED',approved_by=$2,revision=revision+1,updated_at=clock_timestamp()
+				WHERE id=$1 AND revision=$3 AND status='PENDING_APPROVAL' AND tenant_id=$4 AND country=$5`,
+				changeID, principal.SubjectID, expectedRevision, value.TenantID, value.Country)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrRevisionConflict
+			}
+			var now time.Time
+			if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+				return err
+			}
+			return appendEvent(ctx, tx, principal, value.Command, "SUCCEEDED", "FOUR_EYES_APPROVED", now)
+		}
+		switch {
+		case isCarrier:
+			err = service.approveCarrierConsignment(authCtx, principal, value, finalize)
+			if errors.Is(err, ErrRevisionConflict) || errors.Is(err, ErrExecutionFailed) {
+				readCtx, cancel := context.WithTimeout(context.Background(), adminOperationTimeout)
+				defer cancel()
+				if existing, found, readErr := service.change(readCtx, changeID); readErr == nil && found && existing.Status == StatusExecuted &&
+					existing.ApprovedBy == principal.SubjectID && existing.Revision == expectedRevision+1 {
+					return existing, nil
+				}
+			}
+		case isOrderEmail || isSegmentedPush:
+			if isSegmentedPush {
+				err = service.approveSegmentedPush(authCtx, principal, value, finalize)
+			} else {
+				err = service.approveOrderEmailPublication(authCtx, principal, value, finalize)
+			}
+			if errors.Is(err, ErrRevisionConflict) || errors.Is(err, ErrExecutionFailed) {
+				readCtx, cancel := context.WithTimeout(context.Background(), adminOperationTimeout)
+				defer cancel()
+				if existing, found, readErr := service.change(readCtx, changeID); readErr == nil && found && existing.Status == StatusExecuted &&
+					existing.ApprovedBy == principal.SubjectID && existing.Revision == expectedRevision+1 {
+					return existing, nil
+				}
+			}
+		case isBoostRate:
+			err = service.approveVendorBoostRate(authCtx, principal, value, finalize)
+			if errors.Is(err, ErrRevisionConflict) || errors.Is(err, ErrExecutionFailed) {
+				readCtx, cancel := context.WithTimeout(context.Background(), adminOperationTimeout)
+				defer cancel()
+				if existing, found, readErr := service.change(readCtx, changeID); readErr == nil && found && existing.Status == StatusExecuted &&
+					existing.ApprovedBy == principal.SubjectID && existing.Revision == expectedRevision+1 {
+					return existing, nil
+				}
+			}
+		case isVendorBank:
+			if service.vendorBankReplacement == nil || !service.authz.hasAuthorizer() {
+				return Change{}, ErrForbidden
+			}
+			err = service.vendorBankReplacement.approve(authCtx, principal, value, finalize)
+		case isErasure:
+			executor, ok := service.executor.(erasureApprovalExecutor)
+			if !ok {
+				return Change{}, ErrForbidden
+			}
+			err = executor.executeErasureApproval(principal, value, finalize)
+		case isAdCash:
+			executor, ok := service.executor.(advertisingCashApprovalExecutor)
+			if !ok || !service.authz.hasAuthorizer() {
+				return Change{}, ErrForbidden
+			}
+			err = executor.executeAdCashApproval(principal, value, finalize)
+			// Network evidence lookup uses a separate bounded context. A fresh
+			// read budget avoids hiding a commit when that lookup ran long.
+			readCtx, cancel := context.WithTimeout(context.Background(), adminOperationTimeout)
+			defer cancel()
+			if err == nil {
+				return service.mustChange(readCtx, changeID)
+			}
+			if errors.Is(err, ErrRevisionConflict) || errors.Is(err, ErrExecutionFailed) || errors.Is(err, ErrAdCashConflict) || errors.Is(err, ErrAdGeographyConflict) {
+				if existing, found, readErr := service.change(readCtx, changeID); readErr == nil && found && existing.Status == StatusExecuted &&
+					existing.ApprovedBy == principal.SubjectID && existing.Revision == expectedRevision+1 {
+					return existing, nil
+				}
+			}
+		default:
+			executor, ok := service.executor.(vendorPromotionApprovalExecutor)
+			if !ok {
+				return Change{}, ErrForbidden
+			}
+			err = executor.executeVendorPromotionApproval(principal, value, finalize)
+		}
+		if err != nil {
+			return Change{}, err
+		}
+		return service.mustChange(authCtx, changeID)
 	}
 	if err := service.executor.Execute(principal, value); err != nil {
 		return Change{}, ErrExecutionFailed
@@ -281,6 +558,12 @@ func (service *PostgresService) Reject(principal Principal, changeID string, exp
 	}
 	if !found || value.TenantID != principal.TenantID || value.Country != principal.Country {
 		return Change{}, ErrChangeNotFound
+	}
+	authCtx, authCancel := context.WithTimeout(context.Background(), adminOperationTimeout)
+	defer authCancel()
+	principal, err = service.authz.check(authCtx, "REJECT", principal, value)
+	if err != nil {
+		return Change{}, err
 	}
 	if !principal.Capabilities[capability(value.Command.Domain)] {
 		return Change{}, ErrForbidden
@@ -323,6 +606,11 @@ func (service *PostgresService) List(principal Principal) ([]Change, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), adminOperationTimeout)
 	defer cancel()
+	var authErr error
+	principal, authErr = service.authz.check(ctx, "LIST", principal, Change{})
+	if authErr != nil {
+		return nil, authErr
+	}
 	rows, err := service.pool.Query(ctx, `
 		SELECT id,revision,tenant_id::text,country,command,risk,status,requested_by::text,approved_by::text,created_at,updated_at
 		FROM admin.changes WHERE tenant_id=$1 AND country=$2 ORDER BY created_at DESC,id`, principal.TenantID, principal.Country)
@@ -337,6 +625,12 @@ func (service *PostgresService) List(principal Principal) ([]Change, error) {
 			return nil, err
 		}
 		if principal.Capabilities[capability(value.Command.Domain)] {
+			if _, e := service.authz.check(ctx, "READ", principal, value); e != nil {
+				if errors.Is(e, ErrForbidden) {
+					continue
+				}
+				return nil, e
+			}
 			result = append(result, value)
 		}
 	}
@@ -344,11 +638,19 @@ func (service *PostgresService) List(principal Principal) ([]Change, error) {
 }
 
 func (service *PostgresService) Audit(principal Principal) ([]AuditEvent, error) {
-	if !postgresPrincipal(principal) || !principal.Capabilities[CapabilityReporting] {
+	if !postgresPrincipal(principal) {
 		return nil, ErrForbidden
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), adminOperationTimeout)
 	defer cancel()
+	var authErr error
+	principal, authErr = service.authz.check(ctx, "AUDIT", principal, Change{})
+	if authErr != nil {
+		return nil, authErr
+	}
+	if !principal.Capabilities[CapabilityReporting] {
+		return nil, ErrForbidden
+	}
 	rows, err := service.pool.Query(ctx, `
 		SELECT sequence_id,tenant_id::text,country,actor_id::text,action,target_id,outcome,reason,correlation_id,created_at
 		FROM admin.operation_events WHERE tenant_id=$1 AND country=$2 ORDER BY sequence_id`, principal.TenantID, principal.Country)
@@ -402,7 +704,17 @@ func scanChange(row changeScanner) (Change, error) {
 	if approved != nil {
 		value.ApprovedBy = *approved
 	}
-	if json.Unmarshal(commandPayload, &value.Command) != nil || !validCommand(value.Command) {
+	if json.Unmarshal(commandPayload, &value.Command) != nil {
+		return Change{}, ErrInvalidRequest
+	}
+	if value.Command.HasExactPayloadNumbers() {
+		decoder := json.NewDecoder(bytes.NewReader(commandPayload))
+		decoder.UseNumber()
+		if decoder.Decode(&value.Command) != nil {
+			return Change{}, ErrInvalidRequest
+		}
+	}
+	if !validCommand(value.Command) {
 		return Change{}, ErrInvalidRequest
 	}
 	return value, nil

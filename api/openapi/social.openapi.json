@@ -101,18 +101,18 @@
           "type": "string"
         }
       },
-      "PostID": {
+      "MessageID": {
         "in": "path",
-        "name": "post_id",
+        "name": "message_id",
         "required": true,
         "schema": {
-          "maxLength": 128,
+          "format": "uuid",
           "type": "string"
         }
       },
-      "ProfileID": {
+      "PostID": {
         "in": "path",
-        "name": "profile_id",
+        "name": "post_id",
         "required": true,
         "schema": {
           "maxLength": 128,
@@ -133,6 +133,15 @@
           "type": "string"
         }
       },
+      "ProfileID": {
+        "in": "path",
+        "name": "profile_id",
+        "required": true,
+        "schema": {
+          "maxLength": 128,
+          "type": "string"
+        }
+      },
       "ReportID": {
         "in": "path",
         "name": "report_id",
@@ -141,9 +150,93 @@
           "maxLength": 128,
           "type": "string"
         }
+      },
+      "VisualAssetID": {
+        "in": "path",
+        "name": "asset_id",
+        "required": true,
+        "schema": {
+          "format": "uuid",
+          "type": "string"
+        }
       }
     },
     "schemas": {
+      "AppealSocialMediaRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "approve": {
+            "type": "boolean"
+          },
+          "note": {
+            "maxLength": 500,
+            "minLength": 8,
+            "type": "string"
+          }
+        },
+        "required": [
+          "approve",
+          "note"
+        ],
+        "type": "object"
+      },
+      "CallICEConfiguration": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ice_servers": {
+            "items": {
+              "$ref": "#/components/schemas/CallICEServer"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "transport_policy": {
+            "enum": [
+              "relay"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ice_servers",
+          "expires_at",
+          "transport_policy"
+        ],
+        "type": "object"
+      },
+      "CallICEServer": {
+        "additionalProperties": false,
+        "properties": {
+          "credential": {
+            "maxLength": 512,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "urls": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "username": {
+            "maxLength": 512,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          }
+        },
+        "required": [
+          "urls"
+        ],
+        "type": "object"
+      },
       "CallSession": {
         "additionalProperties": false,
         "properties": {
@@ -186,6 +279,27 @@
         ],
         "type": "object"
       },
+      "CallSignalPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RelayedCallSignal"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "pattern": "^[0-9]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
       "Collection": {
         "additionalProperties": false,
         "properties": {
@@ -216,24 +330,6 @@
           "name",
           "post_ids",
           "updated_at"
-        ],
-        "type": "object"
-      },
-      "AppealSocialMediaRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "approve": {
-            "type": "boolean"
-          },
-          "note": {
-            "maxLength": 500,
-            "minLength": 8,
-            "type": "string"
-          }
-        },
-        "required": [
-          "approve",
-          "note"
         ],
         "type": "object"
       },
@@ -372,6 +468,34 @@
         ],
         "type": "object"
       },
+      "CreatorRewardRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "points": {
+            "type": "integer"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "unique_actor_threshold": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "metric",
+          "points",
+          "source_kind",
+          "unique_actor_threshold"
+        ],
+        "type": "object"
+      },
       "EngageSocialPostRequest": {
         "additionalProperties": false,
         "properties": {
@@ -381,6 +505,62 @@
         },
         "required": [
           "active"
+        ],
+        "type": "object"
+      },
+      "FeedPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialPost"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "ranking_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "ranking_version"
+        ],
+        "type": "object"
+      },
+      "Follow": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "follower_id": {
+            "type": "string"
+          },
+          "following_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "follower_id",
+          "following_id",
+          "id",
+          "status",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -406,6 +586,253 @@
         ],
         "type": "object"
       },
+      "OwnedSocialProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "avatar_asset_id": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "bio": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "follower_count": {
+            "type": "integer"
+          },
+          "following_count": {
+            "type": "integer"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "relationship": {
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "handle",
+          "display_name",
+          "private",
+          "verified",
+          "follower_count",
+          "following_count",
+          "relationship",
+          "allowed_actions",
+          "bio",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "PendingSocialFollowRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "follower_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "follower_id",
+          "handle",
+          "display_name",
+          "verified",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "Presence": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at",
+          "profile_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "PrivateSocialAvatar": {
+        "properties": {
+          "asset_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "content_type": {
+            "enum": [
+              "image/jpeg",
+              "image/png"
+            ],
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "height": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "url": {
+            "format": "uri",
+            "pattern": "^https://",
+            "type": "string"
+          },
+          "width": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset_id",
+          "url",
+          "content_type",
+          "expires_at",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "PrivateVisualPresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "content_type": {
+            "enum": [
+              "image/jpeg",
+              "image/png",
+              "video/mp4"
+            ],
+            "type": "string"
+          },
+          "duration_ms": {
+            "maximum": 120000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "height": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "url": {
+            "format": "uri",
+            "pattern": "^https://",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "width": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset_id",
+          "url",
+          "content_type",
+          "expires_at",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "PrivateVoicePresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "content_type": {
+            "enum": [
+              "audio/mp4",
+              "audio/aac",
+              "audio/m4a",
+              "audio/x-m4a"
+            ],
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "format": "uri",
+            "pattern": "^https://",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          }
+        },
+        "required": [
+          "asset_id",
+          "url",
+          "content_type",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "ProcessSocialMediaRequest": {
         "additionalProperties": false,
         "properties": {
@@ -415,6 +842,51 @@
         },
         "required": [
           "clean"
+        ],
+        "type": "object"
+      },
+      "RelayedCallSignal": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "payload": {
+            "maxLength": 16384,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "sender_id": {
+            "format": "uuid",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "OFFER",
+              "ANSWER",
+              "ICE",
+              "END"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "sender_id",
+          "type",
+          "payload",
+          "created_at"
         ],
         "type": "object"
       },
@@ -443,6 +915,29 @@
           "details",
           "reason"
         ],
+        "type": "object"
+      },
+      "ResolveSocialAvatarRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id"
+        ],
+        "type": "object"
+      },
+      "ResolveVisualReadRequest": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "ResolveVoiceReadRequest": {
+        "additionalProperties": false,
+        "properties": {},
         "type": "object"
       },
       "SendSocialMessageRequest": {
@@ -535,6 +1030,23 @@
         ],
         "type": "object"
       },
+      "ShareSocialPostRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "enum": [
+              "IN_APP",
+              "LINK",
+              "EXTERNAL"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel"
+        ],
+        "type": "object"
+      },
       "SignalSocialCallRequest": {
         "additionalProperties": false,
         "properties": {
@@ -558,45 +1070,64 @@
         ],
         "type": "object"
       },
-      "FeedPage": {
+      "SocialCollectionContentPage": {
         "additionalProperties": false,
         "properties": {
+          "collection": {
+            "$ref": "#/components/schemas/SocialCollectionSummary"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/SocialPost"
             },
+            "maxItems": 50,
             "type": "array"
           },
           "next_cursor": {
-            "type": "string"
-          },
-          "ranking_version": {
+            "maxLength": 1024,
             "type": "string"
           }
         },
         "required": [
           "items",
-          "ranking_version"
+          "collection"
         ],
         "type": "object"
       },
-      "Follow": {
+      "SocialCollectionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialCollectionSummary"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 1024,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "SocialCollectionSummary": {
         "additionalProperties": false,
         "properties": {
           "created_at": {
             "format": "date-time",
             "type": "string"
           },
-          "follower_id": {
-            "type": "string"
-          },
-          "following_id": {
-            "type": "string"
-          },
           "id": {
+            "maxLength": 128,
             "type": "string"
           },
-          "status": {
+          "name": {
+            "maxLength": 80,
+            "minLength": 2,
             "type": "string"
           },
           "updated_at": {
@@ -605,50 +1136,10 @@
           }
         },
         "required": [
-          "created_at",
-          "follower_id",
-          "following_id",
           "id",
-          "status",
+          "name",
+          "created_at",
           "updated_at"
-        ],
-        "type": "object"
-      },
-      "Presence": {
-        "additionalProperties": false,
-        "properties": {
-          "expires_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "profile_id": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "expires_at",
-          "profile_id",
-          "state"
-        ],
-        "type": "object"
-      },
-      "ShareSocialPostRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "channel": {
-            "enum": [
-              "IN_APP",
-              "LINK",
-              "EXTERNAL"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "channel"
         ],
         "type": "object"
       },
@@ -709,6 +1200,71 @@
         ],
         "type": "object"
       },
+      "SocialCommentPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialComment"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "SocialContentTelemetry": {
+        "additionalProperties": false,
+        "properties": {
+          "new_subscribers": {
+            "type": "integer"
+          },
+          "qualified_views": {
+            "type": "integer"
+          },
+          "snapshot_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "unique_comments": {
+            "type": "integer"
+          },
+          "unique_likes": {
+            "type": "integer"
+          },
+          "unique_shares": {
+            "type": "integer"
+          },
+          "window_started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_subscribers",
+          "qualified_views",
+          "snapshot_at",
+          "source_id",
+          "source_kind",
+          "unique_comments",
+          "unique_likes",
+          "unique_shares",
+          "window_started_at"
+        ],
+        "type": "object"
+      },
       "SocialConversation": {
         "additionalProperties": false,
         "properties": {
@@ -757,6 +1313,242 @@
         ],
         "type": "object"
       },
+      "SocialConversationPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialConversation"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "SocialCreatorEligibility": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "enrollment": {
+            "$ref": "#/components/schemas/SocialCreatorEnrollment"
+          },
+          "program": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SocialCreatorProgramTerms"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "snapshot_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "available",
+          "eligible",
+          "enrollment"
+        ],
+        "type": "object"
+      },
+      "SocialCreatorEnrollment": {
+        "additionalProperties": false,
+        "properties": {
+          "enrolled": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrolled",
+          "revision",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SocialCreatorEnrollmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enrolled": {
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "enrolled"
+        ],
+        "type": "object"
+      },
+      "SocialCreatorProgramTerms": {
+        "additionalProperties": false,
+        "properties": {
+          "creator_daily_points_cap": {
+            "type": "integer"
+          },
+          "daily_limit_timezone": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "minimum_view_seconds": {
+            "type": "integer"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "reward_expiry_seconds": {
+            "type": "integer"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/CreatorRewardRule"
+            },
+            "type": "array"
+          },
+          "subscriber_conversion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "creator_daily_points_cap",
+          "id",
+          "minimum_view_seconds",
+          "published_at",
+          "revision",
+          "reward_expiry_seconds",
+          "rules",
+          "daily_limit_timezone"
+        ],
+        "type": "object"
+      },
+      "SocialCreatorReward": {
+        "additionalProperties": false,
+        "properties": {
+          "earned_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "points": {
+            "type": "integer"
+          },
+          "qualified_actor_count": {
+            "type": "integer"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "threshold": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "earned_at",
+          "expires_at",
+          "id",
+          "metric",
+          "points",
+          "qualified_actor_count",
+          "rule_id",
+          "source_id",
+          "source_kind",
+          "state",
+          "threshold"
+        ],
+        "type": "object"
+      },
+      "SocialCreatorRewardPage": {
+        "additionalProperties": false,
+        "properties": {
+          "enrollment": {
+            "$ref": "#/components/schemas/SocialCreatorEnrollment"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialCreatorReward"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "program_available": {
+            "type": "boolean"
+          },
+          "program_reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment",
+          "has_more",
+          "items",
+          "program_available"
+        ],
+        "type": "object"
+      },
       "SocialDirectMessage": {
         "additionalProperties": false,
         "properties": {
@@ -779,6 +1571,7 @@
             "x-planext4u-sensitive": true
           },
           "status": {
+            "description": "PENDING_REVIEW voice messages are visible only to their sender. Moderation approval delivers; rejection removes the pending message.",
             "type": "string"
           },
           "voice_media_id": {
@@ -792,6 +1585,25 @@
           "sender_id",
           "status",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "SocialDirectMessagePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialDirectMessage"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -831,12 +1643,12 @@
             ],
             "type": "string"
           },
+          "media_asset_id": {
+            "type": "string"
+          },
           "media_job_id": {
             "type": "string",
             "x-planext4u-sensitive": true
-          },
-          "media_asset_id": {
-            "type": "string"
           },
           "status": {
             "type": "string"
@@ -854,6 +1666,90 @@
           "expires_at",
           "allowed_actions",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "SocialEphemeralInteraction": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "metric",
+          "source_id"
+        ],
+        "type": "object"
+      },
+      "SocialEphemeralInteractionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 1000,
+            "type": "string"
+          },
+          "channel": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "LIKE",
+              "COMMENT",
+              "SHARE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric"
+        ],
+        "type": "object"
+      },
+      "SocialEphemeralPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialEphemeral"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "SocialFollowRequestPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PendingSocialFollowRequest"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 1024,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -1094,6 +1990,123 @@
         ],
         "type": "object"
       },
+      "SocialProfileContentPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SocialPost"
+                },
+                {
+                  "$ref": "#/components/schemas/SocialEphemeral"
+                }
+              ]
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "SocialQualifiedViewSession": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "qualify_after": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at",
+          "id",
+          "qualify_after",
+          "sequence",
+          "source_id",
+          "source_kind",
+          "token"
+        ],
+        "type": "object"
+      },
+      "SocialRecipientEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "messaging_action": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "relationship": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "display_name",
+          "handle",
+          "messaging_action",
+          "profile_id",
+          "relationship",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "SocialRecipientPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SocialRecipientEntry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "SocialReport": {
         "additionalProperties": false,
         "properties": {
@@ -1144,105 +2157,107 @@
         ],
         "type": "object"
       },
-      "SocialCommentPage": {
+      "SocialViewPulseRequest": {
         "additionalProperties": false,
         "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/SocialComment"
-            },
-            "maxItems": 50,
-            "type": "array"
+          "foreground": {
+            "type": "boolean"
           },
-          "next_cursor": {
+          "playing": {
+            "type": "boolean"
+          },
+          "position_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sequence": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "token": {
+            "maxLength": 4096,
+            "minLength": 1,
             "type": "string"
           }
         },
         "required": [
-          "items"
+          "token",
+          "sequence",
+          "foreground",
+          "playing",
+          "position_ms"
         ],
         "type": "object"
       },
-      "SocialConversationPage": {
+      "SocialViewPulseResult": {
         "additionalProperties": false,
         "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/SocialConversation"
-            },
-            "maxItems": 50,
-            "type": "array"
+          "qualified": {
+            "type": "boolean"
           },
-          "next_cursor": {
-            "type": "string"
+          "replayed": {
+            "type": "boolean"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SocialQualifiedViewSession"
           }
         },
         "required": [
-          "items"
+          "qualified",
+          "replayed",
+          "session"
         ],
         "type": "object"
       },
-      "SocialDirectMessagePage": {
+      "StartSocialQualifiedViewRequest": {
         "additionalProperties": false,
         "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/SocialDirectMessage"
-            },
-            "maxItems": 50,
-            "type": "array"
+          "source_id": {
+            "format": "uuid",
+            "type": "string"
           },
-          "next_cursor": {
+          "source_kind": {
+            "enum": [
+              "POST",
+              "REEL",
+              "STORY"
+            ],
             "type": "string"
           }
         },
         "required": [
-          "items"
+          "source_kind",
+          "source_id"
         ],
         "type": "object"
       },
-      "SocialEphemeralPage": {
+      "UpdateOwnSocialProfileRequest": {
         "additionalProperties": false,
         "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/SocialEphemeral"
-            },
-            "maxItems": 50,
-            "type": "array"
-          },
-          "next_cursor": {
+          "avatar_asset_id": {
+            "description": "Omit to preserve, empty to remove, otherwise a ready processed owned AVATAR asset validated by media authority.",
+            "maxLength": 128,
             "type": "string"
+          },
+          "bio": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 80,
+            "minLength": 2,
+            "type": "string"
+          },
+          "private": {
+            "type": "boolean"
           }
         },
         "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "SocialProfileContentPage": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/SocialPost"
-                },
-                {
-                  "$ref": "#/components/schemas/SocialEphemeral"
-                }
-              ]
-            },
-            "maxItems": 50,
-            "type": "array"
-          },
-          "next_cursor": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "items"
+          "display_name",
+          "bio",
+          "private"
         ],
         "type": "object"
       }
@@ -1403,7 +2418,6 @@
     "/v1/moderation/retention/purge": {
       "post": {
         "operationId": "purgeSocialRetention",
-        "x-planext4u-bodyless-command": true,
         "responses": {
           "200": {
             "content": {
@@ -1426,15 +2440,129 @@
             "description": "Expired content tombstoned"
           }
         },
+        "x-planext4u-bodyless-command": true,
         "x-planext4u-mfa-required": true
       }
     },
+    "/v1/social/calls/incoming": {
+      "get": {
+        "description": "Current accepted-conversation calls for this participant, after block/privacy/expiry checks. Ringing is not connected media.",
+        "operationId": "listIncomingSocialCalls",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "calling_available": {
+                      "description": "Whether secure calling is configured for this runtime. False returns an empty inbox.",
+                      "type": "boolean"
+                    },
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/CallSession"
+                      },
+                      "maxItems": 100,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Incoming calls"
+          }
+        }
+      }
+    },
+    "/v1/social/calls/{call_id}": {
+      "get": {
+        "operationId": "getSocialCall",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CallID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallSession"
+                }
+              }
+            },
+            "description": "Participant-scoped call lifecycle"
+          }
+        }
+      }
+    },
+    "/v1/social/calls/{call_id}/ice-config": {
+      "get": {
+        "description": "Fresh, short-lived per-call TURN credentials after participant/block/expiry authorization. No embedded application credentials, no public STUN fallback in release.",
+        "operationId": "getSocialCallICEConfiguration",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CallID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallICEConfiguration"
+                }
+              }
+            },
+            "description": "Ephemeral relay configuration"
+          }
+        }
+      }
+    },
     "/v1/social/calls/{call_id}/signals": {
+      "get": {
+        "description": "Only peer signals, decrypted after fresh participant authorization. Payloads are transient private session descriptions; never analytics data.",
+        "operationId": "getSocialCallSignals",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CallID"
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "default": "0",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallSignalPage"
+                }
+              }
+            },
+            "description": "Authorized peer signal page"
+          }
+        }
+      },
       "post": {
         "operationId": "signalSocialCall",
         "parameters": [
           {
             "$ref": "#/components/parameters/CallID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -1462,6 +2590,42 @@
       }
     },
     "/v1/social/collections": {
+      "get": {
+        "description": "Authenticated owner only. Scope-bound keyset pagination; current visibility and block rules apply on every page.",
+        "operationId": "listSocialCollections",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialCollectionPage"
+                }
+              }
+            },
+            "description": "Current private community content"
+          }
+        }
+      },
       "post": {
         "operationId": "createSocialCollection",
         "parameters": [
@@ -1489,6 +2653,47 @@
               }
             },
             "description": "Created collection"
+          }
+        }
+      }
+    },
+    "/v1/social/collections/{collection_id}": {
+      "get": {
+        "description": "Authenticated owner only. Scope-bound keyset pagination; current visibility and block rules apply on every page.",
+        "operationId": "getSocialCollection",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CollectionID"
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialCollectionContentPage"
+                }
+              }
+            },
+            "description": "Current private community content"
           }
         }
       }
@@ -1586,7 +2791,6 @@
     "/v1/social/conversations/{conversation_id}/accept": {
       "post": {
         "operationId": "acceptSocialConversation",
-        "x-planext4u-bodyless-command": true,
         "parameters": [
           {
             "$ref": "#/components/parameters/ConversationID"
@@ -1606,7 +2810,8 @@
             },
             "description": "Accepted conversation"
           }
-        }
+        },
+        "x-planext4u-bodyless-command": true
       }
     },
     "/v1/social/conversations/{conversation_id}/calls": {
@@ -1705,6 +2910,173 @@
         }
       }
     },
+    "/v1/social/conversations/{conversation_id}/messages/{message_id}/voice:resolve": {
+      "post": {
+        "description": "Read-only resolution of a participant-authorized voice message. Rechecks accepted conversation, bidirectional blocks, message/media ownership, readiness and retention; returns an ephemeral private signed GET URL expiring within 60 seconds. Does not accept owner or asset substitution.",
+        "operationId": "resolveSocialVoiceMessage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ConversationID"
+          },
+          {
+            "$ref": "#/components/parameters/MessageID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveVoiceReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateVoicePresentation"
+                }
+              }
+            },
+            "description": "Short-lived private voice read; Cache-Control no-store."
+          }
+        }
+      }
+    },
+    "/v1/social/creator-rewards": {
+      "get": {
+        "description": "Only the current creator reward history, bounded and scoped. Pending or reviewed claims are not spendable wallet credits.",
+        "operationId": "listSocialCreatorRewards",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListCursor"
+          },
+          {
+            "$ref": "#/components/parameters/ListLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialCreatorRewardPage"
+                }
+              }
+            },
+            "description": "Scoped current response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current eligibility or consent denied"
+          },
+          "404": {
+            "description": "Source unavailable"
+          },
+          "409": {
+            "description": "Revision or replay conflict"
+          },
+          "503": {
+            "description": "Reward program or source authority unavailable"
+          }
+        }
+      }
+    },
+    "/v1/social/creator-rewards/eligibility": {
+      "get": {
+        "description": "Current optional creator reward program eligibility and enrollment; unconfigured policy never promises points.",
+        "operationId": "getSocialCreatorEligibility",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialCreatorEligibility"
+                }
+              }
+            },
+            "description": "Scoped current response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current eligibility or consent denied"
+          },
+          "404": {
+            "description": "Source unavailable"
+          },
+          "409": {
+            "description": "Revision or replay conflict"
+          },
+          "503": {
+            "description": "Reward program or source authority unavailable"
+          }
+        }
+      }
+    },
+    "/v1/social/creator-rewards/enrollment": {
+      "put": {
+        "description": "Explicit revisioned opt-in/withdrawal. Enrollment never creates a wallet credit.",
+        "operationId": "setSocialCreatorEnrollment",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SocialCreatorEnrollmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialCreatorEnrollment"
+                }
+              }
+            },
+            "description": "Scoped current response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current eligibility or consent denied"
+          },
+          "404": {
+            "description": "Source unavailable"
+          },
+          "409": {
+            "description": "Revision or replay conflict"
+          },
+          "503": {
+            "description": "Reward program or source authority unavailable"
+          }
+        }
+      }
+    },
     "/v1/social/ephemeral": {
       "get": {
         "operationId": "listSocialEphemeral",
@@ -1795,6 +3167,93 @@
         }
       }
     },
+    "/v1/social/ephemeral/{content_id}/interactions": {
+      "post": {
+        "description": "Explicit canonical reel/story engagement; current content, consent and privacy apply. Replaying a command does not create another interaction.",
+        "operationId": "recordSocialEphemeralInteraction",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ContentID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SocialEphemeralInteractionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialEphemeralInteraction"
+                }
+              }
+            },
+            "description": "Scoped current response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current eligibility or consent denied"
+          },
+          "404": {
+            "description": "Source unavailable"
+          },
+          "409": {
+            "description": "Revision or replay conflict"
+          },
+          "503": {
+            "description": "Reward program or source authority unavailable"
+          }
+        }
+      }
+    },
+    "/v1/social/ephemeral/{content_id}/media/resolve": {
+      "post": {
+        "description": "Read-only private published visual resolution. Rechecks canonical owner/asset binding, live profile privacy, accepted follow, bidirectional blocks and current content/media retention before and after signing. Requires actual sanitized sealed media; URL expires within 60 seconds and never outlives active story retention.",
+        "operationId": "resolveSocialEphemeralVisual",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ContentID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveVisualReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateVisualPresentation"
+                }
+              }
+            },
+            "description": "Short-lived private image/video presentation with actual decoded dimensions; Cache-Control no-store."
+          }
+        }
+      }
+    },
     "/v1/social/feed": {
       "get": {
         "operationId": "getSocialFeed",
@@ -1831,16 +3290,63 @@
         }
       }
     },
+    "/v1/social/follow-requests": {
+      "get": {
+        "description": "Authenticated owner only. Scope-bound keyset pagination; current visibility and block rules apply on every page.",
+        "operationId": "listSocialFollowRequests",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialFollowRequestPage"
+                }
+              }
+            },
+            "description": "Current private community content"
+          }
+        }
+      }
+    },
     "/v1/social/follow-requests/{follower_id}/accept": {
       "post": {
         "operationId": "acceptSocialFollow",
-        "x-planext4u-bodyless-command": true,
         "parameters": [
           {
             "$ref": "#/components/parameters/FollowerID"
           },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "description": "Quoted pending request ID; binds acceptance/retries to the displayed request and rejects revoked/replaced requests.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "maxLength": 130,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1853,6 +3359,57 @@
               }
             },
             "description": "Accepted follow"
+          }
+        },
+        "x-planext4u-bodyless-command": true
+      }
+    },
+    "/v1/social/me/profile": {
+      "get": {
+        "operationId": "getOwnSocialProfile",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedSocialProfile"
+                }
+              }
+            },
+            "description": "Current owner-authored facts with numeric revision. New profiles default private."
+          }
+        }
+      },
+      "post": {
+        "operationId": "updateOwnSocialProfile",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOwnSocialProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedSocialProfile"
+                }
+              }
+            },
+            "description": "Current owned profile. Replay re-reads current truth."
           }
         }
       }
@@ -1892,7 +3449,6 @@
     "/v1/social/media/{media_id}/appeals": {
       "post": {
         "operationId": "appealSocialMedia",
-        "x-planext4u-bodyless-command": true,
         "parameters": [
           {
             "$ref": "#/components/parameters/MediaID"
@@ -1911,6 +3467,67 @@
               }
             },
             "description": "Appeal accepted"
+          }
+        },
+        "x-planext4u-bodyless-command": true
+      }
+    },
+    "/v1/social/message-recipients": {
+      "get": {
+        "description": "Bounded literal name or @handle prefix search. Returns only currently eligible same-scope public or explicitly consented recipients. Private strangers, blocked and inactive identities are omitted before pagination. Does not search email or phone. Responses must not be cached.",
+        "operationId": "searchSocialMessageRecipients",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 3,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 768,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 30,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialRecipientPage"
+                }
+              }
+            },
+            "description": "Eligible recipients and an optional viewer/query-bound continuation cursor"
+          },
+          "400": {
+            "description": "Invalid search, cursor or limit"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current scope is unavailable"
+          },
+          "503": {
+            "description": "Recipient authority is unavailable"
           }
         }
       }
@@ -2074,6 +3691,42 @@
         }
       }
     },
+    "/v1/social/posts/{post_id}/media/{asset_id}/resolve": {
+      "post": {
+        "description": "Read-only private published visual resolution. Rechecks canonical owner/asset binding, live profile privacy, accepted follow, bidirectional blocks and current content/media retention before and after signing. Requires actual sanitized sealed media; URL expires within 60 seconds and never outlives active story retention.",
+        "operationId": "resolveSocialPostVisual",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PostID"
+          },
+          {
+            "$ref": "#/components/parameters/VisualAssetID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveVisualReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateVisualPresentation"
+                }
+              }
+            },
+            "description": "Short-lived private image/video presentation with actual decoded dimensions; Cache-Control no-store."
+          }
+        }
+      }
+    },
     "/v1/social/posts/{post_id}/reports": {
       "post": {
         "operationId": "reportSocialPost",
@@ -2182,28 +3835,6 @@
         }
       }
     },
-    "/v1/social/profile-handles/{handle}": {
-      "get": {
-        "operationId": "getSocialProfileByHandle",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/Handle"
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SocialProfile"
-                }
-              }
-            },
-            "description": "Tenant and country scoped profile resolved case-insensitively by handle"
-          }
-        }
-      }
-    },
     "/v1/social/presence": {
       "put": {
         "operationId": "setSocialPresence",
@@ -2253,6 +3884,28 @@
         }
       }
     },
+    "/v1/social/profile-handles/{handle}": {
+      "get": {
+        "operationId": "getSocialProfileByHandle",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Handle"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialProfile"
+                }
+              }
+            },
+            "description": "Tenant and country scoped profile resolved case-insensitively by handle"
+          }
+        }
+      }
+    },
     "/v1/social/profiles/{profile_id}": {
       "get": {
         "operationId": "getSocialProfile",
@@ -2271,6 +3924,38 @@
               }
             },
             "description": "Authorized profile"
+          }
+        }
+      }
+    },
+    "/v1/social/profiles/{profile_id}/avatar:resolve": {
+      "post": {
+        "operationId": "resolveSocialAvatar",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProfileID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveSocialAvatarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateSocialAvatar"
+                }
+              }
+            },
+            "description": "Bound, currently visible, actually processed profile photo capability lasting at most60seconds."
           }
         }
       }
@@ -2309,7 +3994,6 @@
     "/v1/social/profiles/{profile_id}/follow": {
       "post": {
         "operationId": "followSocialProfile",
-        "x-planext4u-bodyless-command": true,
         "parameters": [
           {
             "$ref": "#/components/parameters/ProfileID"
@@ -2328,6 +4012,42 @@
               }
             },
             "description": "Accepted follow or private request"
+          }
+        },
+        "x-planext4u-bodyless-command": true
+      }
+    },
+    "/v1/social/profiles/{profile_id}/messaging-entry": {
+      "get": {
+        "description": "Rechecks current identity, scope, bidirectional blocks and privacy/explicit conversation consent. This read never opens, accepts or sends a conversation.",
+        "operationId": "getSocialMessagingEntry",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProfileID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialRecipientEntry"
+                }
+              }
+            },
+            "description": "Current messaging action for an eligible recipient"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current scope is unavailable"
+          },
+          "404": {
+            "description": "Recipient unavailable"
+          },
+          "503": {
+            "description": "Recipient authority is unavailable"
           }
         }
       }
@@ -2363,6 +4083,173 @@
               }
             },
             "description": "Block or mute state"
+          }
+        }
+      }
+    },
+    "/v1/social/telemetry/content/{source_kind}/{source_id}": {
+      "get": {
+        "description": "Creator-only current qualifying interaction counts within the retained reporting window. No viewer/device identifiers are exposed.",
+        "operationId": "getSocialContentTelemetry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_kind",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialContentTelemetry"
+                }
+              }
+            },
+            "description": "Scoped current response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current eligibility or consent denied"
+          },
+          "404": {
+            "description": "Source unavailable"
+          },
+          "409": {
+            "description": "Revision or replay conflict"
+          },
+          "503": {
+            "description": "Reward program or source authority unavailable"
+          }
+        }
+      }
+    },
+    "/v1/social/telemetry/views": {
+      "post": {
+        "description": "Starts a bounded server-issued view session for currently visible processed content after current optional analytics consent. It is first-party telemetry and does not prove a human view or award points by itself.",
+        "operationId": "startSocialQualifiedView",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartSocialQualifiedViewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialQualifiedViewSession"
+                }
+              }
+            },
+            "description": "Scoped current response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current eligibility or consent denied"
+          },
+          "404": {
+            "description": "Source unavailable"
+          },
+          "409": {
+            "description": "Revision or replay conflict"
+          },
+          "503": {
+            "description": "Reward program or source authority unavailable"
+          }
+        }
+      }
+    },
+    "/v1/social/telemetry/views/{session_id}/pulses": {
+      "post": {
+        "description": "Ordered authenticated foreground/playback evidence. Retry an uncertain pulse with exactly the original token, sequence, key and body; only an acknowledged response advances the token. Revoked consent/source authority prevents qualification.",
+        "operationId": "pulseSocialQualifiedView",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SocialViewPulseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialViewPulseResult"
+                }
+              }
+            },
+            "description": "Scoped current response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current eligibility or consent denied"
+          },
+          "404": {
+            "description": "Source unavailable"
+          },
+          "409": {
+            "description": "Revision or replay conflict"
+          },
+          "503": {
+            "description": "Reward program or source authority unavailable"
           }
         }
       }

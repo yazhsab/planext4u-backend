@@ -5,6 +5,8 @@ package supply
 import (
 	"context"
 	"errors"
+	"github.com/yazhsab/planext4u-backend/internal/bankverification"
+	"github.com/yazhsab/planext4u-backend/internal/media"
 	"os"
 	"testing"
 	"time"
@@ -48,6 +50,10 @@ func TestPostgresVendorOnboardingCatalogReplayRestartAndIsolation(t *testing.T) 
 	}
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 	service, err := NewPostgresService(pool, func() time.Time { return now })
+	if service != nil {
+		service.SetMediaValidator(domainTestMediaAuthority{})
+		service.SetBankAuthority(domainTestBankAuthority{})
+	}
 	if err != nil || service.Ready(ctx) != nil {
 		t.Fatalf("service=%#v err=%v", service, err)
 	}
@@ -57,6 +63,10 @@ func TestPostgresVendorOnboardingCatalogReplayRestartAndIsolation(t *testing.T) 
 		t.Fatalf("registered=%#v replay=%t err=%v", registered, replay, err)
 	}
 	restarted, _ := NewPostgresService(pool, func() time.Time { return now })
+	if restarted != nil {
+		restarted.SetMediaValidator(domainTestMediaAuthority{})
+		restarted.SetBankAuthority(domainTestBankAuthority{})
+	}
 	replayed, replay, err := restarted.Register(vendor, "supply-register-postgres-001", RegisterRequest{BusinessName: "P4U Local Services", BusinessType: "SOLE_PROPRIETOR", ContactName: "Local Vendor"})
 	if err != nil || !replay || replayed.ID != registered.ID {
 		t.Fatalf("restart replay=%#v replay=%t err=%v", replayed, replay, err)
@@ -64,11 +74,20 @@ func TestPostgresVendorOnboardingCatalogReplayRestartAndIsolation(t *testing.T) 
 	if _, _, err := restarted.Register(vendor, "supply-register-postgres-001", RegisterRequest{BusinessName: "Changed Business", BusinessType: "SOLE_PROPRIETOR", ContactName: "Local Vendor"}); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("register conflict=%v", err)
 	}
+
+	restarted.SetMediaValidator(domainMediaValidatorFunc(func(context.Context, string, string, string, string, media.Purpose, ...string) error {
+		return media.ErrNotFound
+	}))
+	if _, _, err := restarted.SubmitDocuments(vendor, "supply-documents-postgres-01", 1, DocumentsRequest{Documents: []Document{{Kind: "IDENTITY_PROOF", AssetID: supplyAssetOne}, {Kind: "BUSINESS_LICENSE", AssetID: supplyAssetTwo}}}); !errors.Is(err, media.ErrNotFound) {
+		t.Fatalf("unowned onboarding evidence accepted: %v", err)
+	}
+	restarted.SetMediaValidator(domainTestMediaAuthority{})
+	restarted.SetBankAuthority(domainTestBankAuthority{})
 	value, _, err := restarted.SubmitDocuments(vendor, "supply-documents-postgres-01", 1, DocumentsRequest{Documents: []Document{{Kind: "IDENTITY_PROOF", AssetID: supplyAssetOne}, {Kind: "BUSINESS_LICENSE", AssetID: supplyAssetTwo}}})
 	if err != nil || value.Status != StatusDocumentsSubmitted {
 		t.Fatalf("documents=%#v err=%v", value, err)
 	}
-	ops := Actor{TenantID: supplyTenantOne, Country: "IN", Subject: supplyOpsOne, Roles: []string{"OPS_ADMIN"}}
+	ops := Actor{TenantID: supplyTenantOne, Country: "IN", Subject: supplyOpsOne, Roles: []string{"OPS_ADMIN"}, MFAVerified: true}
 	for _, transition := range []TransitionRequest{{Status: StatusOCRReview, Reason: "OCR review completed"}, {Status: StatusKYCReview, Reason: "KYC review completed"}, {Status: StatusFieldVisitRequired, Reason: "Field visit is required"}} {
 		value, _, err = restarted.TransitionForVendor(ops, "supply-transition-"+string(transition.Status)+"-001", supplyVendorOne, value.Revision, transition)
 		if err != nil {
@@ -88,11 +107,16 @@ func TestPostgresVendorOnboardingCatalogReplayRestartAndIsolation(t *testing.T) 
 	if err != nil || len(value.Zones) != 1 {
 		t.Fatalf("zones=%#v err=%v", value, err)
 	}
+	restarted.SetBankAuthority(nil)
+	if _, _, err := restarted.SubmitBank(vendor, "bank-unavailable-denied-001", value.Revision, BankAccount{Reference: "bankref_supplyvendor0001"}); !errors.Is(err, bankverification.ErrUnavailable) {
+		t.Fatalf("bank authority bypass: %v", err)
+	}
+	restarted.SetBankAuthority(domainTestBankAuthority{})
 	value, _, err = restarted.SubmitBank(vendor, "supply-bank-postgres-000001", value.Revision, BankAccount{Reference: "bankref_supplyvendor0001", HolderName: "P4U Local Services", Last4: "4567", IFSC: "HDFC0001234"})
 	if err != nil || value.Status != StatusBankReview {
 		t.Fatalf("bank=%#v err=%v", value, err)
 	}
-	finance := Actor{TenantID: supplyTenantOne, Country: "IN", Subject: supplyFinanceOne, Roles: []string{"FINANCE"}}
+	finance := Actor{TenantID: supplyTenantOne, Country: "IN", Subject: supplyFinanceOne, Roles: []string{"FINANCE"}, MFAVerified: true}
 	value, _, err = restarted.VerifyBank(finance, "supply-bank-verify-postgres1", supplyVendorOne, value.Revision, "Bank penny verification passed")
 	if err != nil || value.Bank.Status != "VERIFIED" {
 		t.Fatalf("bank verified=%#v err=%v", value, err)
@@ -100,6 +124,26 @@ func TestPostgresVendorOnboardingCatalogReplayRestartAndIsolation(t *testing.T) 
 	value, _, err = restarted.TransitionForVendor(ops, "supply-approve-postgres-0001", supplyVendorOne, value.Revision, TransitionRequest{Status: StatusApproved, Reason: "All onboarding controls passed"})
 	if err != nil || !value.Verified || value.Status != StatusApproved {
 		t.Fatalf("approved=%#v err=%v", value, err)
+	}
+	if _, _, err := restarted.UpdateApplicationProfile(vendor, "approved-profile-edit-deny", value.Revision, RegisterRequest{BusinessName: "Changed Business", BusinessType: "SOLE_PROPRIETOR", ContactName: "Changed Contact"}); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("approved identity mutable: %v", err)
+	}
+	correctionActor := vendor
+	correctionActor.Subject = "20000000-0000-4000-8000-000000000099"
+	corrected, _, err := restarted.Register(correctionActor, "correction-register-key-001", RegisterRequest{BusinessName: "Old Business", BusinessType: "SOLE_PROPRIETOR", ContactName: "Wrong Name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrected, _, err = restarted.UpdateApplicationProfile(correctionActor, "correction-update-key-0001", corrected.Revision, RegisterRequest{BusinessName: "Corrected Business", BusinessType: "SOLE_PROPRIETOR", ContactName: "Correct Name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := restarted.Application(correctionActor)
+	if err != nil || restored.ContactName != "Correct Name" || restored.Revision != 2 || restored.Bank != nil || len(restored.Documents) != 0 {
+		t.Fatalf("correction not durable: %+v %v", restored, err)
+	}
+	if _, _, err = restarted.UpdateApplicationProfile(correctionActor, "correction-stale-key-0001", 1, RegisterRequest{BusinessName: "Other Business", BusinessType: "SOLE_PROPRIETOR", ContactName: "Wrong Name"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale correction accepted: %v", err)
 	}
 	item, replay, err := restarted.UpsertCatalog(vendor, "supply-catalog-postgres-0001", "", 0, CatalogRequest{Kind: CatalogService, Name: "Electrical repair", Description: "Verified home electrical repair", SKU: "ELEC-SERVICE-01", Price: Money{AmountMinor: 50000, Currency: "INR"}})
 	if err != nil || replay || item.Revision != 1 {
@@ -135,7 +179,7 @@ func TestPostgresVendorOnboardingCatalogReplayRestartAndIsolation(t *testing.T) 
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM supply.catalog_items`).Scan(&itemCount); err != nil {
 		t.Fatal(err)
 	}
-	if applicationCount != 1 || timelineCount != 9 || itemCount != 1 {
+	if applicationCount != 2 || timelineCount != 11 || itemCount != 1 {
 		t.Fatalf("applications=%d timeline=%d items=%d", applicationCount, timelineCount, itemCount)
 	}
 }

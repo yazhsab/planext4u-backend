@@ -15,16 +15,17 @@ import (
 type idem struct{ fingerprint, resourceID string }
 
 type Service struct {
-	clock       func() time.Time
-	config      Configuration
-	mu          sync.Mutex
-	sequence    int64
-	homes       map[string]*HomeListing
-	classifieds map[string]*ClassifiedListing
-	inquiries   map[string]Inquiry
-	visits      map[string]Visit
-	verified    map[string]bool
-	idempotency map[string]idem
+	clock           func() time.Time
+	config          Configuration
+	mu              sync.Mutex
+	sequence        int64
+	homes           map[string]*HomeListing
+	classifieds     map[string]*ClassifiedListing
+	inquiries       map[string]Inquiry
+	visits          map[string]Visit
+	verified        map[string]bool
+	idempotency     map[string]idem
+	workflowReplays map[string]workflowReplay
 }
 
 var (
@@ -89,10 +90,11 @@ func NewService(config Configuration, clock func() time.Time) (*Service, error) 
 
 func (service *Service) SearchHomes(actor Actor, filter HomeSearch) (HomePage, error) {
 	limit, cursor, err := listingPageBounds(filter.Limit, filter.Cursor)
+	area, geoErr := homeSearchArea(filter)
 	if !browserReader(actor) {
 		return HomePage{}, ErrForbidden
 	}
-	if err != nil || filter.MinPrice < 0 || filter.MaxPrice < 0 || filter.MaxPrice > 0 && filter.MinPrice > filter.MaxPrice {
+	if err != nil || geoErr != nil || filter.MinPrice < 0 || filter.MaxPrice < 0 || filter.MaxPrice > 0 && filter.MinPrice > filter.MaxPrice {
 		return HomePage{}, ErrInvalidRequest
 	}
 	service.mu.Lock()
@@ -122,6 +124,9 @@ func (service *Service) SearchHomes(actor Actor, filter HomeSearch) (HomePage, e
 		if filter.MaxPrice > 0 && item.Price.AmountMinor > filter.MaxPrice {
 			continue
 		}
+		if !inHomeSearchArea(*item, area) {
+			continue
+		}
 		values = append(values, presentHome(actor, *item))
 	}
 	sort.Slice(values, func(i, j int) bool {
@@ -134,7 +139,7 @@ func (service *Service) SearchHomes(actor Actor, filter HomeSearch) (HomePage, e
 		}
 		return values[i].ID > values[j].ID
 	})
-	page := HomePage{Items: []HomeListing{}}
+	page := HomePage{Items: []HomeListing{}, SearchArea: area}
 	for _, value := range values {
 		if !listingIsAfterCursor(homeFeatured(value, now), value.UpdatedAt, value.ID, cursor) {
 			continue
@@ -189,19 +194,23 @@ func (service *Service) PublishHome(actor Actor, key, id string, revision int64)
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.homes[id]
-	if value == nil || value.OwnerID != actor.Subject {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || value.OwnerID != actor.Subject {
 		return HomeListing{}, false, ErrNotFound
 	}
 	scope := idemScope(actor, "home-publish:"+id, key)
-	if _, ok := service.idempotency[scope]; ok {
+	if previous, ok := service.idempotency[scope]; ok {
+		if previous.fingerprint != digest(revision) {
+			return HomeListing{}, false, ErrIdempotencyConflict
+		}
 		return presentHome(actor, *value), true, nil
 	}
-	if !value.KYCVerified {
+	if !service.verified[actor.Subject] {
 		return HomeListing{}, false, ErrForbidden
 	}
 	if value.Revision != revision || value.Status != "DRAFT" {
 		return HomeListing{}, false, ErrConflict
 	}
+	value.KYCVerified = true
 	value.Status, value.Revision, value.UpdatedAt = "ACTIVE", value.Revision+1, service.clock().UTC()
 	service.idempotency[scope] = idem{digest(revision), id}
 	return presentHome(actor, *value), false, nil
@@ -223,7 +232,7 @@ func (service *Service) Inquire(actor Actor, key, id, message string) (Inquiry, 
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	listing := service.homes[id]
-	if listing == nil || listing.Status != "ACTIVE" || listing.OwnerID == actor.Subject {
+	if listing == nil || listing.tenantID != actor.TenantID || listing.country != actor.Country || listing.Status != "ACTIVE" || !service.verified[listing.OwnerID] || listing.OwnerID == actor.Subject {
 		return Inquiry{}, false, ErrForbidden
 	}
 	scope, fingerprint := idemScope(actor, "home-inquiry:"+id, key), digest(message)
@@ -233,7 +242,8 @@ func (service *Service) Inquire(actor Actor, key, id, message string) (Inquiry, 
 		}
 		return service.inquiries[previous.resourceID], true, nil
 	}
-	value := Inquiry{ID: service.next("home-inquiry"), ListingID: id, BuyerID: actor.Subject, Message: message, Status: "OPEN", CreatedAt: service.clock().UTC()}
+	value := Inquiry{Revision: 1, UpdatedAt: service.clock().UTC(), ID: service.next("home-inquiry"), ListingID: id, BuyerID: actor.Subject, Message: message, ListingTitle: listing.Title, Status: "OPEN", CreatedAt: service.clock().UTC()}
+	value.AllowedActions = inquiryActions(actor, listing.OwnerID, value, true)
 	service.inquiries[value.ID], service.idempotency[scope] = value, idem{fingerprint, value.ID}
 	return value, false, nil
 }
@@ -245,7 +255,7 @@ func (service *Service) ScheduleVisit(actor Actor, key, id string, scheduledAt t
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	listing := service.homes[id]
-	if listing == nil || listing.Status != "ACTIVE" || listing.OwnerID == actor.Subject {
+	if listing == nil || listing.tenantID != actor.TenantID || listing.country != actor.Country || listing.Status != "ACTIVE" || !service.verified[listing.OwnerID] || listing.OwnerID == actor.Subject {
 		return Visit{}, false, ErrForbidden
 	}
 	scope, fingerprint := idemScope(actor, "home-visit:"+id, key), digest(scheduledAt)
@@ -255,7 +265,8 @@ func (service *Service) ScheduleVisit(actor Actor, key, id string, scheduledAt t
 		}
 		return service.visits[previous.resourceID], true, nil
 	}
-	value := Visit{ID: service.next("home-visit"), ListingID: id, VisitorID: actor.Subject, ScheduledAt: scheduledAt.UTC(), Status: "REQUESTED", CreatedAt: service.clock().UTC()}
+	value := Visit{Revision: 1, UpdatedAt: service.clock().UTC(), ID: service.next("home-visit"), ListingID: id, VisitorID: actor.Subject, ScheduledAt: scheduledAt.UTC(), ListingTitle: listing.Title, Status: "REQUESTED", CreatedAt: service.clock().UTC()}
+	value.AllowedActions = visitActions(actor, listing.OwnerID, value, true, service.clock().UTC())
 	service.visits[value.ID], service.idempotency[scope] = value, idem{fingerprint, value.ID}
 	return value, false, nil
 }
@@ -290,6 +301,12 @@ func (service *Service) UpgradeHome(actor Actor, key, id, plan string) (HomeList
 }
 
 func (service *Service) BrowseClassifieds(actor Actor, filter ClassifiedSearch) (ClassifiedPage, error) {
+	if filter.GeographyKind != "" || filter.GeographyID != "" {
+		return ClassifiedPage{}, ErrGeographyUnavailable
+	}
+	if !validClassifiedSearch(filter) {
+		return ClassifiedPage{}, ErrInvalidRequest
+	}
 	limit, cursor, err := listingPageBounds(filter.Limit, filter.Cursor)
 	if !browserReader(actor) {
 		return ClassifiedPage{}, ErrForbidden
@@ -314,6 +331,9 @@ func (service *Service) BrowseClassifieds(actor Actor, filter ClassifiedSearch) 
 			continue
 		}
 		if filter.Locality != "" && !strings.Contains(strings.ToLower(item.Locality), strings.ToLower(filter.Locality)) {
+			continue
+		}
+		if !matchesClassifiedProfile(*item, filter) {
 			continue
 		}
 		values = append(values, presentClassified(actor, *item))
@@ -350,6 +370,9 @@ func (service *Service) Classified(actor Actor, id string) (ClassifiedListing, e
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.classifieds[id]
+	if value != nil && value.Status == "PUBLISHED" && !service.clock().UTC().Before(value.ExpiresAt) {
+		value.Status = "EXPIRED"
+	}
 	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || (value.Status != "PUBLISHED" && value.OwnerID != actor.Subject) {
 		return ClassifiedListing{}, ErrNotFound
 	}
@@ -376,6 +399,10 @@ func (service *Service) CreateClassified(actor Actor, key string, request Classi
 		}
 	}
 	value := &ClassifiedListing{ID: service.next("classified-listing"), Revision: 1, OwnerID: actor.Subject, Category: strings.ToUpper(request.Category), Title: strings.TrimSpace(request.Title), Description: strings.TrimSpace(request.Description), Price: request.Price, Locality: strings.TrimSpace(request.Locality), MediaAssetIDs: cleanList(request.MediaAssetIDs), Status: status, Plan: "STANDARD", ContactMasked: maskContact(request.Contact), WhatsAppEnabled: request.WhatsAppEnabled, ExpiresAt: now.Add(30 * 24 * time.Hour), CreatedAt: now, UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country, contact: strings.TrimSpace(request.Contact)}
+	value.Job = request.Job
+	value.Matrimony = request.Matrimony
+	cloned := cloneClassified(*value)
+	value = &cloned
 	service.classifieds[value.ID], service.idempotency[scope] = value, idem{fingerprint, value.ID}
 	return presentClassified(actor, *value), false, nil
 }
@@ -388,7 +415,7 @@ func (service *Service) RevealContact(actor Actor, id string, request ContactReq
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.classifieds[id]
-	if value == nil || value.Status != "PUBLISHED" || value.OwnerID == actor.Subject || (channel == "WHATSAPP" && !value.WhatsAppEnabled) {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || value.Status != "PUBLISHED" || !service.clock().UTC().Before(value.ExpiresAt) || value.OwnerID == actor.Subject || (channel == "WHATSAPP" && !value.WhatsAppEnabled) {
 		return ClassifiedListing{}, ErrForbidden
 	}
 	result := presentClassified(actor, *value)
@@ -403,14 +430,14 @@ func (service *Service) RepostClassified(actor Actor, key, id string) (Classifie
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	value := service.classifieds[id]
-	if value == nil || value.OwnerID != actor.Subject {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || value.OwnerID != actor.Subject {
 		return ClassifiedListing{}, false, ErrNotFound
 	}
 	scope := idemScope(actor, "classified-repost:"+id, key)
 	if _, ok := service.idempotency[scope]; ok {
 		return presentClassified(actor, *value), true, nil
 	}
-	if value.Status != "EXPIRED" && service.clock().UTC().Before(value.ExpiresAt) {
+	if (value.Status != "EXPIRED" && value.Status != "PUBLISHED") || service.clock().UTC().Before(value.ExpiresAt) {
 		return ClassifiedListing{}, false, ErrConflict
 	}
 	value.Status, value.ExpiresAt, value.UpdatedAt, value.Revision = "PUBLISHED", service.clock().UTC().Add(30*24*time.Hour), service.clock().UTC(), value.Revision+1
@@ -496,10 +523,12 @@ func (service *Service) estimate(value HomeListing) HomeEstimate {
 		adjustment = 112
 	}
 	amount := value.Price.AmountMinor * adjustment / 100
-	return HomeEstimate{Version: "homes-avm-2026.08", Amount: Money{AmountMinor: amount, Currency: value.Price.Currency}, PricePerArea: Money{AmountMinor: amount / int64(value.AreaSqFt), Currency: value.Price.Currency}, Factors: map[string]string{"locality": "weighted", "property_type": strings.ToLower(value.PropertyType), "confidence": "indicative"}, GeneratedAt: service.clock().UTC()}
+	return HomeEstimate{Version: "homes-avm-2026.08", Availability: "SYNTHETIC", Source: "SYNTHETIC_FIXTURE", Amount: &Money{AmountMinor: amount, Currency: value.Price.Currency}, PricePerArea: &Money{AmountMinor: amount / int64(value.AreaSqFt), Currency: value.Price.Currency}, Factors: map[string]string{"locality": "weighted", "property_type": strings.ToLower(value.PropertyType), "confidence": "indicative"}, GeneratedAt: service.clock().UTC()}
 }
 
 func presentHome(actor Actor, value HomeListing) HomeListing {
+	location := approximateHomeLocation(value.Latitude, value.Longitude)
+	value.ApproximateLocation = &location
 	value.Amenities, value.MediaAssetIDs = append([]string(nil), value.Amenities...), append([]string(nil), value.MediaAssetIDs...)
 	value.Estimate.Factors = cloneMap(value.Estimate.Factors)
 	value.AllowedActions = []string{}
@@ -507,7 +536,16 @@ func presentHome(actor Actor, value HomeListing) HomeListing {
 		value.AllowedActions = []string{"INQUIRE", "SCHEDULE_VISIT", "VIEW_ESTIMATE"}
 	}
 	if value.OwnerID == actor.Subject {
-		value.AllowedActions = []string{"EDIT", "UPGRADE"}
+		value.AllowedActions = []string{}
+		if value.Status != "CLOSED" {
+			value.AllowedActions = append(value.AllowedActions, "WITHDRAW")
+			if value.Status != "ACTIVE" || value.KYCVerified {
+				value.AllowedActions = append(value.AllowedActions, "EDIT")
+			}
+		}
+		if value.Status == "ACTIVE" && value.KYCVerified {
+			value.AllowedActions = append(value.AllowedActions, "UPGRADE")
+		}
 		if value.Status == "DRAFT" && value.KYCVerified {
 			value.AllowedActions = append(value.AllowedActions, "PUBLISH")
 		}
@@ -524,7 +562,16 @@ func presentClassified(actor Actor, value ClassifiedListing) ClassifiedListing {
 		value.AllowedActions = []string{"CONTACT", "REPORT"}
 	}
 	if value.OwnerID == actor.Subject {
-		value.AllowedActions = []string{"EDIT", "UPGRADE"}
+		value.AllowedActions = []string{}
+		if value.Status != "WITHDRAWN" {
+			value.AllowedActions = append(value.AllowedActions, "WITHDRAW")
+			if value.Status != "REMOVED" {
+				value.AllowedActions = append(value.AllowedActions, "EDIT")
+			}
+		}
+		if value.Status == "PUBLISHED" {
+			value.AllowedActions = append(value.AllowedActions, "UPGRADE")
+		}
 		if value.Status == "EXPIRED" {
 			value.AllowedActions = append(value.AllowedActions, "REPOST")
 		}
@@ -537,7 +584,13 @@ func validHome(title, propertyType, purpose, locality string, area, bedrooms int
 }
 
 func validClassified(value ClassifiedRequest) bool {
-	return len(strings.TrimSpace(value.Category)) >= 2 && len(strings.TrimSpace(value.Title)) >= 4 && len([]rune(strings.TrimSpace(value.Description))) >= 8 && len([]rune(value.Description)) <= 5000 && value.Price.AmountMinor >= 0 && len(value.Price.Currency) == 3 && len(strings.TrimSpace(value.Locality)) >= 2 && len(value.MediaAssetIDs) <= 10 && len(strings.TrimSpace(value.Contact)) >= 8
+	if !validClassifiedMoney(value.Price) {
+		return false
+	}
+	if !validClassifiedProfiles(value.Category, value.Job, value.Matrimony) {
+		return false
+	}
+	return len(strings.TrimSpace(value.Category)) >= 2 && len(strings.TrimSpace(value.Title)) >= 4 && len([]rune(strings.TrimSpace(value.Description))) >= 8 && len([]rune(value.Description)) <= 5000 && value.Price.AmountMinor >= 0 && len(value.Price.Currency) == 3 && len(strings.TrimSpace(value.Locality)) >= 2 && len(value.MediaAssetIDs) <= 10 && validMarketplaceContact(value.Contact, value.WhatsAppEnabled)
 }
 
 func customer(actor Actor) bool { return validActor(actor) && hasRole(actor, "CUSTOMER") }
@@ -591,6 +644,19 @@ func cloneHome(value HomeListing) HomeListing {
 }
 func cloneClassified(value ClassifiedListing) ClassifiedListing {
 	value.MediaAssetIDs = append([]string(nil), value.MediaAssetIDs...)
+	if value.Job != nil {
+		copy := *value.Job
+		copy.Skills = append([]string{}, copy.Skills...)
+		value.Job = &copy
+	}
+	if value.Matrimony != nil {
+		copy := *value.Matrimony
+		value.Matrimony = &copy
+	}
+	if value.Location != nil {
+		copy := *value.Location
+		value.Location = &copy
+	}
 	return value
 }
 func cloneMap(value map[string]string) map[string]string {

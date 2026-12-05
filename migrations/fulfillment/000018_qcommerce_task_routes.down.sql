@@ -1,0 +1,11 @@
+SET ROLE planext4u_fulfillment_owner;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM fulfillment.qcommerce_task_routes) THEN RAISE EXCEPTION 'accepted Q-commerce task routes require archival before rollback';END IF;END $$;
+DROP VIEW fulfillment.qcommerce_order_task_states;
+DROP TABLE fulfillment.qcommerce_offer_notifications,fulfillment.qcommerce_task_routes,fulfillment.qcommerce_inventory_claims;
+DROP INDEX fulfillment.qcommerce_task_scoped_id;
+DROP TRIGGER qcommerce_territory_mutation ON fulfillment.territories;
+DROP FUNCTION fulfillment.lock_qcommerce_territory_mutation();
+DROP VIEW fulfillment.qcommerce_dispatch_territories;
+ALTER TABLE fulfillment.delivery_tasks DROP CONSTRAINT delivery_tasks_distance_meters_check;
+ALTER TABLE fulfillment.delivery_tasks ADD CONSTRAINT delivery_tasks_distance_meters_check CHECK(distance_meters>0);
+RESET ROLE;

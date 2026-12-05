@@ -14,7 +14,9 @@ import (
 )
 
 type PostgresRepository struct {
-	pool *pgxpool.Pool
+	pool       *pgxpool.Pool
+	tx         pgx.Tx
+	geographic bool
 }
 
 func NewPostgresRepository(pool *pgxpool.Pool) (*PostgresRepository, error) {
@@ -25,8 +27,13 @@ func NewPostgresRepository(pool *pgxpool.Pool) (*PostgresRepository, error) {
 }
 
 func (repository *PostgresRepository) Ready(ctx context.Context) error {
+	if repository.geographic {
+		if err := repository.geographicReady(ctx); err != nil {
+			return err
+		}
+	}
 	var ready bool
-	if err := repository.pool.QueryRow(ctx, `
+	if err := repository.readQuery().QueryRow(ctx, `
 		SELECT to_regclass('catalog.items') IS NOT NULL
 		   AND to_regclass('catalog.customer_questions') IS NOT NULL
 		   AND to_regclass('catalog.serviceability_zones') IS NOT NULL`).Scan(&ready); err != nil {
@@ -39,7 +46,7 @@ func (repository *PostgresRepository) Ready(ctx context.Context) error {
 }
 
 func (repository *PostgresRepository) Zones(ctx context.Context) ([]Zone, error) {
-	rows, err := repository.pool.Query(ctx, `
+	rows, err := repository.readQuery().Query(ctx, `
 		SELECT tenant_id::text, country, id, locality,
 		       minimum_latitude, maximum_latitude, minimum_longitude, maximum_longitude,
 		       postal_codes
@@ -68,7 +75,7 @@ func (repository *PostgresRepository) Categories(ctx context.Context, tenantID, 
 	if !postgresScope(tenantID, country) {
 		return nil, ErrInvalidRequest
 	}
-	rows, err := repository.pool.Query(ctx, `
+	rows, err := repository.readQuery().Query(ctx, `
 		SELECT id::text, title
 		FROM catalog.items
 		WHERE tenant_id = $1 AND country = $2 AND kind = 'CATEGORY' AND status = 'PUBLISHED'
@@ -107,11 +114,15 @@ func (repository *PostgresRepository) Items(ctx context.Context, tenantID, count
 	if !postgresScope(tenantID, country) {
 		return nil, ErrInvalidRequest
 	}
-	rows, err := repository.pool.Query(ctx, `
+	query := `
 		SELECT id::text, title
 		FROM catalog.items
 		WHERE tenant_id = $1 AND country = $2 AND kind = 'ITEM' AND status = 'PUBLISHED'
-		ORDER BY priority, id`, tenantID, country)
+		ORDER BY priority, id`
+	if repository.tx != nil {
+		query += ` FOR SHARE`
+	}
+	rows, err := repository.readQuery().Query(ctx, query, tenantID, country)
 	if err != nil {
 		return nil, fmt.Errorf("load catalog items: %w", err)
 	}
@@ -138,7 +149,7 @@ func (repository *PostgresRepository) Items(ctx context.Context, tenantID, count
 		return nil, fmt.Errorf("iterate catalog items: %w", err)
 	}
 	rows.Close()
-	questionRows, err := repository.pool.Query(ctx, `
+	questionRows, err := repository.readQuery().Query(ctx, `
 		SELECT question.item_id::text, question.id, question.question_text,
 		       question.customer_identity_id, question.status, question.answer_text,
 		       question.answered_by, question.asked_at, question.answered_at
@@ -193,7 +204,7 @@ func (repository *PostgresRepository) ServiceCollections(ctx context.Context, te
 	if !postgresScope(tenantID, country) || (postalCode != "" && !validPostalCode(postalCode)) {
 		return nil, ErrInvalidRequest
 	}
-	rows, err := repository.pool.Query(ctx, `
+	rows, err := repository.readQuery().Query(ctx, `
 		SELECT id::text, title
 		FROM catalog.items
 		WHERE tenant_id = $1 AND country = $2 AND kind = 'SERVICE_COLLECTION' AND status = 'PUBLISHED'
@@ -248,9 +259,13 @@ func (repository *PostgresRepository) AddQuestion(ctx context.Context, tenantID,
 	if !postgresScope(tenantID, country) || !postgresQuestion(itemID, question) {
 		return Question{}, ErrInvalidRequest
 	}
-	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return Question{}, fmt.Errorf("begin catalog question: %w", err)
+	transaction := repository.tx
+	if transaction == nil {
+		var err error
+		transaction, err = repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			return Question{}, fmt.Errorf("begin catalog question: %w", err)
+		}
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 	lockKey := tenantID + "\x1f" + question.AskedByID + "\x1f" + itemID

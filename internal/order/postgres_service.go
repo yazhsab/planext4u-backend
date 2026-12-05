@@ -42,7 +42,8 @@ func (service *PostgresService) Ready(ctx context.Context) error {
 	if err := service.pool.QueryRow(ctx, `
 		SELECT to_regclass('ordering.orders') IS NOT NULL
 		   AND to_regclass('ordering.idempotency_records') IS NOT NULL
-		   AND to_regclass('ordering.notification_intents') IS NOT NULL`).Scan(&ready); err != nil {
+		   AND to_regclass('ordering.notification_intents') IS NOT NULL
+ AND to_regclass('ordering.rejection_compensations') IS NOT NULL AND to_regclass('ordering.shipments') IS NOT NULL AND to_regclass('ordering.shipment_rejection_compensations') IS NOT NULL AND to_regclass('ordering.return_compensations') IS NOT NULL AND to_regclass('ordering.cancellation_compensations') IS NOT NULL`).Scan(&ready); err != nil {
 		return fmt.Errorf("check ordering schema readiness: %w", err)
 	}
 	if !ready {
@@ -51,11 +52,21 @@ func (service *PostgresService) Ready(ctx context.Context) error {
 	return nil
 }
 
-func (service *PostgresService) Create(scope Scope, idempotencyKey string, snapshot CheckoutSnapshot, paymentCaptured bool) (Order, bool, error) {
-	if !postgresOrderScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !validSnapshot(snapshot) {
+func (service *PostgresService) Create(scope Scope, key string, snapshot CheckoutSnapshot, paymentCaptured bool) (Order, bool, error) {
+	return service.createOrder(scope, key, snapshot, paymentCaptured, false)
+}
+func (service *PostgresService) CreatePending(scope Scope, key string, snapshot CheckoutSnapshot) (Order, bool, error) {
+	return service.createOrder(scope, key, snapshot, false, true)
+}
+func (service *PostgresService) createOrder(scope Scope, idempotencyKey string, snapshot CheckoutSnapshot, paymentCaptured bool, staged bool) (Order, bool, error) {
+	if !postgresOrderScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !validSnapshot(snapshot) || !validQCommerceScope(scope, snapshot) {
 		return Order{}, false, ErrInvalidRequest
 	}
-	fingerprint := orderFingerprint(snapshotFingerprint(snapshot, paymentCaptured))
+	rawFingerprint := snapshotFingerprint(snapshot, paymentCaptured)
+	if staged {
+		rawFingerprint += "\x00STAGED_PENDING"
+	}
+	fingerprint := orderFingerprint(rawFingerprint)
 	ctx, cancel := context.WithTimeout(context.Background(), orderOperationTimeout)
 	defer cancel()
 	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -73,12 +84,18 @@ func (service *PostgresService) Create(scope Scope, idempotencyKey string, snaps
 	}
 	now := service.clock().UTC()
 	status := StatusPendingPayment
-	if paymentCaptured || snapshot.PaymentMethod == "COD" {
+	if !staged && (paymentCaptured || snapshot.PaymentMethod == "COD") {
 		status = StatusPlaced
 	}
 	value := Order{ID: uuid.NewString(), Revision: 1, Status: status, Snapshot: cloneSnapshot(snapshot),
 		AllowedActions: allowedActions(status, nil, nil), Timeline: []TimelineEvent{{Status: status, Actor: "PLATFORM", CreatedAt: now}},
 		CreatedAt: now, UpdatedAt: now, scope: scope}
+	shipments, err := PlanShipments(snapshot, value.ID, status, now)
+	if err != nil {
+		return Order{}, false, err
+	}
+	value.Shipments = shipments
+	applyPlannedWalletSnapshot(&value)
 	if err := persistPostgresOrder(ctx, tx, value, true); err != nil {
 		return Order{}, false, err
 	}
@@ -149,12 +166,7 @@ func (service *PostgresService) Transition(scope Scope, idempotencyKey, orderID 
 	}
 	fingerprint := fmt.Sprintf("transition\x00%s\x00%d\x00%s\x00%s\x00%s", orderID, expectedRevision, target, actor, reason)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if !canTransition(value.Status, target, actor) {
-			return ErrInvalidTransition
-		}
-		value.Status = target
-		value.Timeline = append(value.Timeline, TimelineEvent{Status: target, Actor: actor, Reason: reason, CreatedAt: service.clock().UTC()})
-		return nil
+		return applyAggregateTransition(value, target, actor, reason, service.clock().UTC())
 	})
 }
 
@@ -165,17 +177,26 @@ func (service *PostgresService) RequestReturn(scope Scope, idempotencyKey, order
 	}
 	fingerprint := fmt.Sprintf("return\x00%s\x00%d\x00%v\x00%s", orderID, expectedRevision, normalized, reason)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Status != StatusCompleted && value.Status != StatusDeliveredPendingConfirmation {
+		if len(value.Shipments) == 0 && value.Status != StatusCompleted && value.Status != StatusDeliveredPendingConfirmation && !(value.Snapshot.CashTender != nil && (value.Status == StatusRefunded || value.Status == StatusReturnRejected) && canOpenShipmentReturn(*value)) {
 			return ErrInvalidTransition
 		}
-		refund, err := refundable(value.Snapshot, normalized)
+		if len(value.Shipments) > 0 && !canOpenShipmentReturn(*value) {
+			return ErrInvalidTransition
+		}
+		if err := validateShipmentReturn(*value, normalized); err != nil {
+			return err
+		}
+		refund, err := refundableForOrder(*value, normalized)
 		if err != nil {
 			return err
 		}
 		now := service.clock().UTC()
+		syncReturnHistory(value)
 		value.Return = &ReturnCase{ID: uuid.NewString(), Status: StatusReturnRequested, Lines: normalized, Reason: reason, RefundAmount: refund, CreatedAt: now, UpdatedAt: now}
-		value.Status = StatusReturnRequested
-		value.Timeline = append(value.Timeline, TimelineEvent{Status: value.Status, Actor: "CUSTOMER", Reason: reason, CreatedAt: now})
+		if len(value.Shipments) == 0 {
+			value.Status = StatusReturnRequested
+		}
+		value.Timeline = append(value.Timeline, TimelineEvent{Status: StatusReturnRequested, Actor: "CUSTOMER", Reason: reason, CreatedAt: now})
 		return nil
 	})
 }
@@ -187,11 +208,14 @@ func (service *PostgresService) DecideReturn(scope Scope, idempotencyKey, orderI
 	}
 	fingerprint := fmt.Sprintf("return-decision\x00%s\x00%d\x00%t\x00%s", orderID, expectedRevision, approved, reason)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Status != StatusReturnRequested || value.Return == nil {
+		if value.Return == nil || (len(value.Shipments) == 0 && value.Status != StatusReturnRequested) || (len(value.Shipments) > 0 && value.Return.Status != StatusReturnRequested) {
 			return ErrInvalidTransition
 		}
 		now := service.clock().UTC()
-		value.Status, value.Return.Status, value.Return.UpdatedAt = target, target, now
+		if len(value.Shipments) == 0 {
+			value.Status = target
+		}
+		value.Return.Status, value.Return.UpdatedAt = target, now
 		value.Timeline = append(value.Timeline, TimelineEvent{Status: target, Actor: "ADMIN", Reason: reason, CreatedAt: now})
 		return nil
 	})
@@ -203,7 +227,7 @@ func (service *PostgresService) RecordPOD(scope Scope, idempotencyKey, orderID s
 	}
 	fingerprint := fmt.Sprintf("pod\x00%s\x00%d\x00%+v", orderID, expectedRevision, proof)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Status != StatusOutForDelivery {
+		if len(value.Shipments) > 0 || value.Status != StatusOutForDelivery {
 			return ErrInvalidTransition
 		}
 		now := service.clock().UTC()
@@ -220,13 +244,15 @@ func (service *PostgresService) RecordRefund(scope Scope, idempotencyKey, orderI
 	}
 	fingerprint := fmt.Sprintf("refund\x00%s\x00%d\x00%s\x00%d", orderID, expectedRevision, refundReference, amount.AmountMinor)
 	return service.mutate(scope, idempotencyKey, fingerprint, orderID, expectedRevision, func(value *Order) error {
-		if value.Return == nil || value.Status != StatusReturned || amount != value.Return.RefundAmount {
+		if value.Return == nil || (len(value.Shipments) == 0 && value.Status != StatusReturned) || (len(value.Shipments) > 0 && value.Return.Status != StatusReturned) || amount != value.Return.RefundAmount {
 			return ErrInvalidTransition
 		}
 		now := service.clock().UTC()
 		value.Return.RefundReference, value.Return.Status, value.Return.UpdatedAt = refundReference, StatusRefunded, now
-		value.Status = StatusRefunded
-		value.Timeline = append(value.Timeline, TimelineEvent{Status: value.Status, Actor: "PLATFORM", CreatedAt: now})
+		if len(value.Shipments) == 0 {
+			value.Status = StatusRefunded
+		}
+		value.Timeline = append(value.Timeline, TimelineEvent{Status: StatusRefunded, Actor: "PLATFORM", CreatedAt: now})
 		return nil
 	})
 }
@@ -275,13 +301,34 @@ func (service *PostgresService) mutate(scope Scope, idempotencyKey, rawFingerpri
 	if value.Revision != expectedRevision {
 		return Order{}, false, ErrRevisionConflict
 	}
+	if err = qcommerceMutationLock(ctx, tx, value); err != nil {
+		return Order{}, false, err
+	}
+	previousStatus := value.Status
+	previousShipments := map[string]Status{}
+	for _, s := range value.Shipments {
+		previousShipments[s.ID] = s.Status
+	}
 	if err := apply(&value); err != nil {
 		return Order{}, false, err
 	}
+	if err = qcommerceCancellationAllowed(ctx, tx, value, previousStatus, previousShipments); err != nil {
+		return Order{}, false, err
+	}
+	syncReturnHistory(&value)
 	value.Revision++
 	value.UpdatedAt = service.clock().UTC()
-	value.AllowedActions = allowedActions(value.Status, value.Return, value.Rating)
+	value.AllowedActions = orderActions(value)
 	if err := persistPostgresOrder(ctx, tx, value, false); err != nil {
+		return Order{}, false, err
+	}
+	if err := queueReturnRecovery(ctx, tx, value); err != nil {
+		return Order{}, false, err
+	}
+	if err := queueRejectionCompensation(ctx, tx, value); err != nil {
+		return Order{}, false, err
+	}
+	if err := queueCancellationCompensation(ctx, tx, value); err != nil {
 		return Order{}, false, err
 	}
 	if err := storeOrderReplay(ctx, tx, scope, idempotencyKey, fingerprint, value, value.UpdatedAt); err != nil {
@@ -497,6 +544,9 @@ func persistPostgresOrder(ctx context.Context, tx pgx.Tx, value Order, create bo
 		if err != nil {
 			return fmt.Errorf("persist order return: %w", err)
 		}
+	}
+	if err := persistShipments(ctx, tx, value); err != nil {
+		return err
 	}
 	if value.Rating != nil {
 		_, err = tx.Exec(ctx, `

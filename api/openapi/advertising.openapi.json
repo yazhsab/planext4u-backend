@@ -1,0 +1,408 @@
+{
+  "components": {
+    "schemas": {
+      "AdvertisingDiagnosticInput": {
+        "additionalProperties": false,
+        "properties": {
+          "admission_token": {
+            "type": "string"
+          },
+          "event_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "admission_token",
+          "event_kind"
+        ],
+        "type": "object"
+      },
+      "AdvertisingDiagnosticReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "type": "string"
+          },
+          "observed_day": {
+            "type": "string"
+          },
+          "recorded": {
+            "type": "boolean"
+          },
+          "replay": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "basis",
+          "observed_day",
+          "recorded",
+          "replay"
+        ],
+        "type": "object"
+      },
+      "AdvertisingPlacement": {
+        "additionalProperties": false,
+        "properties": {
+          "ad_unit_id": {
+            "type": "string"
+          },
+          "admission_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admission_token": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "application_scope": {
+            "type": "string"
+          },
+          "diagnostics_allowed": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "format": {
+            "type": "string"
+          },
+          "personalized": {
+            "type": "boolean"
+          },
+          "placement": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "policy_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "required_advertising_consent_version": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "application_scope",
+          "diagnostics_allowed",
+          "enabled",
+          "personalized",
+          "placement",
+          "platform",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AdvertisingProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "correlation_id": {
+                "type": "string"
+              },
+              "details": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "field_errors": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "correlation_id",
+              "retryable",
+              "field_errors",
+              "details"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "Planext4u Advertising API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/advertising/diagnostics": {
+      "post": {
+        "description": "Anonymous unverified SDK callback, deduplicated by scoped one-load admission and event kind. Current original session, analytics and advertising consent, policy revision, proof and server UTC day are rechecked. Client identity, timestamps, response IDs and money fields are rejected. Never credits a wallet or recognizes revenue.",
+        "operationId": "recordAdvertisingDiagnostic",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdvertisingDiagnosticInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingDiagnosticReceipt"
+                }
+              }
+            },
+            "description": "Recorded or safely replayed anonymous callback"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Current customer session or consent unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Policy context changed; obtain a new placement"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Invalid bounded request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Diagnostic rate limited"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Advertising authority unavailable"
+          }
+        }
+      }
+    },
+    "/v1/advertising/placements/{placement}": {
+      "get": {
+        "description": "Current CUSTOMER banner decision for a trusted active scoped session. Default OFF. IDs are returned only for current matching optional ADVERTISING consent and verified approved publisher/app/unit. A separate optional analytics admission is one per ad load. The client must enforce valid_until, current native AppID/platform and UMP permission; response is not package/store or human-view proof. Do not cache.",
+        "operationId": "getAdvertisingPlacement",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "placement",
+            "required": true,
+            "schema": {
+              "enum": [
+                "HOME_BANNER",
+                "SOCIAL_FEED_BANNER",
+                "CLASSIFIEDS_BANNER",
+                "CATALOG_BANNER",
+                "SERVICE_DIRECTORY_BANNER"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "platform",
+            "required": true,
+            "schema": {
+              "enum": [
+                "Android",
+                "iOS"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingPlacement"
+                }
+              }
+            },
+            "description": "Current disabled or time-bounded eligible banner decision"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Current customer session or consent unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Policy context changed; obtain a new placement"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Invalid bounded request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Diagnostic rate limited"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvertisingProblem"
+                }
+              }
+            },
+            "description": "Advertising authority unavailable"
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "x-planext4u-classification": "restricted",
+  "x-planext4u-owner": "advertising",
+  "x-planext4u-reviewers": [
+    "security",
+    "privacy"
+  ],
+  "x-planext4u-slo-class": "standard"
+}

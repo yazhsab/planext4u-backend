@@ -12,14 +12,19 @@ import (
 func main() {
 	profile := flag.String("profile", "", "Go coverage profile")
 	minimum := flag.Float64("min", 0, "minimum statement coverage percentage")
+	strict := flag.Bool("strict", false, "require coverage strictly above the minimum")
 	flag.Parse()
 	coverage, err := profileCoverage(*profile)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	fmt.Printf("statement coverage %.1f%% (minimum %.1f%%)\n", coverage, *minimum)
-	if coverage+0.000001 < *minimum {
+	comparison := "minimum"
+	if *strict {
+		comparison = "must exceed"
+	}
+	fmt.Printf("statement coverage %.1f%% (%s %.1f%%)\n", coverage, comparison, *minimum)
+	if (*strict && coverage <= *minimum) || (!*strict && coverage+0.000001 < *minimum) {
 		os.Exit(1)
 	}
 }

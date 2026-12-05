@@ -178,6 +178,50 @@
         ],
         "type": "object"
       },
+      "CancellationResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_refund": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CashWalletEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/Reservation"
+          },
+          "order": {
+            "$ref": "#/components/schemas/Order"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          },
+          "refund_pending": {
+            "type": "boolean"
+          },
+          "wallet_refund": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LedgerEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "inventory",
+          "order",
+          "payment",
+          "refund_pending"
+        ],
+        "type": "object"
+      },
       "CartLine": {
         "additionalProperties": false,
         "properties": {
@@ -229,6 +273,355 @@
         ],
         "type": "object"
       },
+      "CashFeeAllocation": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vendor_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vendor_id",
+          "amount_minor"
+        ],
+        "type": "object"
+      },
+      "CashTenderSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "allocation_version": {
+            "enum": [
+              "minor-units-v1"
+            ],
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "debit_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "fees": {
+            "items": {
+              "$ref": "#/components/schemas/CashFeeAllocation"
+            },
+            "type": "array"
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/CashUnitAllocation"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "amount",
+          "debit_id",
+          "allocation_version",
+          "units",
+          "fees"
+        ],
+        "type": "object"
+      },
+      "CashUnitAllocation": {
+        "additionalProperties": false,
+        "properties": {
+          "amounts_minor": {
+            "items": {
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 10000,
+            "minItems": 1,
+            "type": "array"
+          },
+          "variant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "variant_id",
+          "amounts_minor"
+        ],
+        "type": "object"
+      },
+      "CashWalletAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "available_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "balance_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "currency": {
+            "enum": [
+              "INR",
+              "NGN"
+            ],
+            "type": "string"
+          },
+          "debt_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/CashWalletEntry"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "funding_hold_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requires_reconciliation": {
+            "type": "boolean"
+          },
+          "reserved_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "balance_minor",
+          "reserved_minor",
+          "funding_hold_minor",
+          "available_minor",
+          "debt_minor",
+          "revision",
+          "requires_reconciliation",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "CashWalletEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "balance_after_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "INR",
+              "NGN"
+            ],
+            "type": "string"
+          },
+          "debit_entry_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "delta_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "reservation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CashWalletSource"
+          },
+          "topup_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "FUNDING",
+              "DEBIT",
+              "REFUND",
+              "FUNDING_REVERSAL"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "delta_minor",
+          "balance_after_minor",
+          "currency",
+          "source",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "CashWalletSource": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 8,
+            "type": "string"
+          },
+          "kind": {
+            "pattern": "^[A-Z][A-Z_]{1,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
+      "CashWalletTopup": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "credited_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Payment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refunded_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "AUTHORIZED",
+              "PAYMENT_PENDING",
+              "CREDITED",
+              "EXPIRED",
+              "CANCELLED",
+              "FAILED",
+              "REFUND_PENDING",
+              "REFUNDED",
+              "REQUIRES_REVIEW"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "amount",
+          "state",
+          "credited_minor",
+          "refunded_minor",
+          "expires_at",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "CashWalletTopupList": {
+        "additionalProperties": false,
+        "properties": {
+          "topups": {
+            "items": {
+              "$ref": "#/components/schemas/CashWalletTopup"
+            },
+            "maxItems": 50,
+            "type": "array"
+          }
+        },
+        "required": [
+          "topups"
+        ],
+        "type": "object"
+      },
+      "CashWalletTopupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "currency": {
+            "enum": [
+              "INR",
+              "NGN"
+            ],
+            "type": "string"
+          },
+          "payment_method": {
+            "enum": [
+              "RAZORPAY",
+              "PAYSTACK"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount_minor",
+          "currency",
+          "payment_method"
+        ],
+        "type": "object"
+      },
       "CheckoutSnapshot": {
         "additionalProperties": false,
         "properties": {
@@ -237,6 +630,19 @@
           },
           "cart_revision": {
             "type": "integer"
+          },
+          "cash_tender": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CashTenderSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkout_reference": {
+            "type": "string"
           },
           "commercial_policy_version": {
             "type": "string"
@@ -252,6 +658,23 @@
           },
           "fees": {
             "$ref": "#/components/schemas/Money"
+          },
+          "fulfillment_mode": {
+            "enum": [
+              "STANDARD",
+              "Q_COMMERCE"
+            ],
+            "type": "string"
+          },
+          "fulfillment_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FulfillmentSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lines": {
             "items": {
@@ -298,8 +721,20 @@
           "total": {
             "$ref": "#/components/schemas/Money"
           },
+          "wallet_allocation_version": {
+            "enum": [
+              "per-unit-v1"
+            ],
+            "type": "string"
+          },
           "wallet_applied": {
             "$ref": "#/components/schemas/Money"
+          },
+          "wallet_point_value_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
           },
           "wallet_redemption_limit": {
             "$ref": "#/components/schemas/Money"
@@ -360,6 +795,314 @@
         ],
         "type": "object"
       },
+      "CommercialGeoCoordinates": {
+        "additionalProperties": false,
+        "properties": {
+          "latitude_microdegrees": {
+            "format": "int64",
+            "maximum": 90000000,
+            "minimum": -90000000,
+            "type": "integer"
+          },
+          "longitude_microdegrees": {
+            "format": "int64",
+            "maximum": 180000000,
+            "minimum": -180000000,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "latitude_microdegrees",
+          "longitude_microdegrees"
+        ],
+        "type": "object"
+      },
+      "CommercialGeoDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "assigned_states": {
+            "items": {
+              "$ref": "#/components/schemas/CommercialGeoGeographyRevision"
+            },
+            "type": "array"
+          },
+          "country": {
+            "type": "string"
+          },
+          "customer_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/CommercialGeoDeliveryLocation"
+          },
+          "delivery_path": {
+            "items": {
+              "$ref": "#/components/schemas/CommercialGeoGeographyRevision"
+            },
+            "type": "array"
+          },
+          "distance_meters": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enforced": {
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "maxLength": 64,
+            "minLength": 64,
+            "type": "string"
+          },
+          "policy_version": {
+            "type": "string"
+          },
+          "radius_meters": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "vendor": {
+            "$ref": "#/components/schemas/CommercialGeoVendorReach"
+          },
+          "vendor_path": {
+            "items": {
+              "$ref": "#/components/schemas/CommercialGeoGeographyRevision"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "enforced",
+          "policy_version",
+          "tenant_id",
+          "country",
+          "customer_id",
+          "vendor",
+          "delivery",
+          "vendor_path",
+          "delivery_path",
+          "assigned_states",
+          "distance_meters",
+          "radius_meters",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "CommercialGeoDeliveryLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "address_fingerprint": {
+            "maxLength": 64,
+            "minLength": 64,
+            "type": "string"
+          },
+          "address_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "address_revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "city_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "coordinates": {
+            "$ref": "#/components/schemas/CommercialGeoCoordinates"
+          },
+          "customer_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "evidence_reference": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "valid_until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address_id",
+          "customer_id",
+          "revision",
+          "address_revision",
+          "address_fingerprint",
+          "city_id",
+          "coordinates",
+          "evidence_reference",
+          "valid_until",
+          "active"
+        ],
+        "type": "object"
+      },
+      "CommercialGeoGeographyRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "zone_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "CommercialGeoVendorReach": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "application_revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "city_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "coordinates": {
+            "$ref": "#/components/schemas/CommercialGeoCoordinates"
+          },
+          "evidence_reference": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "state_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "valid_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "vendor_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vendor_id",
+          "revision",
+          "application_revision",
+          "tier",
+          "city_id",
+          "coordinates",
+          "state_ids",
+          "evidence_reference",
+          "valid_until",
+          "active"
+        ],
+        "type": "object"
+      },
+      "ConfirmShipmentRequest": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "CustomerDeliveryCode": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "pattern": "^[0-9]{6}$",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "READY",
+              "EXPIRED",
+              "LOCKED"
+            ],
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "revision",
+          "task_id",
+          "order_id",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryCodeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "revision",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "DeliverySlot": {
         "additionalProperties": false,
         "properties": {
@@ -417,6 +1160,21 @@
           "slot_id",
           "window_end",
           "window_start"
+        ],
+        "type": "object"
+      },
+      "FulfillmentSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "facility_label": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
         ],
         "type": "object"
       },
@@ -585,6 +1343,12 @@
           "vendor_tier": {
             "type": "string"
           },
+          "wallet_points": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
           "wallet_redemption_basis_points": {
             "type": "integer"
           }
@@ -613,6 +1377,7 @@
         "properties": {
           "amount_minor": {
             "format": "int64",
+            "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
           },
@@ -673,9 +1438,21 @@
               }
             ]
           },
+          "returns": {
+            "items": {
+              "$ref": "#/components/schemas/ReturnCase"
+            },
+            "type": "array"
+          },
           "revision": {
             "format": "int64",
             "type": "integer"
+          },
+          "shipments": {
+            "items": {
+              "$ref": "#/components/schemas/Shipment"
+            },
+            "type": "array"
           },
           "snapshot": {
             "$ref": "#/components/schemas/CheckoutSnapshot"
@@ -751,6 +1528,26 @@
               }
             ]
           },
+          "cod_cancelled_amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cod_collected_amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -813,6 +1610,83 @@
         ],
         "type": "string"
       },
+      "PaymentRecoveryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "payment_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PaymentRecoveryStatus"
+          }
+        },
+        "required": [
+          "payment_id",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "PaymentRecoveryPage": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PaymentRecoveryEntry"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "terminal_since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "as_of",
+          "terminal_since"
+        ],
+        "type": "object"
+      },
+      "PaymentRecoveryStatus": {
+        "description": "Current recovery operation state. INITIALIZING/REFUNDING/UNKNOWN always override an old terminal payment row; SIGNATURE_INVALID is unresolved. COD_ORDER_CONFIRMED confirms an exact placed order while cash collection can still be outstanding. It is not a payment or settlement status.",
+        "enum": [
+          "AUTHORISATION_PENDING",
+          "AUTHORISED",
+          "CANCELLED",
+          "CAPTURED",
+          "COD_ORDER_CONFIRMED",
+          "FAILED_FINAL",
+          "FAILED_RETRYABLE",
+          "INITIALIZING",
+          "PROVIDER_ORDER_CREATED",
+          "RECONCILED",
+          "REFUNDED",
+          "REFUNDING",
+          "REFUND_FAILED",
+          "REFUND_REQUESTED",
+          "REFUND_SUBMITTED",
+          "SIGNATURE_INVALID",
+          "UNKNOWN"
+        ],
+        "type": "string"
+      },
       "PaymentStatus": {
         "enum": [
           "PROVIDER_ORDER_CREATED",
@@ -850,6 +1724,16 @@
       "PlaceOrderResult": {
         "additionalProperties": false,
         "properties": {
+          "cash_wallet_debit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CashWalletEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "order": {
             "$ref": "#/components/schemas/Order"
           },
@@ -908,6 +1792,26 @@
         ],
         "type": "object"
       },
+      "QCommerceInventoryLine": {
+        "additionalProperties": false,
+        "properties": {
+          "quantity": {
+            "format": "int64",
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "variant_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "variant_id",
+          "quantity"
+        ],
+        "type": "object"
+      },
       "Quote": {
         "additionalProperties": false,
         "properties": {
@@ -922,6 +1826,16 @@
           },
           "cart_revision": {
             "type": "integer"
+          },
+          "cash_wallet_applied": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "commercial_policy_version": {
             "type": "string"
@@ -945,6 +1859,23 @@
           },
           "fees": {
             "$ref": "#/components/schemas/Money"
+          },
+          "fulfillment_mode": {
+            "enum": [
+              "STANDARD",
+              "Q_COMMERCE"
+            ],
+            "type": "string"
+          },
+          "fulfillment_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FulfillmentSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "type": "string"
@@ -1051,7 +1982,20 @@
             "minimum": 0,
             "type": "integer"
           },
+          "cash_wallet_minor": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
           "delivery_slot_id": {
+            "type": "string"
+          },
+          "fulfillment_mode": {
+            "enum": [
+              "STANDARD",
+              "Q_COMMERCE"
+            ],
             "type": "string"
           },
           "promotion_code": {
@@ -1283,6 +2227,56 @@
         ],
         "type": "object"
       },
+      "ReturnResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_wallet_refund": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CashWalletEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/Reservation"
+          },
+          "order": {
+            "$ref": "#/components/schemas/Order"
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Payment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "wallet_refund": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LedgerEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "inventory",
+          "order",
+          "pending"
+        ],
+        "type": "object"
+      },
       "RewardCampaign": {
         "additionalProperties": false,
         "properties": {
@@ -1315,6 +2309,128 @@
           "description",
           "points",
           "ends_at"
+        ],
+        "type": "object"
+      },
+      "Shipment": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "amount_due": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "cash_wallet_applied": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delivery_fee": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "discount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/LineSnapshot"
+            },
+            "type": "array"
+          },
+          "marketplace_commission": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "platform_fee": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "platform_fee_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "product_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Proof"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refund_state": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "subtotal": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "timeline": {
+            "items": {
+              "$ref": "#/components/schemas/TimelineEvent"
+            },
+            "type": "array"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "vendor_id": {
+            "type": "string"
+          },
+          "wallet_applied": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "wallet_points": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allowed_actions",
+          "amount_due",
+          "created_at",
+          "delivery_fee",
+          "discount",
+          "id",
+          "lines",
+          "marketplace_commission",
+          "platform_fee",
+          "platform_fee_tax",
+          "product_tax",
+          "revision",
+          "status",
+          "subtotal",
+          "timeline",
+          "total",
+          "updated_at",
+          "vendor_id",
+          "wallet_applied",
+          "wallet_points"
         ],
         "type": "object"
       },
@@ -1924,6 +3040,161 @@
         }
       }
     },
+    "/v1/orders/{order_id}/delivery-codes": {
+      "get": {
+        "operationId": "transactionGetDeliveryCodes",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrderID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerDeliveryCode"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Customer-only delivery code response; never cache or include in analytics.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [],
+        "summary": "Reveal current delivery codes for the authenticated order owner",
+        "x-planext4u-audiences": [
+          "CUSTOMER"
+        ],
+        "x-planext4u-rate-limited": true
+      }
+    },
+    "/v1/orders/{order_id}/delivery-codes/{task_id}/reissue": {
+      "post": {
+        "operationId": "transactionReissueDeliveryCode",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrderID"
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_revision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryCodeStatus"
+                }
+              }
+            },
+            "description": "Customer-only delivery code response; never cache or include in analytics.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [],
+        "summary": "Reissue an owned delivery code at its exact revision",
+        "x-planext4u-audiences": [
+          "CUSTOMER"
+        ],
+        "x-planext4u-rate-limited": true
+      }
+    },
     "/v1/orders/{order_id}/rating": {
       "post": {
         "operationId": "transactionRateOrder",
@@ -2000,6 +3271,111 @@
         }
       }
     },
+    "/v1/orders/{order_id}/shipments/{shipment_id}/confirm": {
+      "post": {
+        "operationId": "transactionConfirmShipmentDelivery",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrderID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "in": "path",
+            "name": "shipment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmShipmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            },
+            "description": "Delivery confirmed"
+          }
+        },
+        "summary": "Confirm receipt of one delivered merchant shipment"
+      }
+    },
+    "/v1/payments/recovery": {
+      "get": {
+        "description": "Read-only current-customer recovery discovery. All nonterminal or unknown provider operations are eligible regardless of age; terminal pointers are discoverable for seven days since their last update. This is a discovery filter, not a retention/deletion policy. No payment ID, customer, tenant, country, provider reference or redirect is accepted as a filter. A result proves ownership only and authorizes no provider retry, charge or refund. Follow opaque cursors without treating outages or incomplete pagination as proof of absence. Recovery status prioritizes unresolved initialization/refund operations over terminal payment-row hints. Signature-invalid, refund-failed and unknown states are unresolved regardless of age; a terminal detail GET cannot override that unresolved membership.",
+        "operationId": "transactionListPaymentRecovery",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentRecoveryPage"
+                }
+              }
+            },
+            "description": "Own original payment pointers; response is never cached"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "List original payments owned by the current customer for local recovery"
+      }
+    },
     "/v1/payments/webhooks/{provider}": {
       "post": {
         "operationId": "transactionAcceptProviderWebhook",
@@ -2011,7 +3387,8 @@
             "schema": {
               "enum": [
                 "razorpay",
-                "paystack"
+                "paystack",
+                "cash-refunds"
               ],
               "type": "string"
             }
@@ -2037,6 +3414,16 @@
             "name": "X-Paystack-Signature",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required HMAC-SHA256 for cash-refunds callbacks over the exact body.",
+            "in": "header",
+            "name": "X-Cash-Refund-Signature",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
               "type": "string"
             }
           }
@@ -2138,6 +3525,172 @@
               }
             },
             "description": "Reconciled wallet ledger"
+          }
+        }
+      }
+    },
+    "/v1/wallet/cash": {
+      "get": {
+        "description": "Spendable currency liability, reserved funds, holds and debt, separate from reward points. Deposits are not earned revenue.",
+        "operationId": "transactionGetCashWallet",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashWalletAccount"
+                }
+              }
+            },
+            "description": "Authoritative scoped monetary account"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/wallet/cash/topups": {
+      "get": {
+        "operationId": "transactionListCashWalletTopups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashWalletTopupList"
+                }
+              }
+            },
+            "description": "Latest original customer funding authorizations"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "description": "Explicit amount/currency/provider consent. No balance credit until actual verified capture; retries reuse the original funding authorization.",
+        "operationId": "transactionCreateCashWalletTopup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CashWalletTopupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashWalletTopup"
+                }
+              }
+            },
+            "description": "Same customer authorization replayed"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashWalletTopup"
+                }
+              }
+            },
+            "description": "Hosted funding authorization created"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashWalletTopup"
+                }
+              }
+            },
+            "description": "Original funding initialization is being recovered"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/wallet/cash/topups/{topup_id}": {
+      "get": {
+        "description": "Refresh persisted payment and ledger authority; never initializes or retries a payment.",
+        "operationId": "transactionGetCashWalletTopup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "topup_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashWalletTopup"
+                }
+              }
+            },
+            "description": "Authoritative original funding status"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
           }
         }
       }

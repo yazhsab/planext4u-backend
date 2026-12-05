@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,9 +15,15 @@ import (
 	"time"
 
 	"github.com/yazhsab/planext4u-backend/internal/adminops"
+	"github.com/yazhsab/planext4u-backend/internal/adminpolicy"
 	"github.com/yazhsab/planext4u-backend/internal/audit"
 	"github.com/yazhsab/planext4u-backend/internal/configcms"
+	"github.com/yazhsab/planext4u-backend/internal/erasureassessment"
+	"github.com/yazhsab/planext4u-backend/internal/erasurepolicy"
+	"github.com/yazhsab/planext4u-backend/internal/franchise"
+	"github.com/yazhsab/planext4u-backend/internal/franchisepayout"
 	"github.com/yazhsab/planext4u-backend/internal/governance"
+	"github.com/yazhsab/planext4u-backend/internal/organization"
 	"github.com/yazhsab/planext4u-backend/internal/support"
 )
 
@@ -50,46 +58,171 @@ type SupportReader interface {
 }
 
 type Config struct {
-	Sessions       SessionResolver
-	Audit          AuditReader
-	Operations     OperationsService
-	CMS            CMSAuthoringService
-	CMSWorkspace   CMSWorkspaceAuthoringService
-	Governance     GovernanceService
-	Support        SupportReader
-	Reports        ReportService
-	Clock          func() time.Time
-	AllowedOrigins []string
-	RequireMFA     bool
+	ErasureRegistry           *erasurepolicy.Service
+	IdentityErasureAssessment erasureassessment.Reader
+	MediaErasureAssessment    erasureassessment.MediaReader
+
+	Promotions             PromotionsReader
+	VendorPromotionReviews VendorPromotionReviewReader
+	VendorBoostRates       VendorBoostRateReader
+	VendorBankReplacements VendorBankReplacementReader
+	PromotionsEnabled      bool
+	RetainedReturns        RetainedReturnReader
+	Advertising            AdvertisingReader
+	AdvertisingCash        AdvertisingCashReader
+	AdvertisingCashScopes  adminops.AdvertisingCashScopeLookup
+	AdvertisingGeography   AdvertisingGeographyReader
+	RegistrationRewards    RegistrationRewardPolicyReader
+	CreatorRewards         CreatorRewardPolicyReader
+	FacilityCycleCounts    FacilityCycleCountReader
+	ClassifiedGeography    ClassifiedGeographyReader
+	QCommerceDispatch      QCommerceDispatchReader
+	SupplierPolicies       SupplierPolicyReader
+	Settlements            SettlementReader
+	Facilities             FacilityReader
+	Audiences              AudienceReader
+	Participants           ParticipantReader
+	CommercialGeography    CommercialGeographyReader
+	Organization           interface {
+		Workspace(context.Context, string, string) (organization.Workspace, error)
+	}
+	Policy           PolicyReader
+	FranchisePayouts interface {
+		Workspace(context.Context, string, string) (franchisepayout.Workspace, error)
+	}
+	Franchise interface {
+		Workspace(context.Context, string, string) (franchise.Workspace, error)
+	}
+	Sessions          SessionResolver
+	Audit             AuditReader
+	Operations        OperationsService
+	CMS               CMSAuthoringService
+	CMSWorkspace      CMSWorkspaceAuthoringService
+	Governance        GovernanceService
+	Support           SupportReader
+	EmailDeliveries   *PostgresEmailDeliveryReview
+	Reports           ReportService
+	Clock             func() time.Time
+	Logger            *slog.Logger
+	AllowedOrigins    []string
+	RequireMFA        bool
+	AllowLoopbackHTTP bool
 }
 
 type Handler struct {
+	erasureRegistry           *erasurepolicy.Service
+	erasureRead               ErasureReadAuthorizer
+	identityErasureAssessment erasureassessment.Reader
+	mediaErasureAssessment    erasureassessment.MediaReader
+
+	promotions          PromotionsReader
+	promotionsEnabled   bool
+	retainedReturns     RetainedReturnReader
+	advertising         AdvertisingReader
+	registrationRewards RegistrationRewardPolicyReader
+	creatorRewards      CreatorRewardPolicyReader
+	qcommerceDispatch   QCommerceDispatchReader
+	supplierPolicies    SupplierPolicyReader
+	settlements         SettlementReader
+	facilities          FacilityReader
+	audiences           AudienceReader
+	participants        ParticipantReader
+	commercialGeography CommercialGeographyReader
+	organizationService interface {
+		Workspace(context.Context, string, string) (organization.Workspace, error)
+	}
+	policy           PolicyReader
+	franchisePayouts interface {
+		Workspace(context.Context, string, string) (franchisepayout.Workspace, error)
+	}
+	franchiseService interface {
+		Workspace(context.Context, string, string) (franchise.Workspace, error)
+	}
 	sessions          SessionResolver
 	audit             AuditReader
+	accessAudit       accessAuditRecorder
 	operations        OperationsService
 	cms               CMSAuthoringService
 	cmsWorkspace      CMSWorkspaceAuthoringService
 	governanceService GovernanceService
 	supportReader     SupportReader
+	emailDeliveries   *PostgresEmailDeliveryReview
 	reports           ReportService
 	clock             func() time.Time
+	logger            *slog.Logger
 	allowedOrigins    map[string]bool
 	requireMFA        bool
+}
+
+func validAdminOrigin(origin string, allowLoopbackHTTP bool) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(parsed.Hostname())
+	loopback := strings.EqualFold(parsed.Hostname(), "localhost") || ip != nil && ip.IsLoopback()
+	validScheme := parsed.Scheme == "https" || allowLoopbackHTTP && parsed.Scheme == "http" && loopback
+	return validScheme && parsed.Host != "" && parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == ""
 }
 
 func NewHandler(config Config) (http.Handler, error) {
 	if config.Sessions == nil || config.Audit == nil || config.Operations == nil || config.Governance == nil || config.Clock == nil || len(config.AllowedOrigins) == 0 {
 		return nil, ErrInvalidRequest
 	}
+	if (config.IdentityErasureAssessment != nil || config.MediaErasureAssessment != nil) && config.ErasureRegistry == nil {
+		return nil, ErrInvalidRequest
+	}
+	if config.VendorBoostRates != nil && config.Policy == nil {
+		return nil, ErrInvalidRequest
+	}
+	if config.EmailDeliveries != nil && config.Policy == nil {
+		return nil, ErrInvalidRequest
+	}
+	if config.AdvertisingCash == nil && config.AdvertisingCashScopes != nil {
+		return nil, ErrInvalidRequest
+	}
 	origins := make(map[string]bool, len(config.AllowedOrigins))
 	for _, origin := range config.AllowedOrigins {
-		parsed, err := url.Parse(origin)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		if !validAdminOrigin(origin, config.AllowLoopbackHTTP) {
 			return nil, ErrInvalidRequest
 		}
 		origins[origin] = true
 	}
 	handler := &Handler{sessions: config.Sessions, audit: config.Audit, operations: config.Operations, cms: config.CMS, cmsWorkspace: config.CMSWorkspace, governanceService: config.Governance, supportReader: config.Support, reports: config.Reports, clock: config.Clock, allowedOrigins: origins, requireMFA: config.RequireMFA}
+	handler.accessAudit, _ = config.Audit.(accessAuditRecorder)
+	handler.logger = config.Logger
+	if handler.logger == nil {
+		handler.logger = slog.Default()
+	}
+	handler.franchiseService = config.Franchise
+	handler.retainedReturns = config.RetainedReturns
+	handler.promotions = config.Promotions
+	handler.promotionsEnabled = config.PromotionsEnabled
+	handler.settlements = config.Settlements
+	handler.supplierPolicies = config.SupplierPolicies
+	handler.registrationRewards = config.RegistrationRewards
+	handler.creatorRewards = config.CreatorRewards
+	handler.advertising = config.Advertising
+	handler.qcommerceDispatch = config.QCommerceDispatch
+	handler.organizationService = config.Organization
+	handler.participants = config.Participants
+	handler.audiences = config.Audiences
+	handler.facilities = config.Facilities
+	handler.commercialGeography = config.CommercialGeography
+	handler.policy = config.Policy
+	if config.Policy != nil {
+		setter, ok := config.Operations.(interface{ SetAuthorizer(adminops.Authorizer) })
+		if !ok {
+			return nil, ErrInvalidRequest
+		}
+		live, ok := config.Policy.(adminops.Authorizer)
+		if !ok {
+			setter.SetAuthorizer(nil)
+		} else {
+			setter.SetAuthorizer(live)
+		}
+	}
+	handler.franchisePayouts = config.FranchisePayouts
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /admin/api/v1/session", handler.session)
 	mux.HandleFunc("DELETE /admin/api/v1/session", handler.logout)
@@ -99,6 +232,133 @@ func NewHandler(config Config) (http.Handler, error) {
 	mux.HandleFunc("POST /admin/api/v1/operations", handler.submitOperation)
 	mux.HandleFunc("GET /admin/api/v1/operations/audit", handler.operationsAudit)
 	mux.HandleFunc("GET /admin/api/v1/governance", handler.governance)
+	if config.ErasureRegistry != nil {
+		authority, ok := config.Policy.(ErasureReadAuthorizer)
+		if !ok {
+			return nil, ErrInvalidRequest
+		}
+		handler.erasureRegistry, handler.erasureRead = config.ErasureRegistry, authority
+		handler.identityErasureAssessment = config.IdentityErasureAssessment
+		handler.mediaErasureAssessment = config.MediaErasureAssessment
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure", handler.erasureWorkspace)
+		mux.HandleFunc("POST /admin/api/v1/policies/data-erasure/preview", handler.erasurePreview)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/media-jobs/{change_id}", handler.privateMediaErasureStatus)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/unused-signature-jobs/{change_id}", handler.unusedDeliverySignatureErasureStatus)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/bound-photo-jobs/{change_id}", handler.boundDeliveryPhotoErasureStatus)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/unused-photo-tombstones/{change_id}", handler.unusedDeliveryPhotoTombstoneStatus)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/bound-signature-jobs/{change_id}", handler.boundDeliverySignatureErasureStatus)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/bound-signature-recoveries/{change_id}", handler.boundDeliverySignatureRestoreRecoveryStatus)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/bound-photo-recoveries/{change_id}", handler.boundDeliveryPhotoRestoreRecoveryStatus)
+		mux.HandleFunc("GET /admin/api/v1/policies/data-erasure/address-receipts/{change_id}", handler.savedAddressErasureStatus)
+	}
+	if config.Advertising != nil {
+		mux.HandleFunc("GET /admin/api/v1/advertising", handler.advertisingWorkspace)
+		mux.HandleFunc("GET /admin/api/v1/advertising/scenario", handler.advertisingScenario)
+		mux.HandleFunc("POST /admin/api/v1/advertising/reports/import", handler.importAdvertisingReport)
+	}
+	if config.AdvertisingCash != nil {
+		authority, ok := config.Policy.(advertisingCashReadAuthorizer)
+		if !ok {
+			return nil, ErrInvalidRequest
+		}
+		mux.HandleFunc("GET /admin/api/v1/advertising/cash-receipts", handler.advertisingCashReceipts(config.AdvertisingCash, config.AdvertisingCashScopes, authority))
+		mux.HandleFunc("GET /admin/api/v1/advertising/cash-adjustments", handler.advertisingCashAdjustments(config.AdvertisingCash, authority))
+		if fees, ok := config.AdvertisingCash.(advertisingFeeTaxReader); ok {
+			mux.HandleFunc("GET /admin/api/v1/advertising/fee-tax-statements", handler.advertisingFeeTax(fees, config.AdvertisingCashScopes, authority))
+			mux.HandleFunc("GET /admin/api/v1/advertising/fee-tax-statements/{change_id}/charges", handler.advertisingFeeTaxCharges(fees, authority))
+		}
+		if splitDebits, ok := config.AdvertisingCash.(advertisingSplitDebitReader); ok {
+			mux.HandleFunc("GET /admin/api/v1/advertising/split-credit-debits", handler.advertisingSplitDebits(splitDebits, config.AdvertisingCashScopes, authority))
+		}
+		if netting, ok := config.AdvertisingCash.(advertisingNettingReader); ok {
+			mux.HandleFunc("GET /admin/api/v1/advertising/cash-netting-history", handler.advertisingNettingHistory(netting, authority))
+		}
+		if zero, ok := config.AdvertisingCash.(advertisingZeroCashReader); ok {
+			mux.HandleFunc("GET /admin/api/v1/advertising/zero-cash-settlements", handler.advertisingZeroCash(zero, config.AdvertisingCashScopes, authority))
+		}
+		if split, ok := config.AdvertisingCash.(advertisingSplitCreditReader); ok {
+			mux.HandleFunc("GET /admin/api/v1/advertising/split-credit-settlements", handler.advertisingSplitCredits(split, config.AdvertisingCashScopes, authority))
+			mux.HandleFunc("GET /admin/api/v1/advertising/split-bank-credits", handler.advertisingSplitBankCredits(split, authority))
+		}
+	}
+	if config.AdvertisingGeography != nil {
+		authority, ok := config.Policy.(advertisingCashReadAuthorizer)
+		if !ok {
+			return nil, ErrInvalidRequest
+		}
+		mux.HandleFunc("GET /admin/api/v1/advertising/geographic-allocations", handler.advertisingGeographicHistory(config.AdvertisingGeography, config.AdvertisingCashScopes, authority))
+		mux.HandleFunc("GET /admin/api/v1/advertising/geographic-sources", handler.advertisingGeographicSources(config.AdvertisingGeography, authority))
+	}
+	if config.RegistrationRewards != nil {
+		mux.HandleFunc("GET /admin/api/v1/policies/registration-rewards", handler.registrationRewardPolicies)
+	}
+	if config.CreatorRewards != nil {
+		mux.HandleFunc("GET /admin/api/v1/policies/social-rewards", handler.creatorRewardPolicies)
+	}
+	if config.Franchise != nil {
+		mux.HandleFunc("GET /admin/api/v1/franchise", handler.franchiseWorkspace)
+	}
+	if config.FranchisePayouts != nil {
+		mux.HandleFunc("GET /admin/api/v1/franchise/payouts", handler.franchisePayoutWorkspace)
+	}
+	if config.RetainedReturns != nil {
+		mux.HandleFunc("GET /admin/api/v1/franchise/retained-returns", handler.retainedReturnJobs)
+		mux.HandleFunc("GET /admin/api/v1/franchise/retained-returns/{source_id}/preview", handler.retainedReturnPreview)
+	}
+	if config.Promotions != nil {
+		mux.HandleFunc("GET /admin/api/v1/promotions", handler.promotionWorkspace)
+		mux.HandleFunc("GET /admin/api/v1/promotions/{promotion_id}", handler.getPromotion)
+	}
+	mux.HandleFunc("GET /admin/api/v1/promotions/vendor-boost-rates", handler.vendorBoostRateWorkspace(config.VendorBoostRates))
+	if config.VendorPromotionReviews != nil {
+		mux.HandleFunc("GET /admin/api/v1/promotions/vendor-reviews", handler.vendorPromotionQueue(config.VendorPromotionReviews))
+	}
+	if config.VendorBankReplacements != nil {
+		authority, ok := config.Policy.(vendorBankReplacementQueueAuthorizer)
+		if !ok {
+			return nil, ErrInvalidRequest
+		}
+		mux.HandleFunc("GET /admin/api/v1/vendor-bank-replacement-requests", handler.vendorBankReplacementQueue(config.VendorBankReplacements, authority))
+		mux.HandleFunc("GET /admin/api/v1/vendor-bank-replacement-requests/{proposal_id}", handler.vendorBankReplacementReview(config.VendorBankReplacements))
+	}
+	if config.Settlements != nil {
+		mux.HandleFunc("GET /admin/api/v1/settlements/payouts", handler.settlementPayouts)
+		mux.HandleFunc("GET /admin/api/v1/settlements/payouts/{payout_id}", handler.settlementPayout)
+	}
+	if config.SupplierPolicies != nil {
+		mux.HandleFunc("GET /admin/api/v1/settlements/supplier-policies", handler.supplierPolicyWorkspace)
+	}
+	if config.QCommerceDispatch != nil {
+		mux.HandleFunc("GET /admin/api/v1/settlements/delivery-policy", handler.qcommerceDispatchWorkspace)
+	}
+	if config.ClassifiedGeography != nil {
+		RegisterClassifiedGeographyRoutes(mux, handler, config.ClassifiedGeography)
+	}
+	if config.Organization != nil {
+		mux.HandleFunc("GET /admin/api/v1/organization", handler.organizationWorkspace)
+	}
+	if config.Policy != nil {
+		mux.HandleFunc("GET /admin/api/v1/access", handler.accessWorkspace)
+	}
+	if config.Participants != nil {
+		mux.HandleFunc("GET /admin/api/v1/participants", handler.participantsWorkspace)
+		mux.HandleFunc("GET /admin/api/v1/participants/{identity_id}/history", handler.participantHistory)
+	}
+	if config.Audiences != nil {
+		mux.HandleFunc("GET /admin/api/v1/audiences", handler.audienceWorkspace)
+		mux.HandleFunc("GET /admin/api/v1/audiences/{audience_id}/members", handler.audienceMembers)
+	}
+	if config.Facilities != nil {
+		mux.HandleFunc("GET /admin/api/v1/organization/facilities", handler.facilitiesPage)
+		mux.HandleFunc("GET /admin/api/v1/organization/facilities/{facility_id}/stock", handler.facilityStock)
+		mux.HandleFunc("GET /admin/api/v1/organization/facilities/{facility_id}/ledger", handler.facilityStockLedger)
+	}
+	RegisterFacilityCycleCountRoutes(mux, handler, config.FacilityCycleCounts)
+	if config.CommercialGeography != nil {
+		mux.HandleFunc("GET /admin/api/v1/organization/commercial-geography", handler.commercialGeoWorkspace)
+		mux.HandleFunc("GET /admin/api/v1/organization/commercial-geography/vendors/{vendor_id}", handler.commercialGeoSource)
+		mux.HandleFunc("GET /admin/api/v1/organization/commercial-geography/addresses/{address_id}", handler.commercialGeoSource)
+	}
 	mux.HandleFunc("POST /admin/api/v1/operations/{change_id}/approve", handler.approveOperation)
 	mux.HandleFunc("POST /admin/api/v1/operations/{change_id}/reject", handler.rejectOperation)
 	if handler.cms != nil {
@@ -111,6 +371,14 @@ func NewHandler(config Config) (http.Handler, error) {
 	}
 	if handler.supportReader != nil {
 		mux.HandleFunc("GET /admin/api/v1/support/tickets", handler.supportTickets)
+	}
+	if config.EmailDeliveries != nil {
+		handler.emailDeliveries = config.EmailDeliveries
+		mux.HandleFunc("GET "+EmailDeliveriesPath, handler.emailDeliveryReview(config.EmailDeliveries, false))
+		mux.HandleFunc("GET "+EmailDeliveriesPath+"/{delivery_id}", handler.emailDeliveryReview(config.EmailDeliveries, true))
+		mux.HandleFunc("GET "+OrderEmailTemplatesPath, handler.orderEmailTemplates)
+		mux.HandleFunc("GET "+SegmentedPushPath, handler.broadcastRead(false))
+		mux.HandleFunc("GET "+BroadcastAudiencesPath, handler.broadcastRead(true))
 	}
 	if handler.reports != nil {
 		mux.HandleFunc("GET /admin/api/v1/reports", handler.listReports)
@@ -156,11 +424,31 @@ func (handler *Handler) session(writer http.ResponseWriter, request *http.Reques
 		Navigation:       navigation(capabilities),
 		CSRFToken:        session.CSRFToken,
 	}
+	if access, enabled := policyAccess(request.Context()); enabled {
+		view.Permissions = access.Permissions
+		view.PolicyRevision = access.Revision
+		view.GlobalPolicyRevision = access.GlobalRevision
+		filtered := []NavigationItem{}
+		for _, item := range view.Navigation {
+			if access.AllowsPage(item.Path) {
+				filtered = append(filtered, item)
+			}
+		}
+		view.Navigation = filtered
+		if handler.emailDeliveries != nil && view.SelectedCountry == "IN" && access.AllowsPage(emailDeliveriesPage) {
+			view.Navigation = append(view.Navigation, NavigationItem{ID: "email-deliveries", Label: "Email delivery", Path: emailDeliveriesPage, Capability: CapabilitySupportManage})
+			view.Navigation = append(view.Navigation, NavigationItem{ID: "email-templates", Label: "Email templates", Path: orderEmailTemplatesPage, Capability: CapabilitySupportManage})
+			view.Navigation = append(view.Navigation, NavigationItem{ID: "broadcasts", Label: "Broadcasts", Path: segmentedPushPage, Capability: CapabilitySupportManage})
+		}
+		if handler.erasureRegistry != nil && capabilities[adminops.CapabilityPolicy] && access.AllowsPage("/data-erasure") {
+			view.Navigation = append(view.Navigation, NavigationItem{ID: "data-erasure", Label: "Data erasure", Path: "/data-erasure", Capability: adminops.CapabilityPolicy})
+		}
+	}
 	writeJSON(writer, http.StatusOK, view)
 }
 
 func (handler *Handler) governance(writer http.ResponseWriter, request *http.Request) {
-	session, _, ok := handler.authorize(writer, request, CapabilityGovernanceRead)
+	session, liveCapabilities, ok := handler.authorize(writer, request, CapabilityGovernanceRead)
 	if !ok {
 		return
 	}
@@ -168,7 +456,7 @@ func (handler *Handler) governance(writer http.ResponseWriter, request *http.Req
 	for _, role := range session.Principal.Roles {
 		roles = append(roles, string(role))
 	}
-	dashboard, err := handler.governanceService.Dashboard(governance.Actor{TenantID: session.Principal.TenantID, Country: session.Principal.SelectedCountry, Subject: session.Principal.SubjectID, Roles: roles, MFAVerified: true})
+	dashboard, err := handler.governanceService.Dashboard(governance.Actor{TenantID: session.Principal.TenantID, Country: session.Principal.SelectedCountry, Subject: session.Principal.SubjectID, Roles: roles, Capabilities: liveCapabilities, MFAVerified: true})
 	if err != nil {
 		if errors.Is(err, governance.ErrForbidden) || errors.Is(err, governance.ErrMFARequired) {
 			writeProblem(writer, request, http.StatusForbidden, "ADMIN_GOVERNANCE_FORBIDDEN", "This governance workspace is not available.")
@@ -257,13 +545,38 @@ func (handler *Handler) authorize(writer http.ResponseWriter, request *http.Requ
 		writeProblem(writer, request, http.StatusUnauthorized, "ADMIN_AUTHENTICATION_REQUIRED", "Sign in with an administrator account.")
 		return ResolvedSession{}, nil, false
 	}
+	handler.bindAccessAudit(request, session.Principal)
 	capabilities := capabilities(session.Principal.Roles)
-	if !capabilities[CapabilityShellRead] || !capabilities[capability] {
-		writeProblem(writer, request, http.StatusForbidden, "ADMIN_ROLE_FORBIDDEN", "This administrator role cannot access the requested area.")
-		return ResolvedSession{}, nil, false
-	}
 	if handler.requireMFA && !assuranceFor(session.Principal, handler.clock()).MFASatisfied {
 		writeProblem(writer, request, http.StatusForbidden, "ADMIN_MFA_REQUIRED", "Complete multi-factor authentication to continue.")
+		return ResolvedSession{}, nil, false
+	}
+	signOut := request.Method == http.MethodDelete && request.URL.Path == "/admin/api/v1/session"
+	liveRoles := contains(session.Principal.AuthMethods, oidcLiveRoles)
+	if liveRoles && handler.policy == nil && !signOut {
+		writeProblem(writer, request, http.StatusServiceUnavailable, "ADMIN_AUTHORIZATION_UNAVAILABLE", "Administrative access could not be verified. Try again.")
+		return ResolvedSession{}, nil, false
+	}
+	if handler.policy != nil && !signOut {
+		var fallback []string
+		if !liveRoles {
+			fallback = roleStrings(session.Principal.Roles)
+		}
+		access, policyErr := handler.policy.Evaluate(request.Context(), session.Principal.TenantID, session.Principal.SelectedCountry, session.Principal.SubjectID, fallback)
+		if policyErr != nil {
+			writeProblem(writer, request, http.StatusServiceUnavailable, "ADMIN_AUTHORIZATION_UNAVAILABLE", "Administrative access could not be verified. Try again.")
+			return ResolvedSession{}, nil, false
+		}
+		if !access.AllowsHTTP(request.Method, request.URL.Path) {
+			writeProblem(writer, request, http.StatusForbidden, "ADMIN_PERMISSION_FORBIDDEN", "This action is not allowed for the selected administrative section.")
+			return ResolvedSession{}, nil, false
+		}
+		capabilities = access.Capabilities
+		session.Principal.Roles = effectiveRoles(access.Roles)
+		*request = *request.WithContext(context.WithValue(request.Context(), accessPolicyKey{}, access))
+	}
+	if !capabilities[CapabilityShellRead] || !capabilities[capability] {
+		writeProblem(writer, request, http.StatusForbidden, "ADMIN_ROLE_FORBIDDEN", "This administrator role cannot access the requested area.")
 		return ResolvedSession{}, nil, false
 	}
 	return session, capabilities, true
@@ -296,6 +609,29 @@ func navigation(capabilities map[string]bool) []NavigationItem {
 	}
 	if capabilities[CapabilityGovernanceRead] {
 		items = append(items, NavigationItem{ID: "governance", Label: "Governance", Path: "/governance", Capability: CapabilityGovernanceRead})
+	}
+	if capabilities[adminops.CapabilityCampaign] {
+		items = append(items, NavigationItem{ID: "promotions", Label: "Campaigns", Path: "/promotions", Capability: adminops.CapabilityCampaign})
+	}
+	if capabilities[adminops.CapabilityFranchise] {
+		items = append(items, NavigationItem{ID: "franchise", Label: "Franchise finance", Path: "/franchise", Capability: adminops.CapabilityFranchise})
+		items = append(items, NavigationItem{ID: "retained-returns", Label: "Return accounting", Path: "/franchise/retained-returns", Capability: adminops.CapabilityFranchise})
+	}
+	if capabilities[adminops.CapabilitySettlement] {
+		items = append(items, NavigationItem{ID: "settlements", Label: "Vendor and rider payouts", Path: "/settlements", Capability: adminops.CapabilitySettlement})
+	}
+	if capabilities[adminops.CapabilityCountry] {
+		items = append(items, NavigationItem{ID: "organization", Label: "Organization", Path: "/organization", Capability: adminops.CapabilityCountry})
+		items = append(items, NavigationItem{ID: "classified-areas", Label: "Districts and neighborhoods", Path: "/classified-areas", Capability: adminops.CapabilityCountry})
+	}
+	if capabilities[adminpolicy.CapabilityAccess] {
+		items = append(items, NavigationItem{ID: "access", Label: "Access control", Path: "/access", Capability: adminpolicy.CapabilityAccess})
+	}
+	if capabilities[adminops.CapabilityPolicy] {
+		items = append(items, NavigationItem{ID: "participants", Label: "Participants", Path: "/participants", Capability: adminops.CapabilityPolicy})
+		items = append(items, NavigationItem{ID: "audiences", Label: "Audiences", Path: "/audiences", Capability: adminops.CapabilityPolicy})
+		items = append(items, NavigationItem{ID: "reward-programs", Label: "Reward programs", Path: "/reward-programs", Capability: adminops.CapabilityPolicy})
+		items = append(items, NavigationItem{ID: "advertising", Label: "Advertising", Path: "/advertising", Capability: adminops.CapabilityPolicy})
 	}
 	if capabilities[CapabilitySupportManage] {
 		items = append(items, NavigationItem{ID: "support", Label: "Support", Path: "/support", Capability: CapabilitySupportManage})
@@ -399,6 +735,12 @@ func writeJSON(writer http.ResponseWriter, status int, value any) {
 
 func writeProblem(writer http.ResponseWriter, request *http.Request, status int, code, message string) {
 	correlationID := strings.TrimSpace(request.Header.Get("X-Correlation-ID"))
+	if status == http.StatusForbidden {
+		if receipt := auditDeniedAccess(request, code); receipt != "" {
+			correlationID = receipt
+			writer.Header().Set("X-Correlation-ID", receipt)
+		}
+	}
 	if correlationID == "" {
 		correlationID = "unavailable"
 	}

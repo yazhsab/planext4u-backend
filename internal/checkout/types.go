@@ -6,24 +6,29 @@ import (
 	"time"
 
 	"github.com/yazhsab/planext4u-backend/internal/commerce"
+	"github.com/yazhsab/planext4u-backend/internal/commercialgeo"
 	"github.com/yazhsab/planext4u-backend/internal/inventory"
 	"github.com/yazhsab/planext4u-backend/internal/order"
 	"github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/promotions"
+	"github.com/yazhsab/planext4u-backend/internal/qcommerce"
 	"github.com/yazhsab/planext4u-backend/internal/wallet"
+	"github.com/yazhsab/planext4u-backend/internal/walletcash"
 )
 
 var (
-	ErrInvalidRequest      = errors.New("invalid checkout request")
-	ErrAddressNotFound     = errors.New("checkout address not found")
-	ErrAddressConflict     = errors.New("checkout address revision conflict")
-	ErrSlotNotAvailable    = errors.New("delivery slot unavailable")
-	ErrPromotionInvalid    = errors.New("promotion is invalid")
-	ErrQuoteNotFound       = errors.New("checkout quote not found")
-	ErrQuoteExpired        = errors.New("checkout quote expired")
-	ErrQuoteStale          = errors.New("checkout quote is stale")
-	ErrPaymentMethod       = errors.New("payment method is not allowed")
-	ErrCommercialTerms     = errors.New("commercial terms are unavailable")
-	ErrIdempotencyConflict = errors.New("checkout idempotency conflict")
+	ErrInvalidRequest         = errors.New("invalid checkout request")
+	ErrAddressNotFound        = errors.New("checkout address not found")
+	ErrAddressConflict        = errors.New("checkout address revision conflict")
+	ErrSlotNotAvailable       = errors.New("delivery slot unavailable")
+	ErrFulfillmentUnavailable = errors.New("selected fulfillment mode is unavailable")
+	ErrPromotionInvalid       = errors.New("promotion is invalid")
+	ErrQuoteNotFound          = errors.New("checkout quote not found")
+	ErrQuoteExpired           = errors.New("checkout quote expired")
+	ErrQuoteStale             = errors.New("checkout quote is stale")
+	ErrPaymentMethod          = errors.New("payment method is not allowed")
+	ErrCommercialTerms        = errors.New("commercial terms are unavailable")
+	ErrIdempotencyConflict    = errors.New("checkout idempotency conflict")
 )
 
 type Scope struct {
@@ -118,59 +123,68 @@ type Money struct {
 }
 
 type QuoteRequest struct {
-	CartRevision  int64  `json:"cart_revision"`
-	AddressID     string `json:"address_id"`
-	DeliverySlot  string `json:"delivery_slot_id"`
-	PromotionCode string `json:"promotion_code,omitempty"`
-	WalletPoints  int64  `json:"wallet_points"`
+	FulfillmentMode FulfillmentMode `json:"fulfillment_mode,omitempty"`
+	CashWalletMinor int64           `json:"cash_wallet_minor,omitempty"`
+	CartRevision    int64           `json:"cart_revision"`
+	AddressID       string          `json:"address_id"`
+	DeliverySlot    string          `json:"delivery_slot_id"`
+	PromotionCode   string          `json:"promotion_code,omitempty"`
+	WalletPoints    int64           `json:"wallet_points"`
 }
 
 type Quote struct {
-	ID                      string                `json:"id"`
-	CartRevision            int64                 `json:"cart_revision"`
-	Items                   []commerce.CartLine   `json:"items"`
-	Address                 Address               `json:"address"`
-	Delivery                DeliverySlot          `json:"delivery"`
-	Subtotal                Money                 `json:"subtotal"`
-	Discount                Money                 `json:"discount"`
-	Tax                     Money                 `json:"tax"`
-	Fees                    Money                 `json:"fees"`
-	ProductTax              Money                 `json:"product_tax"`
-	PlatformFee             Money                 `json:"platform_fee"`
-	PlatformFeeTax          Money                 `json:"platform_fee_tax"`
-	DeliveryFee             Money                 `json:"delivery_fee"`
-	MarketplaceCommission   Money                 `json:"marketplace_commission"`
-	WalletRedemptionLimit   Money                 `json:"wallet_redemption_limit"`
-	WalletApplied           Money                 `json:"wallet_applied"`
-	WalletPointsRedeemed    int64                 `json:"wallet_points_redeemed"`
-	LineCommercialTerms     []LineCommercialTerms `json:"line_commercial_terms"`
-	Total                   Money                 `json:"total"`
-	PromotionCode           string                `json:"promotion_code,omitempty"`
-	PricingPolicyVersion    string                `json:"pricing_policy_version"`
-	CommercialPolicyVersion string                `json:"commercial_policy_version"`
-	PaymentMethods          []payment.Method      `json:"payment_methods"`
-	Warnings                []string              `json:"warnings"`
-	AllowedActions          []string              `json:"allowed_actions"`
-	ExpiresAt               time.Time             `json:"expires_at"`
-	CreatedAt               time.Time             `json:"created_at"`
+	PromotionAuthority      *promotions.Authority    `json:"promotion_authority,omitempty"`
+	FulfillmentMode         FulfillmentMode          `json:"fulfillment_mode,omitempty"`
+	QCommerceRoute          *qcommerce.Route         `json:"qcommerce_route,omitempty"`
+	CashWalletApplied       *Money                   `json:"cash_wallet_applied,omitempty"`
+	GeographyDecisions      []commercialgeo.Decision `json:"geography_decisions,omitempty"`
+	ID                      string                   `json:"id"`
+	CartRevision            int64                    `json:"cart_revision"`
+	Items                   []commerce.CartLine      `json:"items"`
+	Address                 Address                  `json:"address"`
+	Delivery                DeliverySlot             `json:"delivery"`
+	Subtotal                Money                    `json:"subtotal"`
+	Discount                Money                    `json:"discount"`
+	Tax                     Money                    `json:"tax"`
+	Fees                    Money                    `json:"fees"`
+	ProductTax              Money                    `json:"product_tax"`
+	PlatformFee             Money                    `json:"platform_fee"`
+	PlatformFeeTax          Money                    `json:"platform_fee_tax"`
+	DeliveryFee             Money                    `json:"delivery_fee"`
+	MarketplaceCommission   Money                    `json:"marketplace_commission"`
+	WalletRedemptionLimit   Money                    `json:"wallet_redemption_limit"`
+	WalletApplied           Money                    `json:"wallet_applied"`
+	WalletPointsRedeemed    int64                    `json:"wallet_points_redeemed"`
+	LineCommercialTerms     []LineCommercialTerms    `json:"line_commercial_terms"`
+	Total                   Money                    `json:"total"`
+	PromotionCode           string                   `json:"promotion_code,omitempty"`
+	PricingPolicyVersion    string                   `json:"pricing_policy_version"`
+	CommercialPolicyVersion string                   `json:"commercial_policy_version"`
+	PaymentMethods          []payment.Method         `json:"payment_methods"`
+	Warnings                []string                 `json:"warnings"`
+	AllowedActions          []string                 `json:"allowed_actions"`
+	ExpiresAt               time.Time                `json:"expires_at"`
+	CreatedAt               time.Time                `json:"created_at"`
 	scope                   Scope
 	cartID                  string
 }
 
 type PlaceResult struct {
-	Quote       Quote                 `json:"quote"`
-	Reservation inventory.Reservation `json:"reservation"`
-	Payment     payment.Payment       `json:"payment"`
-	Order       order.Order           `json:"order"`
-	WalletDebit *wallet.LedgerEntry   `json:"wallet_debit,omitempty"`
+	CashWalletDebit *walletcash.Entry     `json:"cash_wallet_debit,omitempty"`
+	Quote           Quote                 `json:"quote"`
+	Reservation     inventory.Reservation `json:"reservation"`
+	Payment         payment.Payment       `json:"payment"`
+	Order           order.Order           `json:"order"`
+	WalletDebit     *wallet.LedgerEntry   `json:"wallet_debit,omitempty"`
 }
 
 type ReturnResult struct {
-	Order        order.Order           `json:"order"`
-	Payment      *payment.Payment      `json:"payment,omitempty"`
-	WalletRefund *wallet.LedgerEntry   `json:"wallet_refund,omitempty"`
-	Inventory    inventory.Reservation `json:"inventory"`
-	Pending      bool                  `json:"pending"`
+	CashWalletRefund *walletcash.Entry     `json:"cash_wallet_refund,omitempty"`
+	Order            order.Order           `json:"order"`
+	Payment          *payment.Payment      `json:"payment,omitempty"`
+	WalletRefund     *wallet.LedgerEntry   `json:"wallet_refund,omitempty"`
+	Inventory        inventory.Reservation `json:"inventory"`
+	Pending          bool                  `json:"pending"`
 }
 
 type WalletRefillResult struct {
@@ -180,21 +194,28 @@ type WalletRefillResult struct {
 }
 
 type CancellationResult struct {
-	Order         order.Order           `json:"order"`
-	Payment       payment.Payment       `json:"payment"`
-	WalletRefund  *wallet.LedgerEntry   `json:"wallet_refund,omitempty"`
-	Inventory     inventory.Reservation `json:"inventory"`
-	RefundPending bool                  `json:"refund_pending"`
+	CashWalletRefund *walletcash.Entry     `json:"cash_wallet_refund,omitempty"`
+	Order            order.Order           `json:"order"`
+	Payment          payment.Payment       `json:"payment"`
+	WalletRefund     *wallet.LedgerEntry   `json:"wallet_refund,omitempty"`
+	Inventory        inventory.Reservation `json:"inventory"`
+	RefundPending    bool                  `json:"refund_pending"`
 }
 
 type Dependencies struct {
-	Cart            commerce.CartService
-	Inventory       inventory.ReservationService
-	Wallet          wallet.WalletService
-	Payment         payment.PaymentService
-	Orders          order.OrderService
-	Payers          PayerResolver
-	CommercialTerms CommercialTermsResolver
+	Promotions            PromotionAuthority
+	RequirePointConsent   bool
+	QCommerceAvailability QCommerceAvailability
+	QCommerce             QCommerceAuthority
+	CashWallet            MonetaryWallet
+	Geography             GeographyAuthority
+	Cart                  commerce.CartService
+	Inventory             inventory.ReservationService
+	Wallet                wallet.WalletService
+	Payment               payment.PaymentService
+	Orders                order.OrderService
+	Payers                PayerResolver
+	CommercialTerms       CommercialTermsResolver
 }
 
 type PayerResolver interface {

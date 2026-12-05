@@ -122,4 +122,19 @@ func TestPublishedControlPlaneUpdatesRuntimePoliciesGovernanceAndModeration(t *t
 	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM admin.domain_executions),(SELECT count(*) FROM admin.domain_records)`).Scan(&executionCount, &recordCount); err != nil || executionCount != 4 || recordCount != 4 {
 		t.Fatalf("executions=%d records=%d err=%v", executionCount, recordCount, err)
 	}
+
+	classifiedID := "1ea74f76-5dcd-4920-8447-5d43579bd616"
+	if _, err := pool.Exec(ctx, `INSERT INTO local_verticals.classified_listings (id,tenant_id,country,owner_identity_id,revision,category,title,description,price_amount_minor,currency,locality,status,plan,encrypted_contact,contact_last4,expires_at,created_at,updated_at) VALUES ($1,$2,'IN',$3,1,'FURNITURE','Expired table','Expired classified listing',10000,'INR','Chennai','REMOVED','STANDARD',$4,'9999',$5,$5,$5)`, classifiedID, principal.TenantID, principal.SubjectID, []byte("synthetic-encrypted-contact"), now); err != nil {
+		t.Fatal(err)
+	}
+	classifiedRestore := Change{ID: "change-classified-expiry-001", TenantID: principal.TenantID, Country: principal.Country, Status: StatusPending, Command: Command{Domain: DomainContent, Action: ActionContentRestore, TargetID: classifiedID, CorrelationID: "classified-expiry-001", Payload: map[string]any{"resource_type": "CLASSIFIED", "decision": "RESTORE", "reason": "Reviewed against the published content policy"}}}
+	if err := executor.Execute(principal, classifiedRestore); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("moderation restored an expired classified: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE local_verticals.classified_listings SET expires_at=$2 WHERE id=$1`, classifiedID, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.Execute(principal, classifiedRestore); err != nil {
+		t.Fatalf("unexpired reviewed classified could not be restored: %v", err)
+	}
 }

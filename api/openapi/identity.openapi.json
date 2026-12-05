@@ -1,46 +1,986 @@
 {
-  "openapi": "3.1.0",
-  "info": {
-    "title": "Planext4u Identity and Customer API",
-    "version": "1.1.0",
-    "description": "Identity-owned provider exchange, platform session, profile and consent contracts. Security and Privacy review is required for changes."
-  },
-  "servers": [
-    {
-      "url": "https://api.staging.planext4u.net"
-    }
-  ],
-  "security": [
-    {
-      "bearerAuth": []
-    }
-  ],
-  "paths": {
-    "/v1/auth/exchange": {
-      "post": {
-        "operationId": "identityExchangeProviderToken",
-        "summary": "Verify an approved provider token and create a platform session",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExchangeRequest"
-              }
+  "components": {
+    "parameters": {
+      "ConsentPurpose": {
+        "in": "path",
+        "name": "purpose",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/ConsentPurpose"
+        }
+      },
+      "SessionID": {
+        "in": "path",
+        "name": "session_id",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/SafeIdentifier"
+        }
+      }
+    },
+    "responses": {
+      "Problem": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
             }
           }
         },
+        "description": "Safe standard error envelope"
+      }
+    },
+    "schemas": {
+      "AccountExportArtifact": {
+        "additionalProperties": false,
+        "properties": {
+          "byte_length": {
+            "maximum": 33554432,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "content_type": {
+            "enum": [
+              "application/zip"
+            ],
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "file_name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$",
+            "type": "string"
+          },
+          "manifest_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "byte_length",
+          "content_type",
+          "expires_at",
+          "file_name",
+          "manifest_sha256",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "AccountExportDatasetProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "page_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "record_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "COLLECTING",
+              "COMPLETE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "page_count",
+          "record_count",
+          "schema_version",
+          "status"
+        ],
+        "type": "object"
+      },
+      "AccountExportJob": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountExportArtifact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_download": {
+            "type": "boolean"
+          },
+          "can_resume": {
+            "type": "boolean"
+          },
+          "consistency": {
+            "enum": [
+              "source-membership-current-values"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cutoff_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/AccountExportDatasetProgress"
+            },
+            "type": "array"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AccountExportStatus",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_download",
+          "can_resume",
+          "consistency",
+          "created_at",
+          "cutoff_at",
+          "datasets",
+          "expires_at",
+          "id",
+          "status",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AccountExportJobPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AccountExportJob"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "AccountExportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "enum": [
+              "ACCOUNT_DATA_EXPORT"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose"
+        ],
+        "type": "object"
+      },
+      "AccountExportStatus": {
+        "enum": [
+          "QUEUED",
+          "RUNNING",
+          "RETRY_WAIT",
+          "AUTH_REQUIRED",
+          "READY",
+          "EXPIRED",
+          "FAILED"
+        ],
+        "type": "string"
+      },
+      "Authentication": {
+        "additionalProperties": false,
+        "properties": {
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          },
+          "identity_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "session": {
+            "$ref": "#/components/schemas/Session"
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenPair"
+          }
+        },
+        "required": [
+          "identity_id",
+          "tenant_id",
+          "country",
+          "tokens",
+          "profile",
+          "roles",
+          "session"
+        ],
+        "type": "object"
+      },
+      "Consent": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "granted": {
+            "type": "boolean"
+          },
+          "policy_version": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/ConsentPurpose"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "purpose",
+          "granted",
+          "policy_version",
+          "recorded_at",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ConsentPurpose": {
+        "enum": [
+          "ANALYTICS",
+          "MARKETING",
+          "LOCATION_SERVICEABILITY",
+          "LOCATION_DELIVERY",
+          "TERMS_OF_SERVICE",
+          "PRIVACY_POLICY",
+          "ADVERTISING"
+        ],
+        "type": "string"
+      },
+      "ConsentUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "granted": {
+            "type": "boolean"
+          },
+          "policy_version": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          }
+        },
+        "required": [
+          "granted",
+          "policy_version"
+        ],
+        "type": "object"
+      },
+      "DataExport": {
+        "additionalProperties": false,
+        "properties": {
+          "consents": {
+            "items": {
+              "$ref": "#/components/schemas/Consent"
+            },
+            "type": "array"
+          },
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "identity_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/Session"
+            },
+            "type": "array"
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          }
+        },
+        "required": [
+          "generated_at",
+          "identity_id",
+          "tenant_id",
+          "country",
+          "roles",
+          "profile",
+          "sessions",
+          "consents"
+        ],
+        "type": "object"
+      },
+      "DeletionCancellationInput": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmation": {
+            "enum": [
+              "CANCEL ACCOUNT DELETION"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirmation"
+        ],
+        "type": "object"
+      },
+      "DeletionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "effective_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "identity_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "reason": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "requested_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "SCHEDULED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "identity_id",
+          "status",
+          "requested_at",
+          "effective_at"
+        ],
+        "type": "object"
+      },
+      "DeletionRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmation": {
+            "const": "DELETE MY ACCOUNT",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirmation"
+        ],
+        "type": "object"
+      },
+      "DeletionStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeletionRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "type": "object"
+      },
+      "ExchangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          },
+          "device_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "provider": {
+            "enum": [
+              "firebase",
+              "oidc",
+              "local"
+            ],
+            "type": "string"
+          },
+          "provider_token": {
+            "maxLength": 8192,
+            "minLength": 8,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "provider",
+          "provider_token",
+          "device_id",
+          "country"
+        ],
+        "type": "object"
+      },
+      "GuestSession": {
+        "additionalProperties": false,
+        "properties": {
+          "access_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "access_token": {
+            "minLength": 1,
+            "type": "string",
+            "writeOnly": true,
+            "x-planext4u-sensitive": true
+          },
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "token_type": {
+            "const": "Bearer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "tenant_id",
+          "country",
+          "access_token",
+          "access_expires_at",
+          "token_type"
+        ],
+        "type": "object"
+      },
+      "GuestSessionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "country"
+        ],
+        "type": "object"
+      },
+      "Locale": {
+        "enum": [
+          "en",
+          "ta",
+          "hi",
+          "te",
+          "kn",
+          "ml",
+          "mr",
+          "bn",
+          "gu"
+        ],
+        "type": "string"
+      },
+      "MeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "type": "array"
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "country",
+          "roles",
+          "profile"
+        ],
+        "type": "object"
+      },
+      "OnboardingRewardProgramTerms": {
+        "additionalProperties": false,
+        "properties": {
+          "eligible_created_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "referral_expiry_seconds": {
+            "type": "integer"
+          },
+          "referral_recipient_points": {
+            "type": "integer"
+          },
+          "referral_sender_points": {
+            "type": "integer"
+          },
+          "require_distinct_referral_device": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          },
+          "welcome_device_account_limit": {
+            "type": "integer"
+          },
+          "welcome_expiry_seconds": {
+            "type": "integer"
+          },
+          "welcome_points": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "eligible_created_from",
+          "published_at",
+          "referral_expiry_seconds",
+          "referral_recipient_points",
+          "referral_sender_points",
+          "require_distinct_referral_device",
+          "revision",
+          "version",
+          "welcome_device_account_limit",
+          "welcome_expiry_seconds",
+          "welcome_points"
+        ],
+        "type": "object"
+      },
+      "OnboardingRewardStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "country": {
+            "type": "string"
+          },
+          "onboarding": {
+            "$ref": "#/components/schemas/OnboardingRewardView"
+          },
+          "program": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OnboardingRewardProgramTerms"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "registration": {
+            "$ref": "#/components/schemas/OnboardingRewardView"
+          },
+          "snapshot_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "country",
+          "onboarding",
+          "registration",
+          "snapshot_at"
+        ],
+        "type": "object"
+      },
+      "OnboardingRewardView": {
+        "additionalProperties": false,
+        "properties": {
+          "completion_id": {
+            "type": "string"
+          },
+          "event_kind": {
+            "type": "string"
+          },
+          "referral_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "referral_points": {
+            "type": "integer"
+          },
+          "referral_state": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "welcome_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "welcome_points": {
+            "type": "integer"
+          },
+          "welcome_state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_kind",
+          "referral_points",
+          "state",
+          "welcome_points"
+        ],
+        "type": "object"
+      },
+      "Profile": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 254,
+            "type": "string"
+          },
+          "locale": {
+            "$ref": "#/components/schemas/Locale"
+          },
+          "phone": {
+            "pattern": "^$|^\\+[1-9][0-9]{7,15}$",
+            "type": "string"
+          },
+          "time_zone": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "display_name",
+          "locale",
+          "time_zone",
+          "version",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProfileUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "email": {
+            "description": "Optional profile contact email. Omission preserves the current value; an empty string clears it.",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "locale": {
+            "$ref": "#/components/schemas/Locale"
+          },
+          "phone": {
+            "description": "Optional E.164 profile contact number. Omission preserves the current value; an empty string clears it.",
+            "pattern": "^$|^\\+[1-9][0-9]{7,15}$",
+            "type": "string"
+          },
+          "time_zone": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name",
+          "locale",
+          "time_zone"
+        ],
+        "type": "object"
+      },
+      "RefreshTokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "refresh_token": {
+            "maxLength": 128,
+            "minLength": 40,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "refresh_token"
+        ],
+        "type": "object"
+      },
+      "Role": {
+        "enum": [
+          "CUSTOMER",
+          "GUEST",
+          "VENDOR",
+          "RIDER",
+          "ADMIN"
+        ],
+        "type": "string"
+      },
+      "SafeIdentifier": {
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[!-~]+$",
+        "type": "string"
+      },
+      "Session": {
+        "additionalProperties": false,
+        "properties": {
+          "authenticated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "country": {
+            "pattern": "^[A-Z]{2}$",
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "device_reference": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/SafeIdentifier"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "device_reference",
+          "country",
+          "authenticated_at",
+          "last_seen_at",
+          "expires_at",
+          "current"
+        ],
+        "type": "object"
+      },
+      "TokenPair": {
+        "additionalProperties": false,
+        "properties": {
+          "access_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "access_token": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "refresh_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "refresh_token": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "token_type": {
+            "const": "Bearer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "access_expires_at",
+          "refresh_token",
+          "refresh_expires_at",
+          "token_type"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "guestExchangeSignature": {
+        "description": "v1 HMAC-SHA256 over version, timestamp and exact request body",
+        "in": "header",
+        "name": "X-P4U-Guest-Signature",
+        "type": "apiKey"
+      },
+      "guestExchangeTimestamp": {
+        "in": "header",
+        "name": "X-P4U-Guest-Timestamp",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Identity-owned provider exchange, platform session, profile and consent contracts. Security and Privacy review is required for changes.",
+    "title": "Planext4u Identity and Customer API",
+    "version": "1.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/internal/v1/customer-guest-sessions": {
+      "post": {
+        "description": "Internal BFF-only exchange. The returned JWT has the sole GUEST role, is country scoped, cannot be refreshed and is accepted by the gateway only for GET storefront routes.",
+        "operationId": "identityCreateCustomerGuestSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "201": {
-            "description": "Platform session created",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Authentication"
+                  "$ref": "#/components/schemas/GuestSession"
                 }
               }
-            }
+            },
+            "description": "Short-lived guest session issued"
           },
           "401": {
             "$ref": "#/components/responses/Problem"
@@ -54,34 +994,83 @@
           "503": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "guestExchangeSignature": [],
+            "guestExchangeTimestamp": []
+          }
+        ],
+        "summary": "Issue a short-lived access-only guest storefront session",
+        "x-planext4u-guest-capability": "GET storefront allowlist only",
+        "x-planext4u-max-ttl-seconds": 900,
+        "x-planext4u-session-class": "ephemeral-access-only"
       }
     },
-    "/v1/auth/refresh": {
+    "/v1/auth/exchange": {
       "post": {
-        "operationId": "identityRefreshSession",
-        "summary": "Atomically rotate a refresh token and issue a new access token",
-        "security": [],
+        "operationId": "identityExchangeProviderToken",
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RefreshTokenRequest"
+                "$ref": "#/components/schemas/ExchangeRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
-          "200": {
-            "description": "Session rotated",
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Authentication"
                 }
               }
+            },
+            "description": "Platform session created"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [],
+        "summary": "Verify an approved provider token and create a platform session"
+      }
+    },
+    "/v1/auth/refresh": {
+      "post": {
+        "operationId": "identityRefreshSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshTokenRequest"
+              }
             }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Authentication"
+                }
+              }
+            },
+            "description": "Session rotated"
           },
           "401": {
             "$ref": "#/components/responses/Problem"
@@ -89,23 +1078,23 @@
           "429": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [],
+        "summary": "Atomically rotate a refresh token and issue a new access token"
       }
     },
     "/v1/auth/revoke": {
       "post": {
         "operationId": "identityRevokeByRefreshToken",
-        "summary": "Idempotently revoke the refresh-token session",
-        "security": [],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RefreshTokenRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "204": {
@@ -114,27 +1103,28 @@
           "429": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [],
+        "summary": "Idempotently revoke the refresh-token session"
       }
     },
     "/v1/me": {
       "get": {
         "operationId": "identityGetCurrentProfile",
-        "summary": "Get the current identity, roles and profile",
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            },
             "description": "Current profile",
             "headers": {
               "ETag": {
                 "schema": {
                   "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MeResponse"
                 }
               }
             }
@@ -145,15 +1135,15 @@
           "403": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "summary": "Get the current identity, roles and profile"
       },
       "patch": {
         "operationId": "identityUpdateCurrentProfile",
-        "summary": "Update the current profile with optimistic concurrency",
         "parameters": [
           {
-            "name": "If-Match",
             "in": "header",
+            "name": "If-Match",
             "required": true,
             "schema": {
               "type": "string"
@@ -161,29 +1151,29 @@
           }
         ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ProfileUpdate"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
             "description": "Updated profile",
             "headers": {
               "ETag": {
                 "schema": {
                   "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Profile"
                 }
               }
             }
@@ -197,46 +1187,692 @@
           "422": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "summary": "Update the current profile with optimistic concurrency"
       }
     },
-    "/v1/me/sessions": {
+    "/v1/me/consents": {
       "get": {
-        "operationId": "identityListCurrentSessions",
-        "summary": "List redacted device sessions owned by the current identity",
+        "operationId": "identityListCurrentConsents",
         "responses": {
           "200": {
-            "description": "Current identity sessions",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": false,
-                  "required": [
-                    "sessions"
-                  ],
                   "properties": {
-                    "sessions": {
-                      "type": "array",
+                    "consents": {
                       "items": {
-                        "$ref": "#/components/schemas/Session"
-                      }
+                        "$ref": "#/components/schemas/Consent"
+                      },
+                      "type": "array"
                     }
-                  }
+                  },
+                  "required": [
+                    "consents"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Current consent evidence"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "List the latest evidence for each supported consent purpose"
+      }
+    },
+    "/v1/me/consents/{purpose}": {
+      "put": {
+        "operationId": "identityRecordConsentEvidence",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ConsentPurpose"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Consent"
+                }
+              }
+            },
+            "description": "Consent evidence recorded"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Append consent grant or withdrawal evidence"
+      }
+    },
+    "/v1/me/data-export": {
+      "get": {
+        "operationId": "identityExportCurrentAccountData",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataExport"
+                }
+              }
+            },
+            "description": "Redacted current-account data export"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Export the current account profile, sessions and consent evidence"
+      }
+    },
+    "/v1/me/data-export-jobs": {
+      "get": {
+        "description": "Current authenticated account and selected-country records plus explicitly identified shared account datasets. Values are observed by each source; this is not a cross-service point-in-time snapshot. No source records are erased.",
+        "operationId": "listAccountDataExports",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportJobPage"
+                }
+              }
+            },
+            "description": "Owned export job metadata"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "List current-account export jobs"
+      },
+      "post": {
+        "description": "Current authenticated account and selected-country records plus explicitly identified shared account datasets. Values are observed by each source; this is not a cross-service point-in-time snapshot. No source records are erased.",
+        "operationId": "createAccountDataExport",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 16,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportJob"
+                }
+              }
+            },
+            "description": "Owned export job metadata"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Request an encrypted downloadable account export"
+      }
+    },
+    "/v1/me/data-export-jobs/{job_id}": {
+      "get": {
+        "description": "Current authenticated account and selected-country records plus explicitly identified shared account datasets. Values are observed by each source; this is not a cross-service point-in-time snapshot. No source records are erased.",
+        "operationId": "getAccountDataExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportJob"
+                }
+              }
+            },
+            "description": "Owned export job metadata"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Read an owned export job"
+      }
+    },
+    "/v1/me/data-export-jobs/{job_id}/download": {
+      "get": {
+        "operationId": "downloadAccountDataExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Complete ZIP, current owner and current session required; SHA and byte count match ready job metadata. The artifact has a technical expiry and a 32 MiB compressed limit.",
+            "headers": {
+              "Content-Disposition": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "required": true,
+                "schema": {
+                  "maximum": 33554432,
+                  "type": "integer"
+                }
+              },
+              "X-Content-SHA256": {
+                "required": true,
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
                 }
               }
             }
           },
           "401": {
             "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "summary": "Download the complete authenticated ZIP archive"
+      }
+    },
+    "/v1/me/data-export-jobs/{job_id}/resume": {
+      "post": {
+        "description": "Current authenticated account and selected-country records plus explicitly identified shared account datasets. Values are observed by each source; this is not a cross-service point-in-time snapshot. No source records are erased.",
+        "operationId": "resumeAccountDataExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 16,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportJob"
+                }
+              }
+            },
+            "description": "Owned export job metadata"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Resume an export requiring renewed sign-in"
+      }
+    },
+    "/v1/me/deletion-requests": {
+      "get": {
+        "description": "Live current-session authority; account-wide request. Null request means no request. This endpoint does not certify physical erasure.",
+        "operationId": "identityGetCurrentAccountDeletion",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionStatus"
+                }
+              }
+            },
+            "description": "Current request or null"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Read the original current-account deletion schedule"
+      },
+      "post": {
+        "operationId": "identityRequestCurrentAccountDeletion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeletionRequestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionRequest"
+                }
+              }
+            },
+            "description": "Deletion scheduled"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Schedule current-account erasure after a recovery period"
+      }
+    },
+    "/v1/me/deletion-requests/{request_id}/cancel": {
+      "post": {
+        "description": "Revalidates exact live session and database deadline after lock waits. Replay of a cancelled owned request is idempotent. Due or completed deletion cannot be resurrected.",
+        "operationId": "identityCancelCurrentAccountDeletion",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeletionCancellationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionRequest"
+                }
+              }
+            },
+            "description": "Owned request cancelled; original dates retained"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Cancel the owned request before its original effective deadline"
+      }
+    },
+    "/v1/me/onboarding-rewards": {
+      "get": {
+        "description": "Uses the authenticated current session and original server registration/onboarding facts. No client points, device identifier, completion flag or optional tracking permission establishes eligibility. A published policy is required. Replays recover the original completion and wallet receipt. The read-only response includes a customer-safe projection of the verified active program and a database observation time. Potential current awards are distinct from original confirmed wallet outcomes; disabled programs expose no active terms.",
+        "operationId": "getOnboardingRewardStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingRewardStatus"
+                }
+              }
+            },
+            "description": "Current private customer reward outcome"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Read current registration and onboarding reward outcomes"
+      },
+      "post": {
+        "description": "Uses the authenticated current session and original server registration/onboarding facts. No client points, device identifier, completion flag or optional tracking permission establishes eligibility. A published policy is required. Replays recover the original completion and wallet receipt.",
+        "operationId": "completeOnboardingRewards",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingRewardView"
+                }
+              }
+            },
+            "description": "Current private customer reward outcome"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingRewardView"
+                }
+              }
+            },
+            "description": "Original completion is durable and wallet confirmation remains pending"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Complete or recover currently eligible onboarding rewards",
+        "x-planext4u-bodyless-command": true
+      }
+    },
+    "/v1/me/registration-rewards": {
+      "post": {
+        "description": "Uses the authenticated current session and original server registration/onboarding facts. No client points, device identifier, completion flag or optional tracking permission establishes eligibility. A published policy is required. Replays recover the original completion and wallet receipt.",
+        "operationId": "recordRegistrationReward",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingRewardView"
+                }
+              }
+            },
+            "description": "Current private customer reward outcome"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingRewardView"
+                }
+              }
+            },
+            "description": "Original completion is durable and wallet confirmation remains pending"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Recover the verified registration reward outcome",
+        "x-planext4u-bodyless-command": true
+      }
+    },
+    "/v1/me/sessions": {
+      "get": {
+        "operationId": "identityListCurrentSessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "sessions": {
+                      "items": {
+                        "$ref": "#/components/schemas/Session"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "sessions"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Current identity sessions"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "List redacted device sessions owned by the current identity"
       }
     },
     "/v1/me/sessions/{session_id}": {
       "delete": {
         "operationId": "identityRevokeOwnedSession",
-        "summary": "Revoke a session owned by the current identity",
         "parameters": [
           {
             "$ref": "#/components/parameters/SessionID"
@@ -252,619 +1888,149 @@
           "404": {
             "$ref": "#/components/responses/Problem"
           }
-        }
-      }
-    },
-    "/v1/me/consents": {
-      "get": {
-        "operationId": "identityListCurrentConsents",
-        "summary": "List the latest evidence for each supported consent purpose",
-        "responses": {
-          "200": {
-            "description": "Current consent evidence",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "consents"
-                  ],
-                  "properties": {
-                    "consents": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Consent"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Problem"
-          }
-        }
-      }
-    },
-    "/v1/me/consents/{purpose}": {
-      "put": {
-        "operationId": "identityRecordConsentEvidence",
-        "summary": "Append consent grant or withdrawal evidence",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/ConsentPurpose"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConsentUpdate"
-              }
-            }
-          }
         },
-        "responses": {
-          "200": {
-            "description": "Consent evidence recorded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Consent"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "422": {
-            "$ref": "#/components/responses/Problem"
-          }
-        }
-      }
-    },
-    "/v1/me/data-export": {
-      "get": {
-        "operationId": "identityExportCurrentAccountData",
-        "summary": "Export the current account profile, sessions and consent evidence",
-        "responses": {
-          "200": {
-            "description": "Redacted current-account data export",
-            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/DataExport"}}}
-          },
-          "401": {"$ref":"#/components/responses/Problem"}
-        }
-      }
-    },
-    "/v1/me/deletion-requests": {
-      "post": {
-        "operationId": "identityRequestCurrentAccountDeletion",
-        "summary": "Schedule current-account erasure after a recovery period",
-        "requestBody": {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/DeletionRequestInput"}}}},
-        "responses": {
-          "202": {"description":"Deletion scheduled","content":{"application/json":{"schema":{"$ref":"#/components/schemas/DeletionRequest"}}}},
-          "401": {"$ref":"#/components/responses/Problem"},
-          "422": {"$ref":"#/components/responses/Problem"}
-        }
-      }
-    },
-    "/internal/v1/customer-guest-sessions": {
-      "post": {
-        "operationId": "identityCreateCustomerGuestSession",
-        "summary": "Issue a short-lived access-only guest storefront session",
-        "description": "Internal BFF-only exchange. The returned JWT has the sole GUEST role, is country scoped, cannot be refreshed and is accepted by the gateway only for GET storefront routes.",
-        "security": [
-          {
-            "guestExchangeSignature": [],
-            "guestExchangeTimestamp": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/GuestSessionRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Short-lived guest session issued",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GuestSession"
-                }
-              }
-            }
-          },
-          "401": {"$ref":"#/components/responses/Problem"},
-          "422": {"$ref":"#/components/responses/Problem"},
-          "429": {"$ref":"#/components/responses/Problem"},
-          "503": {"$ref":"#/components/responses/Problem"}
-        },
-        "x-planext4u-session-class": "ephemeral-access-only",
-        "x-planext4u-max-ttl-seconds": 900,
-        "x-planext4u-guest-capability": "GET storefront allowlist only"
+        "summary": "Revoke a session owned by the current identity"
       }
     }
   },
-  "components": {
-    "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "bearerFormat": "JWT"
-      },
-      "guestExchangeSignature": {
-        "type": "apiKey",
-        "in": "header",
-        "name": "X-P4U-Guest-Signature",
-        "description": "v1 HMAC-SHA256 over version, timestamp and exact request body"
-      },
-      "guestExchangeTimestamp": {
-        "type": "apiKey",
-        "in": "header",
-        "name": "X-P4U-Guest-Timestamp"
-      }
-    },
-    "parameters": {
-      "SessionID": {
-        "name": "session_id",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "$ref": "#/components/schemas/SafeIdentifier"
-        }
-      },
-      "ConsentPurpose": {
-        "name": "purpose",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "$ref": "#/components/schemas/ConsentPurpose"
-        }
-      }
-    },
-    "responses": {
-      "Problem": {
-        "description": "Safe standard error envelope",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
-            }
-          }
-        }
-      }
-    },
-    "schemas": {
-      "SafeIdentifier": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128,
-        "pattern": "^[!-~]+$"
-      },
-      "Locale": {
-        "type": "string",
-        "enum": [
-          "en",
-          "ta",
-          "hi",
-          "te",
-          "kn",
-          "ml",
-          "mr",
-          "bn",
-          "gu"
-        ]
-      },
-      "Role": {
-        "type": "string",
-        "enum": [
-          "CUSTOMER",
-          "GUEST",
-          "VENDOR",
-          "RIDER",
-          "ADMIN"
-        ]
-      },
-      "ConsentPurpose": {
-        "type": "string",
-        "enum": [
-          "ANALYTICS",
-          "MARKETING",
-          "LOCATION_SERVICEABILITY",
-          "LOCATION_DELIVERY"
-        ]
-      },
-      "ExchangeRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "provider",
-          "provider_token",
-          "device_id",
-          "country"
-        ],
-        "properties": {
-          "provider": {
-            "type": "string",
-            "enum": [
-              "firebase",
-              "oidc",
-              "local"
-            ]
-          },
-          "provider_token": {
-            "type": "string",
-            "minLength": 8,
-            "maxLength": 8192,
-            "writeOnly": true
-          },
-          "device_id": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "country": {
-            "type": "string",
-            "pattern": "^[A-Z]{2}$"
-          }
-        }
-      },
-      "GuestSessionRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["country"],
-        "properties": {
-          "country": {
-            "type": "string",
-            "pattern": "^[A-Z]{2}$"
-          }
-        }
-      },
-      "GuestSession": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["session_id", "tenant_id", "country", "access_token", "access_expires_at", "token_type"],
-        "properties": {
-          "session_id": {"$ref":"#/components/schemas/SafeIdentifier"},
-          "tenant_id": {"$ref":"#/components/schemas/SafeIdentifier"},
-          "country": {"type":"string","pattern":"^[A-Z]{2}$"},
-          "access_token": {"type":"string","minLength":1,"writeOnly":true,"x-planext4u-sensitive":true},
-          "access_expires_at": {"type":"string","format":"date-time"},
-          "token_type": {"type":"string","const":"Bearer"}
-        }
-      },
-      "RefreshTokenRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "refresh_token"
-        ],
-        "properties": {
-          "refresh_token": {
-            "type": "string",
-            "minLength": 40,
-            "maxLength": 128,
-            "writeOnly": true
-          }
-        }
-      },
-      "TokenPair": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "access_token",
-          "access_expires_at",
-          "refresh_token",
-          "refresh_expires_at",
-          "token_type"
-        ],
-        "properties": {
-          "access_token": {
-            "type": "string",
-            "x-planext4u-sensitive": true
-          },
-          "access_expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "refresh_token": {
-            "type": "string",
-            "x-planext4u-sensitive": true
-          },
-          "refresh_expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "token_type": {
-            "type": "string",
-            "const": "Bearer"
-          }
-        }
-      },
-      "Profile": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "display_name",
-          "locale",
-          "time_zone",
-          "version",
-          "updated_at"
-        ],
-        "properties": {
-          "display_name": {
-            "type": "string",
-            "maxLength": 100
-          },
-          "email": {
-            "type": "string",
-            "maxLength": 254
-          },
-          "phone": {
-            "type": "string",
-            "pattern": "^$|^\\+[1-9][0-9]{7,15}$"
-          },
-          "locale": {
-            "$ref": "#/components/schemas/Locale"
-          },
-          "time_zone": {
-            "type": "string",
-            "maxLength": 64
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
-      "ProfileUpdate": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "display_name",
-          "locale",
-          "time_zone"
-        ],
-        "properties": {
-          "display_name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "email": {
-            "type": "string",
-            "maxLength": 254,
-            "description": "Optional profile contact email. Omission preserves the current value; an empty string clears it."
-          },
-          "phone": {
-            "type": "string",
-            "pattern": "^$|^\\+[1-9][0-9]{7,15}$",
-            "description": "Optional E.164 profile contact number. Omission preserves the current value; an empty string clears it."
-          },
-          "locale": {
-            "$ref": "#/components/schemas/Locale"
-          },
-          "time_zone": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          }
-        }
-      },
-      "Session": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "device_reference",
-          "country",
-          "authenticated_at",
-          "last_seen_at",
-          "expires_at",
-          "current"
-        ],
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "device_reference": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "country": {
-            "type": "string",
-            "pattern": "^[A-Z]{2}$"
-          },
-          "authenticated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_seen_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "revoked_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "current": {
-            "type": "boolean"
-          }
-        }
-      },
-      "Authentication": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "identity_id",
-          "tenant_id",
-          "country",
-          "tokens",
-          "profile",
-          "roles",
-          "session"
-        ],
-        "properties": {
-          "identity_id": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "tenant_id": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "country": {
-            "type": "string",
-            "pattern": "^[A-Z]{2}$"
-          },
-          "tokens": {
-            "$ref": "#/components/schemas/TokenPair"
-          },
-          "profile": {
-            "$ref": "#/components/schemas/Profile"
-          },
-          "roles": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 8,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "#/components/schemas/Role"
-            }
-          },
-          "session": {
-            "$ref": "#/components/schemas/Session"
-          }
-        }
-      },
-      "MeResponse": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "tenant_id",
-          "country",
-          "roles",
-          "profile"
-        ],
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "tenant_id": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "country": {
-            "type": "string",
-            "pattern": "^[A-Z]{2}$"
-          },
-          "roles": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Role"
-            }
-          },
-          "profile": {
-            "$ref": "#/components/schemas/Profile"
-          }
-        }
-      },
-      "ConsentUpdate": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "granted",
-          "policy_version"
-        ],
-        "properties": {
-          "granted": {
-            "type": "boolean"
-          },
-          "policy_version": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          }
-        }
-      },
-      "DataExport": {
-        "type":"object","additionalProperties":false,
-        "required":["generated_at","identity_id","tenant_id","country","roles","profile","sessions","consents"],
-        "properties":{
-          "generated_at":{"type":"string","format":"date-time"},
-          "identity_id":{"$ref":"#/components/schemas/SafeIdentifier"},
-          "tenant_id":{"$ref":"#/components/schemas/SafeIdentifier"},
-          "country":{"type":"string","pattern":"^[A-Z]{2}$"},
-          "roles":{"type":"array","items":{"$ref":"#/components/schemas/Role"}},
-          "profile":{"$ref":"#/components/schemas/Profile"},
-          "sessions":{"type":"array","items":{"$ref":"#/components/schemas/Session"}},
-          "consents":{"type":"array","items":{"$ref":"#/components/schemas/Consent"}}
-        }
-      },
-      "DeletionRequestInput": {
-        "type":"object","additionalProperties":false,"required":["confirmation"],
-        "properties":{"confirmation":{"type":"string","const":"DELETE MY ACCOUNT"},"reason":{"type":"string","maxLength":500}}
-      },
-      "DeletionRequest": {
-        "type":"object","additionalProperties":false,
-        "required":["id","identity_id","status","requested_at","effective_at"],
-        "properties":{"id":{"$ref":"#/components/schemas/SafeIdentifier"},"identity_id":{"$ref":"#/components/schemas/SafeIdentifier"},"status":{"type":"string","enum":["SCHEDULED"]},"reason":{"type":"string","maxLength":500},"requested_at":{"type":"string","format":"date-time"},"effective_at":{"type":"string","format":"date-time"}}
-      },
-      "Consent": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "evidence_id",
-          "purpose",
-          "granted",
-          "policy_version",
-          "recorded_at",
-          "version"
-        ],
-        "properties": {
-          "evidence_id": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "purpose": {
-            "$ref": "#/components/schemas/ConsentPurpose"
-          },
-          "granted": {
-            "type": "boolean"
-          },
-          "policy_version": {
-            "$ref": "#/components/schemas/SafeIdentifier"
-          },
-          "recorded_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
-          }
-        }
-      }
+  "security": [
+    {
+      "bearerAuth": []
     }
-  },
+  ],
+  "servers": [
+    {
+      "url": "https://api.staging.planext4u.net"
+    }
+  ],
+  "x-planext4u-account-export-dataset-ids": [
+    "administration.franchise_earnings",
+    "administration.franchise_licenses",
+    "administration.franchise_payouts",
+    "administration.participant_history",
+    "administration.participant_profile",
+    "administration.reporting_memberships",
+    "catalog.product_questions",
+    "identity.consents",
+    "identity.deletion_requests",
+    "identity.onboarding_completions",
+    "identity.profile",
+    "identity.roles",
+    "identity.security_events",
+    "identity.sessions",
+    "media.assets",
+    "media.uploads",
+    "notification.deliveries",
+    "notification.marketing_consent",
+    "notification.preferences",
+    "notification.push_devices",
+    "support.ticket_messages",
+    "support.tickets",
+    "transaction.addresses",
+    "transaction.bank_verification",
+    "transaction.bank_verification_history",
+    "transaction.booking_balances",
+    "transaction.booking_disputes",
+    "transaction.booking_history",
+    "transaction.booking_holds",
+    "transaction.booking_intents",
+    "transaction.bookings",
+    "transaction.cart",
+    "transaction.cart_items",
+    "transaction.cash_accounts",
+    "transaction.cash_ledger",
+    "transaction.cash_reservations",
+    "transaction.cash_topups",
+    "transaction.classified_listings",
+    "transaction.classified_reports",
+    "transaction.creator_enrollment_history",
+    "transaction.creator_reward_claims",
+    "transaction.creator_reward_preferences",
+    "transaction.delivery_messages",
+    "transaction.emergency_history",
+    "transaction.emergency_messages",
+    "transaction.emergency_requests",
+    "transaction.food_cart_lines",
+    "transaction.food_cart_options",
+    "transaction.food_carts",
+    "transaction.food_history",
+    "transaction.food_intents",
+    "transaction.food_order_lines",
+    "transaction.food_order_options",
+    "transaction.food_orders",
+    "transaction.home_inquiries",
+    "transaction.home_listings",
+    "transaction.home_owner_inquiries",
+    "transaction.home_owner_visits",
+    "transaction.home_visits",
+    "transaction.interaction_history",
+    "transaction.listing_plan_purchases",
+    "transaction.order_history",
+    "transaction.order_intents",
+    "transaction.order_lines",
+    "transaction.orders",
+    "transaction.owned_menu",
+    "transaction.owned_restaurants",
+    "transaction.owner_verification",
+    "transaction.payments",
+    "transaction.points_account",
+    "transaction.points_expiry",
+    "transaction.points_ledger",
+    "transaction.provider_bookings",
+    "transaction.qualified_view_history",
+    "transaction.ratings",
+    "transaction.referral_application",
+    "transaction.referral_code",
+    "transaction.refill_intents",
+    "transaction.refunds",
+    "transaction.registration_reward_receipts",
+    "transaction.restaurant_orders",
+    "transaction.return_lines",
+    "transaction.returns",
+    "transaction.reward_claims",
+    "transaction.rider_attendance",
+    "transaction.rider_duty",
+    "transaction.rider_location",
+    "transaction.rider_profile",
+    "transaction.rider_tasks",
+    "transaction.settlement_ledger",
+    "transaction.settlement_payouts",
+    "transaction.shipments",
+    "transaction.social_calls",
+    "transaction.social_collection_posts",
+    "transaction.social_collections",
+    "transaction.social_comments",
+    "transaction.social_controls",
+    "transaction.social_conversations",
+    "transaction.social_ephemeral",
+    "transaction.social_ephemeral_comments",
+    "transaction.social_ephemeral_reactions",
+    "transaction.social_follows",
+    "transaction.social_media",
+    "transaction.social_messages",
+    "transaction.social_posts",
+    "transaction.social_profile",
+    "transaction.social_reactions",
+    "transaction.social_reports",
+    "transaction.social_reward_receipts",
+    "transaction.social_shares",
+    "transaction.vendor_application",
+    "transaction.vendor_application_history",
+    "transaction.vendor_catalog",
+    "transaction.vendor_documents",
+    "transaction.vendor_field_visits",
+    "transaction.vendor_promotions",
+    "transaction.vendor_schedule",
+    "transaction.vendor_shipments",
+    "transaction.vendor_work",
+    "transaction.vendor_zones"
+  ],
+  "x-planext4u-classification": "confidential-pii-and-restricted-secrets",
+  "x-planext4u-deprecation-policy": "additive-v1; breaking changes require a new major contract",
   "x-planext4u-owner": "identity-customer",
   "x-planext4u-reviewers": [
     "security",
     "privacy"
   ],
-  "x-planext4u-classification": "confidential-pii-and-restricted-secrets",
-  "x-planext4u-slo-class": "critical",
-  "x-planext4u-deprecation-policy": "additive-v1; breaking changes require a new major contract"
+  "x-planext4u-slo-class": "critical"
 }

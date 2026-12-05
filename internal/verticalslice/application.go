@@ -324,6 +324,7 @@ func customerTransactionHandlers(clock func() time.Time, notifier order.Notifier
 		return nil, nil, nil, err
 	}
 	bookingService, err := booking.NewService(paymentService, walletService, booking.Configuration{
+		Addresses: []booking.SavedServiceAddress{{Scope: booking.Scope{TenantID: syntheticTenant, Country: "IN", CustomerID: "customer-synthetic-001"}, Address: booking.ServiceAddress{AddressID: "address-home-001", Revision: 1, Label: "Home", Line1: "12 Marina Road", Locality: "Chennai", PostalCode: "600001", Country: "IN"}}},
 		Offerings: []booking.Offering{{
 			ID: "service-home-cleaning", ProviderID: "provider-clean-001", ProviderName: "Clean Chennai", CategoryID: "home-cleaning",
 			Name: "Home deep cleaning", Summary: "Verified two-person cleaning team with supplies", DurationMinutes: 120,

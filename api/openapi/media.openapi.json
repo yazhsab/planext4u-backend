@@ -1,129 +1,622 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Planext4u Secure Media API", "version": "1.1.0"},
-  "security": [{"bearerAuth": []}],
+  "info": {
+    "title": "Planext4u Secure Media API",
+    "version": "1.1.0"
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
   "paths": {
     "/v1/media/uploads": {
       "post": {
         "operationId": "mediaCreateUpload",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PresignRequest"}}}},
-        "responses": {"201": {"description": "Short-lived upload grant", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UploadGrant"}}}}, "422": {"$ref": "#/components/responses/Problem"}, "503": {"$ref": "#/components/responses/Problem"}}
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Short-lived upload grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadGrant"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
       }
     },
     "/v1/media/presentations:resolve": {
       "post": {
         "operationId": "mediaResolvePresentations",
         "description": "Resolve ready public assets into bounded browser-safe presentations. Private, unavailable and incomplete assets are returned only by opaque identifier in unavailable_asset_ids.",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PresentationRequest"}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresentationRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description": "Ordered public media presentations", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PresentationResponse"}}}},
-          "422": {"$ref": "#/components/responses/Problem"},
-          "503": {"$ref": "#/components/responses/Problem"}
+          "200": {
+            "description": "Ordered public media presentations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
         }
       }
     },
     "/v1/media/{asset_id}/complete": {
       "post": {
         "operationId": "mediaCompleteUpload",
-        "parameters": [{"$ref": "#/components/parameters/AssetID"}],
-        "responses": {"200": {"description": "Verified media state", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Asset"}}}}, "404": {"$ref": "#/components/responses/Problem"}, "409": {"$ref": "#/components/responses/Problem"}, "410": {"$ref": "#/components/responses/Problem"}, "503": {"$ref": "#/components/responses/Problem"}}
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Verified media state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
       }
     },
     "/v1/media/{asset_id}": {
       "get": {
         "operationId": "mediaGetAsset",
-        "parameters": [{"$ref": "#/components/parameters/AssetID"}],
-        "responses": {"200": {"description": "Owner-scoped media state", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Asset"}}}}, "404": {"$ref": "#/components/responses/Problem"}}
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner-scoped media state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
       },
       "delete": {
         "operationId": "mediaDeleteAsset",
-        "parameters": [{"$ref": "#/components/parameters/AssetID"}],
-        "responses": {"204": {"description": "Deleted"}, "404": {"$ref": "#/components/responses/Problem"}, "503": {"$ref": "#/components/responses/Problem"}}
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetID"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/media/private:resolve": {
+      "post": {
+        "operationId": "mediaResolvePrivateVoice",
+        "description": "Server-to-server domain-authorized private read. Requires a social authority HMAC grant bound to authenticated tenant/country/requester, canonical owner/asset, voice purpose, message and expiry. Clients cannot substitute owner or receive public URLs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateReadGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ephemeral signed private voice GET.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateVoicePresentation"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
       }
     }
   },
   "components": {
-    "securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}},
-    "parameters": {"AssetID": {"name": "asset_id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}}},
-    "responses": {"Problem": {"description": "Safe standard error", "content": {"application/json": {"schema": {"$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"}}}}},
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "parameters": {
+      "AssetID": {
+        "name": "asset_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        }
+      }
+    },
+    "responses": {
+      "Problem": {
+        "description": "Safe standard error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "./common.openapi.json#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    },
     "schemas": {
-      "MediaPurpose": {"type": "string", "enum": ["AVATAR", "CATALOG_IMAGE", "COMPLETION_PROOF", "IDENTITY_DOCUMENT"]},
-      "MediaState": {"type": "string", "enum": ["PENDING_UPLOAD", "PENDING_SCAN", "READY", "REJECTED", "EXPIRED", "DELETED"]},
+      "MediaPurpose": {
+        "type": "string",
+        "enum": [
+          "AVATAR",
+          "CATALOG_IMAGE",
+          "COMPLETION_PROOF",
+          "IDENTITY_DOCUMENT",
+          "SOCIAL_IMAGE",
+          "SOCIAL_VIDEO",
+          "SOCIAL_VOICE",
+          "CLASSIFIED_IMAGE",
+          "DELIVERY_PHOTO",
+          "DELIVERY_SIGNATURE",
+          "SERVICE_COMPLETION"
+        ]
+      },
+      "MediaState": {
+        "type": "string",
+        "enum": [
+          "PENDING_UPLOAD",
+          "PENDING_SCAN",
+          "READY",
+          "REJECTED",
+          "EXPIRED",
+          "DELETED"
+        ]
+      },
       "PresignRequest": {
-        "type": "object", "additionalProperties": false,
-        "required": ["purpose", "content_type", "size_bytes", "sha256"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "purpose",
+          "content_type",
+          "size_bytes",
+          "sha256"
+        ],
         "properties": {
-          "purpose": {"$ref": "#/components/schemas/MediaPurpose"},
-          "content_type": {"type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"]},
-          "size_bytes": {"type": "integer", "format": "int64", "minimum": 1, "maximum": 15728640},
-          "sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
-          "alt_text": {"type": "string", "minLength": 1, "maxLength": 240, "x-planext4u-required-for-purposes": ["CATALOG_IMAGE"]},
-          "width": {"type": "integer", "minimum": 1, "maximum": 16384, "x-planext4u-required-for-purposes": ["CATALOG_IMAGE"]},
-          "height": {"type": "integer", "minimum": 1, "maximum": 16384, "x-planext4u-required-for-purposes": ["CATALOG_IMAGE"]}
+          "purpose": {
+            "$ref": "#/components/schemas/MediaPurpose"
+          },
+          "resource_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+            "description": "Required delivery task ID for delivery photo and signature uploads; omitted otherwise."
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "image/jpeg",
+              "image/png",
+              "image/webp",
+              "application/pdf",
+              "video/mp4",
+              "video/quicktime",
+              "audio/mp4",
+              "audio/aac",
+              "audio/m4a",
+              "audio/x-m4a"
+            ]
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 104857600
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$"
+          },
+          "alt_text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "x-planext4u-required-for-purposes": [
+              "CATALOG_IMAGE"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384,
+            "x-planext4u-required-for-purposes": [
+              "CATALOG_IMAGE"
+            ]
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384,
+            "x-planext4u-required-for-purposes": [
+              "CATALOG_IMAGE"
+            ]
+          }
         }
       },
       "Asset": {
-        "type": "object", "additionalProperties": false,
-        "required": ["id", "purpose", "content_type", "size_bytes", "sha256", "state", "created_at", "upload_expires_at", "version"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "purpose",
+          "content_type",
+          "size_bytes",
+          "sha256",
+          "state",
+          "created_at",
+          "upload_expires_at",
+          "version"
+        ],
         "properties": {
-          "id": {"type": "string"}, "purpose": {"$ref": "#/components/schemas/MediaPurpose"}, "content_type": {"type": "string"},
-          "size_bytes": {"type": "integer", "format": "int64"}, "sha256": {"type": "string"}, "state": {"$ref": "#/components/schemas/MediaState"},
-          "created_at": {"type": "string", "format": "date-time"}, "upload_expires_at": {"type": "string", "format": "date-time"},
-          "ready_at": {"type": "string", "format": "date-time"}, "rejected_code": {"type": "string"},
-          "alt_text": {"type": "string", "minLength": 1, "maxLength": 240}, "width": {"type": "integer", "minimum": 1, "maximum": 16384}, "height": {"type": "integer", "minimum": 1, "maximum": 16384},
-          "version": {"type": "integer", "format": "int64", "minimum": 1}
+          "resource_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/MediaPurpose"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MediaState"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "upload_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ready_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "rejected_code": {
+            "type": "string"
+          },
+          "alt_text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
         }
       },
       "UploadGrant": {
-        "type": "object", "additionalProperties": false,
-        "required": ["asset", "upload_url", "headers", "expires_at"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "upload_url",
+          "headers",
+          "expires_at"
+        ],
         "properties": {
-          "asset": {"$ref": "#/components/schemas/Asset"},
-          "upload_url": {"type": "string", "format": "uri", "x-planext4u-sensitive": true},
-          "headers": {"type": "object", "additionalProperties": {"type": "string"}, "x-planext4u-sensitive": true},
-          "expires_at": {"type": "string", "format": "date-time"}
+          "asset": {
+            "$ref": "#/components/schemas/Asset"
+          },
+          "upload_url": {
+            "type": "string",
+            "format": "uri",
+            "x-planext4u-sensitive": true
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "x-planext4u-sensitive": true
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "ResponsiveVariant": {
-        "type": "object", "additionalProperties": false,
-        "required": ["url", "width", "height"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "url",
+          "width",
+          "height"
+        ],
         "properties": {
-          "url": {"type": "string", "x-planext4u-url-policy": "HTTPS or same-origin path"},
-          "width": {"type": "integer", "minimum": 1, "maximum": 16384},
-          "height": {"type": "integer", "minimum": 1, "maximum": 16384}
+          "url": {
+            "type": "string",
+            "x-planext4u-url-policy": "HTTPS or same-origin path"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384
+          }
         }
       },
       "MediaPresentation": {
-        "type": "object", "additionalProperties": false,
-        "required": ["asset_id", "url", "content_type", "width", "height", "alt_text", "variants", "expires_at"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset_id",
+          "url",
+          "content_type",
+          "width",
+          "height",
+          "alt_text",
+          "variants",
+          "expires_at"
+        ],
         "properties": {
-          "asset_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
-          "url": {"type": "string", "x-planext4u-url-policy": "HTTPS or same-origin path"},
-          "content_type": {"type": "string", "enum": ["image/jpeg", "image/png", "image/webp"]},
-          "width": {"type": "integer", "minimum": 1, "maximum": 16384},
-          "height": {"type": "integer", "minimum": 1, "maximum": 16384},
-          "alt_text": {"type": "string", "minLength": 1, "maxLength": 240},
-          "variants": {"type": "array", "maxItems": 10, "items": {"$ref": "#/components/schemas/ResponsiveVariant"}},
-          "expires_at": {"type": ["string", "null"], "format": "date-time"}
+          "asset_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+          },
+          "url": {
+            "type": "string",
+            "x-planext4u-url-policy": "HTTPS or same-origin path"
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "image/jpeg",
+              "image/png",
+              "image/webp"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384
+          },
+          "alt_text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "variants": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/ResponsiveVariant"
+            }
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
         }
       },
       "PresentationRequest": {
-        "type": "object", "additionalProperties": false,
-        "required": ["asset_ids"],
-        "properties": {"asset_ids": {"type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}}}
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset_ids"
+        ],
+        "properties": {
+          "asset_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          }
+        }
       },
       "PresentationResponse": {
-        "type": "object", "additionalProperties": false,
-        "required": ["items", "unavailable_asset_ids"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "unavailable_asset_ids"
+        ],
         "properties": {
-          "items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/components/schemas/MediaPresentation"}},
-          "unavailable_asset_ids": {"type": "array", "maxItems": 50, "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}}
+          "items": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/MediaPresentation"
+            }
+          },
+          "unavailable_asset_ids": {
+            "type": "array",
+            "maxItems": 50,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          }
+        }
+      },
+      "PrivateVoicePresentation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset_id",
+          "url",
+          "content_type",
+          "expires_at"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "format": "uuid",
+            "x-planext4u-sensitive": true
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://",
+            "x-planext4u-sensitive": true
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "audio/mp4",
+              "audio/aac",
+              "audio/m4a",
+              "audio/x-m4a"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PrivateReadGrantRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "grant"
+        ],
+        "properties": {
+          "grant": {
+            "type": "string",
+            "maxLength": 4096,
+            "x-planext4u-sensitive": true
+          }
         }
       }
     }
   },
   "x-planext4u-owner": "media",
-  "x-planext4u-reviewers": ["security", "privacy"],
+  "x-planext4u-reviewers": [
+    "security",
+    "privacy"
+  ],
   "x-planext4u-classification": "confidential",
   "x-planext4u-slo-class": "important"
 }

@@ -94,6 +94,8 @@ func newHandler(service *Service, readiness func() bool, guest *guestSessionHTTP
 	handler.mux.HandleFunc("PUT /v1/me/consents/{purpose}", handler.handleConsentUpdate)
 	handler.mux.HandleFunc("GET /v1/me/data-export", handler.handleDataExport)
 	handler.mux.HandleFunc("POST /v1/me/deletion-requests", handler.handleDeletionRequest)
+	handler.mux.HandleFunc("GET /v1/me/deletion-requests", handler.handleDeletionStatus)
+	handler.mux.HandleFunc("POST /v1/me/deletion-requests/{request_id}/cancel", handler.handleDeletionCancellation)
 	if guest != nil {
 		handler.mux.HandleFunc("POST /internal/v1/customer-guest-sessions", handler.handleGuestSession)
 	}
@@ -427,6 +429,44 @@ func (handler *Handler) handleDataExport(writer http.ResponseWriter, request *ht
 	writeJSON(writer, http.StatusOK, value)
 }
 
+func (handler *Handler) handleDeletionStatus(writer http.ResponseWriter, request *http.Request) {
+	trusted, err := trustedIdentity(request)
+	if err != nil {
+		handler.writeFailure(writer, request, err)
+		return
+	}
+	if request.URL.RawQuery != "" {
+		handler.writeFailure(writer, request, ErrInvalidInput)
+		return
+	}
+	value, err := handler.service.DeletionStatus(request.Context(), trusted)
+	if err != nil {
+		handler.writeFailure(writer, request, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, value)
+}
+func (handler *Handler) handleDeletionCancellation(writer http.ResponseWriter, request *http.Request) {
+	trusted, err := trustedIdentity(request)
+	if err != nil {
+		handler.writeFailure(writer, request, err)
+		return
+	}
+	var input struct {
+		Confirmation string `json:"confirmation"`
+	}
+	if err = decodeJSON(request, &input); err != nil || input.Confirmation != "CANCEL ACCOUNT DELETION" || request.URL.RawQuery != "" {
+		handler.writeFailure(writer, request, ErrInvalidInput)
+		return
+	}
+	value, err := handler.service.CancelDeletion(request.Context(), trusted, request.PathValue("request_id"))
+	if err != nil {
+		handler.writeFailure(writer, request, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, value)
+}
+
 func (handler *Handler) handleDeletionRequest(writer http.ResponseWriter, request *http.Request) {
 	trusted, err := trustedIdentity(request)
 	if err != nil {
@@ -572,6 +612,10 @@ func knownIdentityPath(path string) bool {
 		"/v1/me", "/v1/me/sessions", "/v1/me/consents", "/v1/me/data-export", "/v1/me/deletion-requests",
 		"/internal/v1/customer-guest-sessions":
 		return true
+	}
+	if strings.HasPrefix(path, "/v1/me/deletion-requests/") && strings.HasSuffix(path, "/cancel") {
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/me/deletion-requests/"), "/cancel")
+		return id != "" && !strings.Contains(id, "/")
 	}
 	for _, prefix := range []string{"/v1/me/sessions/", "/v1/me/consents/"} {
 		if value := strings.TrimPrefix(path, prefix); value != path && value != "" && !strings.Contains(value, "/") {

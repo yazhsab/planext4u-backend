@@ -1,0 +1,4 @@
+SET ROLE planext4u_configuration_owner;
+GRANT SELECT ON configuration.geography_nodes, configuration.geography_postal_codes,
+ configuration.delivery_geographic_locations, configuration.classified_city_geography TO planext4u_booking_runtime;
+RESET ROLE;

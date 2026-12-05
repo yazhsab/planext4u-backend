@@ -1,0 +1,12 @@
+SET ROLE planext4u_booking_owner;
+SELECT pg_advisory_xact_lock(hashtextextended('media-private-delivery-signature-schema',0));
+DROP FUNCTION booking.terminal_delivery_photo_unreferenced(uuid);
+DROP TRIGGER terminal_delivery_photo_reference_fence ON booking.completion_evidence;
+DROP TRIGGER terminal_delivery_photo_no_truncate ON booking.completion_evidence;
+DROP TRIGGER terminal_delivery_photo_reference_fence ON booking.idempotency_records;
+DROP TRIGGER terminal_delivery_photo_no_truncate ON booking.idempotency_records;
+DROP FUNCTION booking.protect_private_completion_photo_references();
+DROP INDEX booking.terminal_photo_completion_replay_refs, booking.terminal_photo_completion_evidence_refs;
+DROP FUNCTION booking.private_completion_photo_locators(jsonb),booking.private_completion_photo_uuid(jsonb);
+REVOKE USAGE ON SCHEMA booking FROM planext4u_media_owner;
+RESET ROLE;

@@ -1,0 +1,10 @@
+SET ROLE planext4u_ordering_owner;
+DROP FUNCTION ordering.saved_address_exact_product_history(uuid,text,uuid,timestamptz);
+DROP TRIGGER a_saved_address_product_scope ON ordering.shipment_rejection_compensations;
+DROP TRIGGER a_saved_address_product_scope ON ordering.cancellation_compensations;
+DROP TRIGGER a_saved_address_product_scope ON ordering.rejection_compensations;
+DROP TRIGGER a_saved_address_product_scope ON ordering.idempotency_records;
+DROP TRIGGER a_saved_address_product_scope ON ordering.delivery_proofs;
+DROP TRIGGER a_saved_address_product_scope ON ordering.shipments;
+DROP FUNCTION ordering.lock_saved_address_product_source();
+RESET ROLE;

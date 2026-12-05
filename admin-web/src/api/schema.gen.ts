@@ -4,39 +4,159 @@
  */
 
 export interface paths {
-    "/internal/v1/admin-sessions": {
+    "/admin/api/v1/access": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** getAdminAccessWorkspace */
+        get: operations["getAdminAccessWorkspace"];
         put?: never;
-        post: operations["adminExchangeVerifiedSession"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/session": {
+    "/admin/api/v1/advertising": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["adminGetSession"];
+        get: operations["adminGetAdvertisingWorkspace"];
         put?: never;
         post?: never;
-        delete: operations["adminEndSession"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/session/country": {
+    "/admin/api/v1/advertising/cash-adjustments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List verified settled debits for an original advertising cash receipt in the current tenant and selected country. Requires Program Setup Read. Amounts are positive debit magnitudes in the original currency. Debit history remains available when new reconciliation requests are disabled. */
+        get: operations["adminListAdvertisingCashAdjustments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/cash-netting-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read immutable correction lines reallocated into a deposit (INCOMING) or recovered later from an original receipt (OUTGOING), using current tenant and selected country. Source references and bank aliases stay private. History remains readable with new netting disabled. */
+        get: operations["adminListAdvertisingCashNettingHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/cash-receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List independently verified settled advertising cash receipts in the current tenant and selected country. Requires Program Setup Read. Estimates are separate. History remains available when new reconciliation requests are disabled. */
+        get: operations["adminListAdvertisingCashReceipts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/fee-tax-statements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read independently approved source fee/tax revisions and current head for one exact India settlement. Requires current Program Setup Read, selected tenant and country. Source/policy/document references are redacted; no-store. History is readable when new execution is off. */
+        get: operations["adminListAdvertisingFeeTaxStatements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/fee-tax-statements/{change_id}/charges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read all classified charges for one approved India statement under current Program Setup Read and current selected tenant/country. Opaque hashes identify evidence records without exposing raw source or document references. No query parameters; no-store. */
+        get: operations["adminListAdvertisingFeeTaxCharges"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/geographic-allocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read independently approved postal allocation history and current cash eligibility. Uses the selected tenant and country; Program Setup Read is required. Reading remains available while new approvals are disabled. */
+        get: operations["adminListAdvertisingGeographicAllocations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/geographic-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read a bounded page of immutable postal amounts and stable franchise source references for one approved allocation. Cursors must belong to the exact allocation, original receipt and selected scope. */
+        get: operations["adminListAdvertisingGeographicSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/reports/import": {
         parameters: {
             query?: never;
             header?: never;
@@ -44,7 +164,126 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put: operations["adminSetCountry"];
+        put?: never;
+        /** @description Current ProgramSetup publication permission, CSRF and fresh MFA required. Trusted server imports only the approved policy scope and closed dates. Reuse the original key after uncertain outcome. Source report estimates never enter financial ledgers. */
+        post: operations["adminImportAdvertisingReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/scenario": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminAdvertisingScenario"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/split-bank-credits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read each actual bank credit belonging to one scoped split settlement. Opaque stable cursor IDs hide bank and publisher references; the account confirmation is not an aggregate bank movement. */
+        get: operations["adminListAdvertisingSplitBankCredits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/split-credit-debits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read separately settled physical debit corrections against one scoped India split original. Requires current Program Setup Read. Opaque original_credit_id matches the actual credit inventory without disclosing source references. History remains available with source integration or execution off. */
+        get: operations["adminListAdvertisingSplitCreditDebits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/split-credit-settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read scoped split settlements, keeping actual bank cash separate from gross and remaining earnings. Complete private evidence and source references are never returned. History remains readable with new reconciliation disabled. */
+        get: operations["adminListAdvertisingSplitCreditSettlements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/advertising/zero-cash-settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read scoped immutable final no-transfer settlements separately from bank cash. References and raw evidence remain private; history is readable with new proposals disabled. */
+        get: operations["adminListAdvertisingZeroCashSettlements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/audiences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** listAudiences */
+        get: operations["listAudiences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/audiences/{audience_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** listAudienceMembers */
+        get: operations["listAudienceMembers"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -68,48 +307,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/operations": {
+    "/admin/api/v1/auth/callback": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["adminListOperations"];
+        get: operations["adminFinishBrowserSignIn"];
         put?: never;
-        post: operations["adminSubmitOperation"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/operations/{change_id}/approve": {
+    "/admin/api/v1/auth/login": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["adminStartBrowserSignIn"];
         put?: never;
-        post: operations["adminApproveOperation"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/operations/{change_id}/reject": {
+    "/admin/api/v1/classified-geography/areas": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["adminListClassifiedAreas"];
         put?: never;
-        post: operations["adminRejectOperation"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/classified-geography/cities/{city_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetClassifiedCityRegistration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/classified-geography/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminListClassifiedAreaOptions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -180,6 +451,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/api/v1/franchise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetFranchise"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/franchise/payouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetFranchisePayouts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/franchise/retained-returns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Selected-country retained-cost processing history and explicit activation state. APPLIED means costs recorded; it is not bank payment confirmation. */
+        get: operations["adminGetRetainedReturnWorkspace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/franchise/retained-returns/{source_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read-only exact original purchase and completed cumulative refund authority. Tenant and country come only from the current authorized administrator session. No mutation or provider call. */
+        get: operations["adminPreviewRetainedReturn"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/api/v1/governance": {
         parameters: {
             query?: never;
@@ -188,6 +525,552 @@ export interface paths {
             cookie?: never;
         };
         get: operations["adminGetGovernance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminListOperations"];
+        put?: never;
+        /** @description For POLICY RECONCILE_AD_CASH_NETTING, use target_id advertising-cash-receipt with the netted remittance and actual bank credit references; the service derives gross, prior recoveries and net cash. For POLICY RECONCILE_AD_CASH_RECEIPT, use target_id advertising-cash-receipt and only the two opaque source references in payload. For POLICY RECONCILE_AD_CASH_ADJUSTMENT, use the original cash receipt change ID as target_id and the publisher adjustment and bank debit references as payload. Use the same X-Correlation-ID and unchanged command for exact proposal retry. Both administrators require fresh MFA and Program Setup Publish. Trusted sources are read on independent approval. For POLICY RECONCILE_AD_SPLIT_CREDIT_SETTLEMENT, use target_id advertising-split-credit-settlement and only publisher_remittance_reference and account_confirmation_reference. The backend independently verifies every transfer and actual credit before atomically recording the settlement and approval. For POLICY RECONCILE_AD_SPLIT_CREDIT_DEBIT, target the original split settlement change ID and supply only publisher_adjustment_reference and bank_debit_reference. Independent approval verifies one actual original child credit and both child and parent capacity. This action has its own explicit India execution flag and preserves original source history. For POLICY RECONCILE_AD_FEE_TAX_STATEMENT, target the original accepted India settlement change ID and supply only statement_reference, account_confirmation_reference and expected_revision. Independent fresh-MFA Program Setup Publish approval retrieves and binds the complete source statement and separate accounting confirmation. This disclosure keeps actual bank cash unchanged; a new revision requires renewed geographic evidence and franchise cost approval. Its execution flag is explicit and off by default. */
+        post: operations["adminSubmitOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/operations/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminListOperationAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/operations/{change_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adminApproveOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/operations/{change_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adminRejectOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** getOrganizationWorkspace */
+        get: operations["getOrganizationWorkspace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization/commercial-geography": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** getServiceAreaWorkspace */
+        get: operations["getServiceAreaWorkspace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization/commercial-geography/addresses/{address_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** getGeographicDeliverySource */
+        get: operations["getGeographicDeliverySource"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization/commercial-geography/vendors/{vendor_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** getGeographicVendorSource */
+        get: operations["getGeographicVendorSource"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization/facilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** listFulfillmentFacilities */
+        get: operations["listFulfillmentFacilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization/facilities/{facility_id}/cycle-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read independently approved physical shelf counts */
+        get: operations["adminListFacilityCycleCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization/facilities/{facility_id}/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** listFacilityStockLedger */
+        get: operations["listFacilityStockLedger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/organization/facilities/{facility_id}/stock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** listFacilityStock */
+        get: operations["listFacilityStock"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/participants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** listParticipants */
+        get: operations["listParticipants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/participants/{identity_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** getParticipantHistory */
+        get: operations["getParticipantHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the reviewed field catalog and active policy for the selected jurisdiction. GLOBAL requires the selected India scope and current managed account-wide authority. The feature is off by default. */
+        get: operations["adminGetErasureRegistry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/address-receipts/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the saved address erasure outcome for an executed change in the current tenant and selected country. The response contains receipt status only. */
+        get: operations["getSavedAddressErasureStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/bound-photo-jobs/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the redacted current India photo bundle job status using current scoped managed read permission. Remains available when execution is paused. No provider IDs, object keys or owner references are returned. */
+        get: operations["getBoundDeliveryPhotoErasureStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/bound-photo-recoveries/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read aggregate status for one India photo recovery reservation under current managed Program Setup read permission, including while execution is paused. No private storage locator or receipt proof is returned. PREPARED and RUNNING do not release restore quarantine. */
+        get: operations["getBoundDeliveryPhotoRestoreRecoveryStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/bound-signature-jobs/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the aggregate status for the approved storage-bound signature originals in the selected tenant and country. VERIFIED means the worker verified the exact storage key and retained its independent receipt. */
+        get: operations["getBoundDeliverySignatureErasureStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/bound-signature-recoveries/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the scoped historical recovery reservation. PREPARED means independent approval recorded a reservation. The restore gate stays closed until separate execution and reconciliation. */
+        get: operations["getBoundDeliverySignatureRestoreRecoveryStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/media-jobs/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the aggregate status of an approved media erasure request in the current tenant and selected country. VERIFIED covers only the recorded eligible keys. */
+        get: operations["getPrivateMediaErasureStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Preview technical retention decisions and current holds. Requires current Program Setup read access, fresh MFA and CSRF. The subject is provided in the body. Optional identity and country-only media assessments report scoped, partial observations. Current-object and historical-version samples do not prove erasure. The preview never authorizes mutation. */
+        post: operations["adminPreviewErasureRegistry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/unused-photo-tombstones/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the current-tenant India receipt while new reservations are paused. Managed Program Setup Read is required. PROVIDER_PROOF_REQUIRED means new media links were disabled for one unused photo; original and derived storage deletion remains unverified. */
+        get: operations["getUnusedDeliveryPhotoTombstoneStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/data-erasure/unused-signature-jobs/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the aggregate status of an approved unused delivery signature erasure request. Access requires managed Program Setup Read in the current tenant and selected country. VERIFIED covers only the recorded eligible keys. */
+        get: operations["getUnusedDeliverySignatureErasureStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/registration-rewards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetRegistrationRewardPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/policies/social-rewards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetSocialRewardPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/promotions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review scoped governed catalog discount campaigns
+         * @description Published offer terms are separate from vendor BOOST drafts. Scope comes only from the authenticated administrator session; publication uses independently approved CAMPAIGN operations.
+         */
+        get: operations["adminListPromotions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/promotions/vendor-boost-rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the scoped vendor Boost rate publication workspace
+         * @description Read publication availability or the latest approved head for one exact placement code and duration. Provide both parameters together. Tenant and country come from the authenticated session. An enabled empty scope has a null head. Request publication using CAMPAIGN PUBLISH_VENDOR_BOOST_RATE, a new UUID target, and VendorBoostRatePublicationTerms as the payload. An independent administrator with Communications publication permission and fresh MFA must approve the exact terms.
+         */
+        get: operations["getAdminVendorBoostRateWorkspace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/promotions/vendor-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read pending vendor proposals in the selected country. Create a CAMPAIGN operation with action APPROVE_VENDOR_PROMOTION_REVIEW and expected_revision, or REJECT_VENDOR_PROMOTION_REVIEW with expected_revision and reason_code NEEDS_CHANGES, POLICY_CONCERN or INELIGIBLE_TERMS. A different authorized administrator with fresh MFA must approve the operation. Review authorizes planning only. */
+        get: operations["listAdminVendorPromotionReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/promotions/{promotion_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one scoped governed campaign and its exact draft revision
+         * @description Published offer terms are separate from vendor BOOST drafts. Scope comes only from the authenticated administrator session; publication uses independently approved CAMPAIGN operations.
+         */
+        get: operations["adminGetPromotion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/report-exports/{export_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetReportExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/report-exports/{export_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminDownloadReportExport"];
         put?: never;
         post?: never;
         delete?: never;
@@ -244,14 +1127,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/report-exports/{export_id}": {
+    "/admin/api/v1/session": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["adminGetReportExport"];
+        get: operations["adminGetSession"];
+        put?: never;
+        post?: never;
+        delete: operations["adminEndSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/session/country": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["adminSetCountry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/settlements/delivery-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetWarehouseDeliveryPolicy"];
         put?: never;
         post?: never;
         delete?: never;
@@ -260,14 +1175,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/report-exports/{export_id}/download": {
+    "/admin/api/v1/settlements/payouts": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["adminDownloadReportExport"];
+        get: operations["adminListSettlementPayouts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/settlements/payouts/{payout_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetSettlementPayout"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/settlements/supplier-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetSupplierSettlementPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/support/broadcasts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List approved India push broadcasts and aggregate outcomes */
+        get: operations["adminListSegmentedPush"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/support/broadcast-audiences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List current India audiences available to Communications */
+        get: operations["adminListBroadcastAudiences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/support/email-deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminListOrderEmailDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/support/email-deliveries/{delivery_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetOrderEmailDelivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/support/order-email-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminListOrderEmailTemplates"];
         put?: never;
         post?: never;
         delete?: never;
@@ -292,16 +1321,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/api/v1/operations/audit": {
+    "/admin/api/v1/vendor-bank-replacement-requests": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["adminListOperationAudit"];
+        /** @description List pending masked vendor payout destination proposals for the selected managed India scope. Requires Policy capability and Partner Hub and Integration Hub read permissions. The queue does not authorize a change. */
+        get: operations["listPendingVendorBankReplacements"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/api/v1/vendor-bank-replacement-requests/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the exact vendor-submitted proposal in the selected tenant and country. Requires Partner Hub and Integration Hub read access. */
+        get: operations["getVendorBankReplacementReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/v1/admin-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adminExchangeVerifiedSession"];
         delete?: never;
         options?: never;
         head?: never;
@@ -312,79 +1375,252 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @enum {string} */
-        AdminRole: "SUPER_ADMIN" | "COUNTRY_ADMIN" | "CONTENT_ADMIN" | "SUPPORT_ADMIN" | "AUDITOR";
-        AdminSessionAssertion: {
+        AdminAssurance: {
+            /** Format: date-time */
+            auth_time: string;
+            fresh_auth: boolean;
+            mfa_satisfied: boolean;
+        };
+        AdminEmailDelivery: {
             /** Format: uuid */
+            id: string;
+            status: components["schemas"]["AdminEmailDeliveryStatus"];
+            /** @enum {string} */
+            reason?: "VERIFIED_EMAIL_UNAVAILABLE" | "PREFERENCE_DISABLED" | "CONSENT_NOT_GRANTED" | "CONTACTABILITY_AUTHORITY_UNAVAILABLE" | "DELIVERY_LEASE_EXPIRED" | "INVALID_MESSAGE" | "PROVIDER_AUTH_FAILED" | "PROVIDER_FAILED" | "PROVIDER_INVALID_RESPONSE" | "PROVIDER_NOT_CONFIGURED" | "PROVIDER_REJECTED" | "PROVIDER_RESULT_UNKNOWN" | "RATE_LIMITED" | "RESEND_BOUNCED" | "RESEND_FAILED" | "RESEND_SUPPRESSED" | "OTHER";
+            /** Format: uuid */
+            resend_message_id?: string;
+            needs_review: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AdminEmailDeliveryDetail: {
+            delivery: components["schemas"]["AdminEmailDelivery"];
+            events: components["schemas"]["AdminEmailReceipt"][];
+            next_cursor?: string;
+        };
+        AdminEmailDeliveryPage: {
+            items: components["schemas"]["AdminEmailDelivery"][];
+            /** Format: uuid */
+            next_cursor?: string;
+        };
+        /** @enum {string} */
+        AdminEmailDeliveryStatus: "QUEUED" | "SENDING" | "SENT" | "DELIVERED" | "FAILED" | "SUPPRESSED";
+        AdminEmailReceipt: {
+            id: string;
+            /** @enum {string} */
+            event_type: "email.sent" | "email.delivered" | "email.delivery_delayed" | "email.bounced" | "email.complained" | "email.failed" | "email.suppressed";
+            /** @enum {string} */
+            projected_status: "SENT" | "DELIVERED" | "FAILED";
+            /** @enum {string} */
+            disposition: "APPLIED" | "RECORDED" | "CONFLICT";
+            /** Format: date-time */
+            occurred_at: string;
+        };
+        AdminOperationAuditEvent: {
+            action: string;
+            actor_id: string;
+            correlation_id: string;
+            country: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {string} */
+            outcome: "SUCCEEDED" | "DENIED" | "FAILED";
+            reason: string;
+            /** Format: int64 */
+            sequence: number;
+            target_id: string;
+            tenant_id: string;
+        };
+        AdminOperationAuditPage: {
+            events: components["schemas"]["AdminOperationAuditEvent"][];
+        };
+        AdminOperationChange: {
+            approved_by?: string;
+            command: components["schemas"]["AdminOperationCommand"];
+            country: string;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            requested_by: string;
+            /** Format: int64 */
+            revision: number;
+            risk: components["schemas"]["AdminOperationRisk"];
+            status: components["schemas"]["AdminOperationStatus"];
+            tenant_id: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AdminOperationCommand: components["schemas"]["AdminOperationInput"] & {
+            correlation_id: string;
+        };
+        AdminOperationDecision: {
+            /** Format: int64 */
+            expected_revision: number;
+        };
+        /** @enum {string} */
+        AdminOperationDomain: "CATALOG" | "ORDER" | "PAYMENT" | "WALLET" | "CAMPAIGN" | "CMS" | "SUPPORT" | "REPORTING" | "SUPPLY" | "RESTAURANT" | "DISPATCH" | "SETTLEMENT" | "FRANCHISE" | "CONTENT" | "POLICY" | "COUNTRY" | "EMERGENCY" | "INTELLIGENCE";
+        AdminOperationInput: {
+            action: string;
+            domain: components["schemas"]["AdminOperationDomain"];
+            payload: {
+                [key: string]: unknown;
+            };
+            reason: string;
+            target_id: string;
+        };
+        AdminOperationPage: {
+            changes: components["schemas"]["AdminOperationChange"][];
+        };
+        AdminOperationRejection: {
+            /** Format: int64 */
+            expected_revision: number;
+            reason: string;
+        };
+        /** @enum {string} */
+        AdminOperationRisk: "STANDARD" | "HIGH";
+        /** @enum {string} */
+        AdminOperationStatus: "PENDING_APPROVAL" | "EXECUTED" | "REJECTED";
+        AdminBroadcastAudience: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            revision: number;
+            membership_revision: number;
+        };
+        AdminBroadcastAudiences: {
+            items: components["schemas"]["AdminBroadcastAudience"][];
+            /** Format: uuid */
+            next_before?: string;
+        };
+        AdminSegmentedPush: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            audience_id: string;
+            audience_revision: number;
+            membership_revision: number;
+            member_count: number;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            created_at: string;
+            cancelled: boolean;
+            subject: string;
+            body: string;
+            targets: number;
+            pending: number;
+            accepted: number;
+            suppressed: number;
+            failed: number;
+            unknown: number;
+            stopped: number;
+        };
+        AdminSegmentedPushPage: {
+            items: components["schemas"]["AdminSegmentedPush"][];
+            /** Format: uuid */
+            next_before?: string;
+        };
+        AdminOrderEmailTemplateHistory: {
+            active_version: number;
+            items: components["schemas"]["AdminOrderEmailTemplateVersion"][];
+            next_before?: number;
+        };
+        AdminOrderEmailTemplateVersion: {
+            version: number;
+            subject: string;
+            body: string;
+            change_id: string;
+            /** Format: date-time */
+            published_at: string;
+        };
+        AdminPermission: {
+            action: string;
+            allowed: boolean;
+            section: string;
+        };
+        AdminPolicyCell: {
+            action: string;
+            allowed: boolean;
+            role: string;
+            section: string;
+        };
+        AdminPolicyWorkspace: {
+            actions: string[];
+            bindings: components["schemas"]["AdminRoleBinding"][];
+            cells: components["schemas"]["AdminPolicyCell"][];
+            /** Format: int64 */
+            global_revision: number;
+            legacy_compatibility: string;
+            /** Format: int64 */
+            revision: number;
+            roles: string[];
+            sections: string[];
+        };
+        /** @enum {string} */
+        AdminRole: "SUPER_ADMIN" | "PLATFORM_ADMIN" | "TENANT_ADMIN" | "PROGRAM_ADMIN" | "CONTENT_ADMIN" | "PROMOTION_MANAGER" | "PARTICIPANT_ADMIN" | "VIEWER" | "COUNTRY_ADMIN" | "SUPPORT_ADMIN" | "AUDITOR";
+        AdminRoleBinding: {
+            /** Format: int64 */
+            revision: number;
+            roles: string[];
             subject_id: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AdminSession: {
+            allowed_countries: string[];
+            assurance: components["schemas"]["AdminAssurance"];
+            capabilities: string[];
+            csrf_token: string;
+            display_name: string;
+            /** Format: int64 */
+            global_policy_revision?: number;
+            navigation: components["schemas"]["NavigationItem"][];
+            permissions?: components["schemas"]["AdminPermission"][];
+            /** Format: int64 */
+            policy_revision?: number;
+            roles: components["schemas"]["AdminRole"][];
+            selected_country: string;
+            subject_id: string;
+        };
+        AdminSessionAssertion: {
+            allowed_countries: string[];
+            auth_methods: string[];
+            /** Format: date-time */
+            authenticated_at: string;
+            display_name: string;
+            roles: components["schemas"]["AdminRole"][];
+            selected_country: string;
             /** Format: uuid */
             session_id: string;
             /** Format: uuid */
+            subject_id: string;
+            /** Format: uuid */
             tenant_id: string;
-            display_name: string;
-            roles: components["schemas"]["AdminRole"][];
-            allowed_countries: string[];
-            selected_country: string;
-            /** Format: date-time */
-            authenticated_at: string;
-            auth_methods: string[];
         };
         AdminSessionExchangeResult: {
             /** Format: date-time */
             expires_at: string;
         };
-        AdminAssurance: {
-            mfa_satisfied: boolean;
-            fresh_auth: boolean;
-            /** Format: date-time */
-            auth_time: string;
-        };
-        NavigationItem: {
-            id: string;
-            label: string;
-            path: string;
-            capability: string;
-        };
-        AdminSession: {
-            subject_id: string;
-            display_name: string;
-            roles: components["schemas"]["AdminRole"][];
-            capabilities: string[];
-            allowed_countries: string[];
-            selected_country: string;
-            assurance: components["schemas"]["AdminAssurance"];
-            navigation: components["schemas"]["NavigationItem"][];
-            csrf_token: string;
-        };
-        CountrySelection: {
-            country: string;
-        };
-        /** @enum {string} */
-        AdminOperationDomain: "CATALOG" | "ORDER" | "PAYMENT" | "WALLET" | "CAMPAIGN" | "CMS" | "SUPPORT" | "REPORTING" | "SUPPLY" | "RESTAURANT" | "DISPATCH" | "SETTLEMENT" | "FRANCHISE" | "CONTENT" | "POLICY" | "COUNTRY" | "EMERGENCY" | "INTELLIGENCE";
-        /** @enum {string} */
-        Role: "CUSTOMER" | "VENDOR" | "RIDER";
-        /** @enum {string} */
-        TicketStatus: "OPEN" | "WAITING_FOR_SUPPORT" | "WAITING_FOR_REQUESTER" | "RESOLVED" | "CLOSED";
-        /** @enum {string} */
-        TicketCategory: "ACCOUNT" | "ORDER" | "PAYMENT" | "VENDOR_OPERATIONS" | "RIDER_OPERATIONS" | "OTHER";
-        /** @enum {string} */
-        TicketPriority: "LOW" | "NORMAL" | "HIGH" | "URGENT";
         AdminTicket: {
-            /** Format: uuid */
-            id: string;
-            owner_role: components["schemas"]["Role"];
-            /** @description Opaque identity reference; no contact PII is exposed. */
-            owner_reference: string;
             category: components["schemas"]["TicketCategory"];
-            subject: string;
-            related_reference?: string;
-            priority: components["schemas"]["TicketPriority"];
-            status: components["schemas"]["TicketStatus"];
-            message_count: number;
-            /** Format: date-time */
-            last_message_at: string;
             /** Format: date-time */
             created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_message_at: string;
+            message_count: number;
+            /** @description Opaque identity reference; no contact PII is exposed. */
+            owner_reference: string;
+            owner_role: components["schemas"]["Role"];
+            priority: components["schemas"]["TicketPriority"];
+            related_reference?: string;
+            status: components["schemas"]["TicketStatus"];
+            subject: string;
             /** Format: date-time */
             updated_at: string;
         };
@@ -392,232 +1628,1854 @@ export interface components {
             items: components["schemas"]["AdminTicket"][];
             next_cursor?: string;
         };
-        GovernanceMetric: {
-            id: string;
-            title: string;
-            /** Format: int64 */
-            value: number;
-            unit: string;
-            /** Format: date-time */
-            freshness: string;
-            masked: boolean;
+        AdvertisingCashAdjustmentInput: {
+            bank_debit_reference: string;
+            publisher_adjustment_reference: string;
         };
-        GovernanceView: {
+        AdvertisingCashAdjustmentPage: {
+            items: components["schemas"]["AdvertisingCashReceipt"][];
+            next_before_change_id?: string;
+        };
+        AdvertisingCashNettingHistoryPage: {
+            items: components["schemas"]["AdvertisingCashNettingLine"][];
+            next_before_id?: string;
+        };
+        /** @description Only the finalized netted publisher remittance reference and the actual settled bank credit reference. Amounts and prior corrections come from independent authenticated evidence, never operator input. */
+        AdvertisingCashNettingInput: {
+            bank_movement_reference: string;
+            remittance_reference: string;
+        };
+        AdvertisingCashNettingLine: {
+            id: string;
+            netting_change_id: string;
+            original_change_id: string;
+            currency: string;
+            amount_minor: string;
+            /** Format: date-time */
+            finalized_at: string;
+            /** Format: date-time */
+            recorded_at: string;
+            /**
+             * @description Distinguishes a real bank deposit from a final no-transfer settlement.
+             * @enum {string}
+             */
+            settlement_kind?: "CASH_NETTING" | "ZERO_CASH_SETTLEMENT" | "SPLIT_CREDIT_SETTLEMENT";
+        };
+        AdvertisingCashReceipt: {
+            /** @description Total separately settled debits and verified netting recoveries against this receipt, in original-currency minor units. Omitted on debit history items. */
+            adjusted_amount_minor?: string;
+            /** @description Exact positive original-currency minor units as a decimal string. */
+            amount_minor: string;
+            change_id: string;
+            currency: string;
+            /** Format: date-time */
+            finalized_at: string;
+            /** @description Original bank cash plus verified recoveries reallocated from prior receipts. This accounting basis is not an additional bank credit. Omitted on debit history items. */
+            gross_amount_minor?: string;
+            id: string;
+            /** @description Remaining accounting balance after settled debits and verified netting recoveries, in original-currency minor units. Omitted on debit history items. */
+            net_amount_minor?: string;
+            /** @description Verified corrections recovered from prior receipts and reallocated to this receipt's accounting basis. This is not an additional bank movement. Omitted on debit history items. */
+            netted_in_amount_minor?: string;
+            provider: string;
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: date-time */
+            settled_at: string;
+        };
+        AdvertisingCashReceiptInput: {
+            bank_movement_reference: string;
+            remittance_reference: string;
+        };
+        AdvertisingCashReceiptPage: {
+            /** @description Whether administrators can request adjustment reconciliation from the configured evidence sources in the selected context. */
+            adjustments_configured?: boolean;
+            /** @description Whether new proposals can use the explicitly configured evidence sources in the selected context. */
+            configured: boolean;
+            items: components["schemas"]["AdvertisingCashReceipt"][];
+            next_before_change_id?: string;
+            /** @description Whether governed netting proposals are enabled for this India settlement scope. */
+            netting_configured?: boolean;
+            /** @description Whether scoped netting history can be read, including with new writes disabled. */
+            netting_history_available?: boolean;
+        };
+        AdvertisingDiagnosticSummary: {
+            basis: string;
+            count: number;
+            day: string;
+            event_kind: string;
+            policy_id: string;
+            policy_revision: number;
+        };
+        /** @description Positive classified charge with opaque per-approval line and document identities. FEE requires EXPENSE and no tax jurisdiction; TAX requires its source-document jurisdiction. A document jurisdiction does not create another product market. */
+        AdvertisingFeeTaxCharge: {
+            id: string;
+            /** @enum {string} */
+            kind: "FEE" | "TAX";
+            /** @enum {string} */
+            treatment: "EXPENSE" | "RECOVERABLE_ASSET";
+            tax_jurisdiction?: string;
+            document_id: string;
+            /** @description Exact nonnegative INR paise, at most 9007199254740991. Returned as a decimal string. */
+            amount_minor: string;
+            /**
+             * Format: date-time
+             * @description Full source instant; nanoseconds are preserved. India financial presentation uses Asia/Kolkata (IST).
+             */
+            assessed_at: string;
+        };
+        /** @description Complete classified lines for one immutable scoped statement; an explicit empty array confirms no source charges. Source references and raw document identifiers are redacted. */
+        AdvertisingFeeTaxChargePage: {
+            change_id: string;
+            items: components["schemas"]["AdvertisingFeeTaxCharge"][];
+        };
+        /** @description POLICY RECONCILE_AD_FEE_TAX_STATEMENT targets the original accepted settlement change ID. Only the two opaque authority references and the reviewed revision are caller supplied. The backend binds source identities and retrieves amounts, classifications, documents and accounting policy on independent approval. India only; no bank transfer or second deduction of source-withheld costs. */
+        AdvertisingFeeTaxInput: {
+            statement_reference: string;
+            account_confirmation_reference: string;
+            expected_revision: number;
+        };
+        /** @description Current approved head and descending immutable revisions for the selected tenant, India and exact original settlement. A verified empty history has revision zero and no current change ID. Reading remains available with new executions off. */
+        AdvertisingFeeTaxPage: {
+            configured: boolean;
+            current_revision: number;
+            current_change_id?: string;
+            items: components["schemas"]["AdvertisingFeeTaxSummary"][];
+            next_before_change_id?: string;
+        };
+        /** @description Redacted immutable approved statement. Gross equals original accounting basis plus source-withheld fee expense, tax expense and recoverable tax assets. Assets do not increase spendable cash. Policy, source and document references are not returned. */
+        AdvertisingFeeTaxSummary: {
+            change_id: string;
+            original_change_id: string;
+            revision: number;
+            provider: string;
+            /** @constant */
+            currency: "INR";
+            policy_id: string;
+            /** @constant */
+            recognition_basis: "NET_SETTLED_CASH";
+            /** @description Exact nonnegative INR paise, at most 9007199254740991. Returned as a decimal string. */
+            gross_amount_minor: string;
+            /** @description Exact nonnegative INR paise, at most 9007199254740991. Returned as a decimal string. */
+            cash_amount_minor: string;
+            /** @description Exact nonnegative INR paise, at most 9007199254740991. Returned as a decimal string. */
+            original_accounting_minor: string;
+            /** @description Exact nonnegative INR paise, at most 9007199254740991. Returned as a decimal string. */
+            fee_expense_minor: string;
+            /** @description Exact nonnegative INR paise, at most 9007199254740991. Returned as a decimal string. */
+            tax_expense_minor: string;
+            /** @description Exact nonnegative INR paise, at most 9007199254740991. Returned as a decimal string. */
+            tax_receivable_minor: string;
+            /**
+             * Format: date-time
+             * @description Full source instant; nanoseconds are preserved. India financial presentation uses Asia/Kolkata (IST).
+             */
+            statement_finalized_at: string;
+            /**
+             * Format: date-time
+             * @description Full source instant; nanoseconds are preserved. India financial presentation uses Asia/Kolkata (IST).
+             */
+            confirmed_at: string;
+            /**
+             * Format: date-time
+             * @description Full source instant; nanoseconds are preserved. India financial presentation uses Asia/Kolkata (IST).
+             */
+            recorded_at: string;
+        };
+        AdvertisingGeographicAllocationInput: {
+            allocation_reference: string;
+            expected_revision: number;
+        };
+        AdvertisingGeographicPage: {
+            status: components["schemas"]["AdvertisingGeographicStatus"];
+            items: components["schemas"]["AdvertisingGeographicSummary"][];
+            next_before_change_id?: string;
+            configured: boolean;
+        };
+        AdvertisingGeographicSource: {
+            /** Format: uuid */
+            source_id: string;
+            postal_code: string;
+            amount_minor: string;
+            currency: string;
+        };
+        AdvertisingGeographicSourcePage: {
+            items: components["schemas"]["AdvertisingGeographicSource"][];
+            next_after_postal_code?: string;
+        };
+        AdvertisingGeographicStatus: {
+            original_change_id: string;
+            revision: number;
+            change_id?: string;
+            currency: string;
+            original_minor: string;
+            net_minor: string;
+            cash_current: boolean;
+            line_count: number;
+        };
+        AdvertisingGeographicSummary: {
+            change_id: string;
+            revision: number;
+            currency: string;
+            net_amount_minor: string;
+            line_count: number;
+            current: boolean;
+            /** Format: date-time */
+            recorded_at: string;
+        };
+        AdvertisingImportInput: {
+            end_date: string;
+            expected_revision: number;
+            policy_id: string;
+            start_date: string;
+        };
+        AdvertisingImportStatus: {
+            batch_id?: string;
+            command_id: string;
+            last_error?: string;
+            policy_id: string;
+            policy_revision: number;
+            state: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AdvertisingPlacementPolicy: {
             country: string;
-            policy_version: string;
-            feature_flags: {
-                [key: string]: boolean;
-            };
-            metrics: components["schemas"]["GovernanceMetric"][];
-            /** @enum {string} */
-            privacy_mode: "aggregate_and_masked";
-            /** Format: date-time */
-            generated_at: string;
-        };
-        ReportSummary: {
-            id: string;
-            title: string;
-            domain: string;
-            metric: string;
-            /** Format: int64 */
-            value: number;
-            unit: string;
-            /** Format: date-time */
-            freshness: string;
-            masked: boolean;
-            /** @enum {string} */
-            export_policy: "MFA_AND_AUDIT_REQUIRED";
-        };
-        ReportPage: {
-            items: components["schemas"]["ReportSummary"][];
-            next_cursor?: string;
-        };
-        ReportRow: {
-            label: string;
-            dimensions: {
-                [key: string]: string;
-            };
-            /** Format: int64 */
-            value: number;
-            unit: string;
-        };
-        ReportLineage: {
-            source_projection: string;
-            aggregation: string;
-            /** Format: date-time */
-            freshness: string;
-            /** Format: date-time */
-            generated_at: string;
-        };
-        ReportDetail: {
-            report: components["schemas"]["ReportSummary"];
-            country: string;
-            /** Format: date-time */
-            from?: string;
-            /** Format: date-time */
-            to?: string;
-            items: components["schemas"]["ReportRow"][];
-            next_cursor?: string;
-            lineage: components["schemas"]["ReportLineage"];
-        };
-        CreateReportExportRequest: {
-            /** @enum {string} */
-            format: "CSV";
-            reason: string;
-            /** Format: date-time */
-            from?: string;
-            /** Format: date-time */
-            to?: string;
-        };
-        ReportExport: {
-            id: string;
-            report_id: string;
-            /** @enum {string} */
-            format: "CSV";
-            /** @enum {string} */
-            status: "PROCESSING" | "READY" | "FAILED";
-            /** @enum {string} */
-            content_type?: "text/csv; charset=utf-8";
-            file_name?: string;
-            checksum_sha256?: string;
-            /** Format: int64 */
-            size_bytes?: number;
-            download_url?: string;
-            /** Format: date-time */
-            expires_at: string;
             /** Format: date-time */
             created_at: string;
+            id: string;
+            revision: number;
+            tenant_id: string;
+            terms: components["schemas"]["AdvertisingPlacementPolicyInput"];
+        };
+        AdvertisingPlacementPolicyInput: {
+            ad_unit_id: string;
+            advertising_consent_policy_version: string;
+            analytics_consent_policy_version: string;
+            app_id: string;
+            application_scope: string;
+            currency: string;
+            diagnostic_daily_limit: number;
+            diagnostic_retention_days: number;
+            enabled: boolean;
+            expected_revision: number;
+            format: string;
+            placement: string;
+            platform: string;
+            publisher_id: string;
+            reporting_time_zone: string;
+        };
+        AdvertisingPolicyStatus: {
+            last_error?: string;
+            policy: components["schemas"]["AdvertisingPlacementPolicy"];
+            verification_expires_at?: string | null;
+            verification_state: string;
+            verified_at?: string | null;
+        };
+        AdvertisingReportBatch: {
+            basis: string;
+            clicks: string;
+            complete: boolean;
+            estimated_earnings_micros: string;
+            evidence_sha256: string;
+            id: string;
+            impressions: string;
+            matching_row_count: string;
+            performance?: components["schemas"]["AdvertisingReportPerformance"] | null;
+            policy_id: string;
+            policy_revision: number;
+            recognized_revenue: boolean;
+            reporting_time_zone: string;
+            request: components["schemas"]["AdvertisingReportRequest"];
+            /** Format: date-time */
+            retrieved_at: string;
+            rows: components["schemas"]["AdvertisingReportRow"][];
+            supersedes_batch_id?: string;
+            warning_types: string[];
+        };
+        /** @description Rates derived from one complete provider estimate with impressions. */
+        AdvertisingReportPerformance: {
+            /** @description Estimated earnings per 1,000 reported impressions in currency millionths, rounded half away from zero. */
+            estimated_ecpm_micros: string;
+            /** @description Reported clicks per reported impression, rounded to basis points. */
+            impression_ctr_basis_points: string;
+        };
+        AdvertisingReportRequest: {
+            app_id: string;
+            country: string;
+            currency: string;
+            end_date: string;
+            platform: string;
+            publisher_id: string;
+            start_date: string;
+        };
+        AdvertisingReportRow: {
+            app_id: string;
+            clicks: string;
+            country: string;
+            date: string;
+            estimated_earnings_micros: string;
+            impressions: string;
+            platform: string;
+        };
+        AdvertisingScenario: {
+            basis: string;
+            click_projection_micros: string;
+            combined_projection_micros: string;
+            currency: string;
+            impression_projection_micros: string;
+            projected_clicks: number;
+            recognized_revenue: boolean;
+        };
+        AdvertisingSplitBankCredit: {
+            id: string;
+            settlement_change_id: string;
+            /** @enum {string} */
+            currency: "INR";
+            amount_minor: string;
+            /** Format: date-time */
+            settled_at: string;
+        };
+        AdvertisingSplitBankCreditPage: {
+            items: components["schemas"]["AdvertisingSplitBankCredit"][];
+            next_before_id?: string;
+        };
+        AdvertisingSplitCreditDebit: {
+            /** @description Exact positive original-currency minor units as a decimal string. */
+            amount_minor: string;
+            change_id: string;
+            /** @enum {string} */
+            currency: "INR";
+            /** Format: date-time */
+            finalized_at: string;
+            id: string;
+            provider: string;
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: date-time */
+            settled_at: string;
+            original_change_id: string;
+            /** @description Stable opaque ID matching one actual bank credit in the original split inventory. */
+            original_credit_id: string;
+            /** @enum {string} */
+            kind: "SPLIT_CREDIT_DEBIT";
+        };
+        /** @description Only two independent source references. The original split settlement change ID is the operation target; amounts and the actual original child credit are derived by the backend. */
+        AdvertisingSplitCreditDebitInput: {
+            bank_debit_reference: string;
+            publisher_adjustment_reference: string;
+        };
+        AdvertisingSplitCreditDebitPage: {
+            items: components["schemas"]["AdvertisingSplitCreditDebit"][];
+            next_before_change_id?: string;
+            /** @description New physical debit requests are explicitly enabled for this India account. History remains readable when disabled. */
+            configured: boolean;
+        };
+        AdvertisingSplitCreditInput: {
+            account_confirmation_reference: string;
+            publisher_remittance_reference: string;
+        };
+        AdvertisingSplitCreditPage: {
+            configured: boolean;
+            items: components["schemas"]["AdvertisingSplitCreditSettlement"][];
+            next_before_change_id?: string;
+        };
+        AdvertisingSplitCreditSettlement: {
+            id: string;
+            change_id: string;
+            /** @enum {string} */
+            kind: "SPLIT_CREDIT_SETTLEMENT";
+            provider: string;
+            /** @enum {string} */
+            currency: "INR";
+            cash_amount_minor: string;
+            gross_amount_minor: string;
+            remaining_amount_minor: string;
+            /** Format: date-time */
+            finalized_at: string;
+            /** Format: date-time */
+            confirmed_at: string;
+            /** Format: date-time */
+            recorded_at: string;
+            credit_count: number;
+        };
+        AdvertisingWorkspace: {
+            diagnostics: components["schemas"]["AdvertisingDiagnosticSummary"][];
+            diagnostics_configured: boolean;
+            diagnostics_truncated: boolean;
+            imports: components["schemas"]["AdvertisingImportStatus"][];
+            imports_truncated: boolean;
+            policies: components["schemas"]["AdvertisingPolicyStatus"][];
+            policies_truncated: boolean;
+            provider_configured: boolean;
+            recognized_revenue: boolean;
+            report_state: string;
+            reports: components["schemas"]["AdvertisingReportBatch"][];
+            reports_basis: string;
+            reports_truncated: boolean;
+        };
+        AdvertisingZeroCashInput: {
+            publisher_settlement_reference: string;
+            account_confirmation_reference: string;
+        };
+        AdvertisingZeroCashPage: {
+            configured: boolean;
+            items: components["schemas"]["AdvertisingZeroCashSettlement"][];
+            next_before_change_id?: string;
+        };
+        AdvertisingZeroCashSettlement: {
+            id: string;
+            change_id: string;
+            /** @enum {string} */
+            kind: "ZERO_CASH_SETTLEMENT";
+            provider: string;
+            /** @enum {string} */
+            currency: "INR";
+            /** @enum {string} */
+            cash_amount_minor: "0";
+            gross_amount_minor: string;
+            remaining_amount_minor: string;
+            /** Format: date-time */
+            finalized_at: string;
+            /** Format: date-time */
+            confirmed_at: string;
+            /** Format: date-time */
+            recorded_at: string;
+        };
+        Audience: {
+            /** Format: int64 */
+            computed_revision: number;
+            enabled: boolean;
+            id: string;
+            /** @enum {string} */
+            kind: "STATIC" | "DYNAMIC";
+            /** Format: date-time */
+            last_computed_at?: string;
+            last_error_code?: string;
+            /** Format: int64 */
+            member_count: number;
+            /** Format: int64 */
+            membership_revision: number;
+            name: string;
+            /** Format: date-time */
+            next_run_at?: string;
+            /** Format: int64 */
+            revision: number;
+            rule?: components["schemas"]["AudienceRule"];
+            /** Format: int64 */
+            schedule_seconds: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AudienceMemberPage: {
+            /** Format: int64 */
+            computed_revision: number;
+            items: string[];
+            /** Format: int64 */
+            membership_revision: number;
+            next_cursor?: string;
+        };
+        AudienceMetricRule: {
+            key: string;
+            /** Format: int64 */
+            max?: number;
+            /** Format: int64 */
+            min?: number;
+        };
+        AudienceRule: {
+            attributes?: {
+                [key: string]: string;
+            };
+            geography_id?: string;
+            /** Format: int64 */
+            max_tenure_days?: number;
+            metrics?: components["schemas"]["AudienceMetricRule"][];
+            /** Format: int64 */
+            min_tenure_days?: number;
+            primary_organization_only: boolean;
+            primary_role_only: boolean;
+            reporting_node_id?: string;
+            roles?: string[];
+            statuses?: string[];
+        };
+        AudienceWorkspace: {
+            country: string;
+            items: components["schemas"]["Audience"][];
+            next_cursor?: string;
+            /** Format: date-time */
+            snapshot_at: string;
+        };
+        AuditActor: {
+            /** @enum {string} */
+            actor_type: "USER" | "SERVICE" | "SYSTEM";
+            ip_prefix?: string;
+            subject_id: string;
+        };
+        AuditEntry: {
+            action: string;
+            actor: components["schemas"]["AuditActor"];
+            correlation_id: string;
+            country: string;
+            hash: string;
+            id: string;
+            /** Format: date-time */
+            occurred_at: string;
+            outcome: components["schemas"]["AuditOutcome"];
+            reason_code: string;
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: int64 */
+            sequence: number;
+            target: components["schemas"]["AuditTarget"];
+            tenant_id: string;
         };
         /** @enum {string} */
-        AdminOperationRisk: "STANDARD" | "HIGH";
-        /** @enum {string} */
-        AdminOperationStatus: "PENDING_APPROVAL" | "EXECUTED" | "REJECTED";
+        AuditOutcome: "SUCCEEDED" | "DENIED" | "FAILED";
+        AuditPage: {
+            entries: components["schemas"]["AuditEntry"][];
+            has_more: boolean;
+            next_cursor?: string;
+        };
+        AuditTarget: {
+            id: string;
+            type: string;
+        };
+        /** @description India-only independently approved erasure job for the exact previously reserved unused delivery photo. Binds the logical reservation and immutable original/processed storage provenance. Current policy, hold, identity, managed-administrator and delivery-reference checks are re-evaluated. Approval queues a job; it does not certify provider deletion. */
+        BoundDeliveryPhotoErasureOperation: {
+            /** @enum {string} */
+            jurisdiction: "IN";
+            expected_revision: number;
+            /** Format: uuid */
+            evidence_id: string;
+            /** Format: uuid */
+            task_id: string;
+            /** Format: uuid */
+            order_id: string;
+            /** Format: uuid */
+            customer_id: string;
+            /** Format: uuid */
+            used_photo_id: string;
+            /** Format: uuid */
+            asset_id: string;
+            /** @constant */
+            expected_asset_revision: 4;
+            /** Format: uuid */
+            namespace_id: string;
+            descriptor_sha256: string;
+            reservation_change_id: string;
+        };
+        CMSPageDraft: {
+            country: string;
+            page: components["schemas"]["Page"];
+            /** Format: int64 */
+            revision: number;
+            tenant_id: string;
+            /** Format: date-time */
+            updated_at: string;
+            updated_by: string;
+        };
         CMSPageDraftInput: {
             /** Format: int64 */
             expected_revision: number;
             page: components["schemas"]["Page"];
         };
-        CMSPageDraft: {
-            tenant_id: string;
-            country: string;
-            page: components["schemas"]["Page"];
-            /** Format: int64 */
-            revision: number;
-            updated_by: string;
-            /** Format: date-time */
-            updated_at: string;
-        };
         CMSPageDraftPage: {
             items: components["schemas"]["CMSPageDraft"][];
+        };
+        CMSWorkspaceDraft: {
+            country: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: date-time */
+            updated_at: string;
+            updated_by: string;
+            workspace: components["schemas"]["Workspace"];
         };
         CMSWorkspaceDraftInput: {
             /** Format: int64 */
             expected_revision: number;
             workspace: components["schemas"]["Workspace"];
         };
-        CMSWorkspaceDraft: {
-            /** Format: uuid */
-            tenant_id: string;
-            country: string;
-            workspace: components["schemas"]["Workspace"];
-            /** Format: int64 */
+        ClassifiedArea: {
+            active: boolean;
+            code: string;
+            id: string;
+            kind: string;
+            name: string;
+            parent_id: string;
             revision: number;
-            updated_by: string;
             /** Format: date-time */
             updated_at: string;
         };
-        AdminOperationInput: {
-            domain: components["schemas"]["AdminOperationDomain"];
-            action: string;
-            target_id: string;
+        ClassifiedAreaOption: {
+            id: string;
+            kind: string;
+            name: string;
+            parent_id?: string;
+            revision: number;
+            zone_code?: string;
+        };
+        ClassifiedAreaOptionPage: {
+            items: components["schemas"]["ClassifiedAreaOption"][];
+            next_cursor?: string;
+        };
+        ClassifiedAreaPage: {
+            items: components["schemas"]["ClassifiedArea"][];
+            next_cursor?: string;
+        };
+        ClassifiedLocation: {
+            assignment_revision?: number;
+            city_id: string;
+            city_name: string;
+            city_revision: number;
+            country_id: string;
+            country_name: string;
+            district_active: boolean;
+            district_id?: string;
+            district_name?: string;
+            district_revision?: number;
+            neighborhood_id?: string;
+            neighborhood_name?: string;
+            neighborhood_revision?: number;
+            state_id: string;
+            state_name: string;
+            state_revision: number;
+            zone_code?: string;
+        };
+        CommercialVendorTier: {
+            /** Format: int64 */
+            maximum_basis_points: number;
+            /** Format: int64 */
+            minimum_basis_points: number;
+            name: string;
+            /** Format: int64 */
+            radius_meters: number;
+            reach: string;
+        };
+        CountrySelection: {
+            country: string;
+        };
+        CreateReportExportRequest: {
+            /** @enum {string} */
+            format: "CSV";
+            /** Format: date-time */
+            from?: string;
             reason: string;
-            payload: {
-                [key: string]: unknown;
+            /** Format: date-time */
+            to?: string;
+        };
+        CreatorRewardRule: {
+            id: string;
+            metric: string;
+            points: number;
+            source_kind: string;
+            unique_actor_threshold: number;
+        };
+        DeliveryLocationEvidence: {
+            active: boolean;
+            address_fingerprint: string;
+            address_id: string;
+            /** Format: int64 */
+            address_revision: number;
+            city_id: string;
+            coordinates: components["schemas"]["VerifiedCoordinates"];
+            customer_id: string;
+            evidence_reference: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            valid_until: string;
+        };
+        /** @description Prepare a fresh India-only approval for one exact pending original/processed delivery-photo bundle in its latest quarantined restore incident. Approval reserves recovery authority; provider execution and independent reconciliation are separate. */
+        ErasureBoundPhotoRecoveryOperation: {
+            /** @enum {string} */
+            jurisdiction: "IN";
+            expected_revision: number;
+            /** Format: uuid */
+            evidence_id: string;
+            /** Format: uuid */
+            namespace_id: string;
+            descriptor_sha256: string;
+            /** Format: uuid */
+            restore_id: string;
+            source_generation: number;
+            source_checkpoint_sha256: string;
+            source_inventory_sha256: string;
+            /** Format: uuid */
+            asset_id: string;
+            anchor_sha256: string;
+            prior_pending_sha256: string;
+        };
+        /** @description The exact storage-bound signature request. Use the rider account identifier and the provisioned storage generation and descriptor fingerprint. */
+        ErasureBoundSignatureOperation: {
+            /** @enum {string} */
+            jurisdiction: "IN" | "NG";
+            expected_revision: number;
+            /** Format: uuid */
+            evidence_id: string;
+            /** Format: uuid */
+            namespace_id: string;
+            descriptor_sha256: string;
+        };
+        /** @description Prepare recovery authority for one pending receipt in an exact quarantined restore incident. The target is the rider account. Independent approval creates a reservation for a separate worker. */
+        ErasureBoundSignatureRecoveryOperation: {
+            /** @enum {string} */
+            jurisdiction: "IN" | "NG";
+            expected_revision: number;
+            /** Format: uuid */
+            evidence_id: string;
+            /** Format: uuid */
+            namespace_id: string;
+            descriptor_sha256: string;
+            /** Format: uuid */
+            restore_id: string;
+            source_generation: number;
+            source_checkpoint_sha256: string;
+            source_inventory_sha256: string;
+            /** Format: uuid */
+            asset_id: string;
+            anchor_sha256: string;
+            prior_pending_sha256: string;
+        };
+        /** @description The exact country erasure request. The operation target is the opaque subject identifier. The selected country, policy revision and active evidence must match at approval. */
+        ErasureCountryOperation: {
+            /** @enum {string} */
+            jurisdiction: "IN" | "NG";
+            expected_revision: number;
+            /** Format: uuid */
+            evidence_id: string;
+        };
+        ErasureIdentitySourceAssessment: {
+            facts?: components["schemas"]["ErasureIdentitySourceFacts"];
+            /** @enum {string} */
+            state: "OBSERVED" | "NOT_FOUND" | "UNAVAILABLE";
+        };
+        ErasureIdentitySourceFacts: {
+            deletion_lifecycle?: {
+                /** Format: date-time */
+                effective_at?: string;
+                /** @enum {string} */
+                state: "NOT_REQUESTED" | "RECOVERY_PERIOD" | "EFFECTIVE" | "COMPLETED" | "CANCELLED";
             };
+            fields: {
+                blockers: "UNREVOKED_UNEXPIRED_SESSIONS"[];
+                /** @enum {string} */
+                field_id: "identity.profile" | "identity.provider_binding" | "identity.consents" | "identity.session_history";
+                present: boolean;
+            }[];
+            /** @enum {string} */
+            jurisdiction: "GLOBAL" | "IN" | "NG";
+            /** Format: date-time */
+            observed_at: string;
         };
-        AdminOperationCommand: components["schemas"]["AdminOperationInput"] & {
-            correlation_id: string;
+        ErasureMediaInventory: {
+            asset_rows: number;
+            pending_upload: number;
+            pending_scan: number;
+            ready: number;
+            rejected: number;
+            expired: number;
+            tombstoned: number;
+            cleanup_pending: number;
+            resource_bound: number;
+            truncated: boolean;
         };
-        AdminOperationChange: {
+        ErasureMediaSourceAssessment: {
+            /** @enum {string} */
+            state: "OBSERVED";
+            facts: components["schemas"]["ErasureMediaSourceFacts"];
+        } | {
+            /** @enum {string} */
+            state: "UNAVAILABLE";
+        };
+        ErasureMediaSourceFacts: {
+            /** @enum {string} */
+            jurisdiction: "IN" | "NG";
+            /** Format: date-time */
+            observed_at: string;
+            inventory: components["schemas"]["ErasureMediaInventory"];
+            storage: components["schemas"]["ErasureMediaStorage"];
+            version_namespace?: components["schemas"]["ErasureMediaVersionNamespace"];
+            version_storage?: components["schemas"]["ErasureMediaVersionStorage"];
+        };
+        ErasureMediaStorage: {
+            sampled_rows: number;
+            present: number;
+            missing_current: number;
+            unverified: number;
+            active_retention: number;
+            elapsed_retention: number;
+            retention_unverified: number;
+            legal_hold_on: number;
+            legal_hold_off: number;
+            legal_hold_unverified: number;
+        };
+        /** @description Read-only historical listing observations for at most two asset namespaces. The outcome counts partition the sample. Original, derived, delete marker, and unexpected path counts may overlap and describe only complete provider listings. */
+        ErasureMediaVersionNamespace: {
+            sampled_rows: number;
+            complete: number;
+            truncated: number;
+            unversioned: number;
+            unavailable: number;
+            original_data: number;
+            recorded_derivative_data: number;
+            additional_derivative_data: number;
+            delete_markers: number;
+            unexpected_paths: number;
+        };
+        /** @description Read-only historical listing outcomes for at most two sampled exact keys. These counts do not prove erasure. */
+        ErasureMediaVersionStorage: {
+            sampled_rows: number;
+            with_data: number;
+            markers_only: number;
+            observed_empty: number;
+            truncated: number;
+            unversioned: number;
+            unverified: number;
+        };
+        /** @description Exact global notification preference erasure request. The operation target is the opaque account identifier. The approval and source gates recheck policy, evidence, holds and effective deletion. */
+        ErasureNotificationPreferencesOperation: {
+            /** @enum {string} */
+            jurisdiction: "GLOBAL";
+            expected_revision: number;
+            /** Format: uuid */
+            evidence_id: string;
+        };
+        ErasureRegistryField: {
+            authority_protected: boolean;
+            classification: string;
+            id: string;
+            owner: string;
+            /** @enum {string} */
+            physical_scope: "TENANT_COUNTRY" | "TENANT_ACCOUNT_GLOBAL";
+            required_checks: string[];
+        };
+        ErasureRegistryFinding: {
+            /** @enum {string} */
+            decision: "REVIEW" | "RETAIN" | "HELD";
+            field_id: string;
+            reason: string;
+        };
+        ErasureRegistryPolicy: {
+            catalog_fingerprint: string;
+            /** Format: uuid */
+            evidence_id: string;
+            rules: components["schemas"]["ErasureRegistryRule"][];
+        };
+        ErasureRegistryPreview: {
+            catalog_fingerprint: string;
+            catalog_version: number;
+            /** Format: date-time */
+            checked_at: string;
+            evidence_reference_current: boolean;
+            /** @enum {boolean} */
+            execution_enabled: false;
+            fields: components["schemas"]["ErasureRegistryField"][];
+            findings: components["schemas"]["ErasureRegistryFinding"][];
+            identity_source_assessment?: components["schemas"]["ErasureIdentitySourceAssessment"];
+            /** @enum {string} */
+            jurisdiction: "IN" | "NG" | "GLOBAL";
+            media_source_assessment?: components["schemas"]["ErasureMediaSourceAssessment"];
+            /** @description The separately gated global notification preference approval path is configured. Preview never executes erasure. */
+            notification_preference_erasure_enabled?: boolean;
+            policy?: components["schemas"]["ErasureRegistryPolicy"];
+            policy_active: boolean;
+            /** @description Private media erasure requests are available in this selected country. */
+            private_media_erasure_enabled?: boolean;
+            /** @description A separate approval action is available for unreferenced ready identity document originals in this country. */
+            ready_identity_document_erasure_enabled?: boolean;
+            bound_delivery_signature_erasure_enabled?: boolean;
+            /** @description The separate approval path for recovery of a quarantined pending signature receipt is configured. */
+            bound_signature_restore_recovery_enabled?: boolean;
+            /** @description A separate approval action is available for unused delivery signature originals in this selected country. */
+            unused_delivery_signature_erasure_enabled?: boolean;
+            /** @description Saved address erasure requests are available in this selected country. */
+            saved_address_erasure_enabled?: boolean;
+            revision: number;
+            /** @enum {string} */
+            source_facts: "NOT_CHECKED" | "PARTIAL";
+            /** @description A separately enabled India-only logical reservation; no physical purge worker is enabled. */
+            unused_delivery_photo_tombstone_enabled?: boolean;
+            bound_delivery_photo_erasure_enabled?: boolean;
+            /** @description The separate India-only, default-off fresh recovery approval path is configured. This does not enable ordinary media serving or physical provider deletion. */
+            bound_photo_restore_recovery_enabled?: boolean;
+        };
+        ErasureRegistryPreviewInput: {
+            /** @enum {string} */
+            jurisdiction: "IN" | "NG" | "GLOBAL";
+            subject_id: string;
+        };
+        ErasureRegistryRule: {
+            /** @enum {string} */
+            decision: "RETAIN" | "REVIEW" | "ERASE";
+            field_id: string;
+            /** @description Required for country-scoped ERASE rules on transaction.saved_addresses or media.private_assets. Omit for all other rules. */
+            retention_days?: number;
+            /** @enum {string} */
+            trigger: "EFFECTIVE_ACCOUNT_DELETION";
+        };
+        ErasureRegistryWorkspace: {
+            catalog_fingerprint: string;
+            catalog_version: number;
+            evidence_reference_current: boolean;
+            /** @enum {boolean} */
+            execution_enabled: false;
+            fields: components["schemas"]["ErasureRegistryField"][];
+            /** @enum {string} */
+            jurisdiction: "IN" | "NG" | "GLOBAL";
+            /** @description The separately gated global notification preference approval path is configured. Preview never executes erasure. */
+            notification_preference_erasure_enabled?: boolean;
+            policy?: components["schemas"]["ErasureRegistryPolicy"];
+            policy_active: boolean;
+            /** @description Private media erasure requests are available in this selected country. */
+            private_media_erasure_enabled?: boolean;
+            /** @description A separate approval action is available for unreferenced ready identity document originals in this country. */
+            ready_identity_document_erasure_enabled?: boolean;
+            bound_delivery_signature_erasure_enabled?: boolean;
+            /** @description The separate approval path for recovery of a quarantined pending signature receipt is configured. */
+            bound_signature_restore_recovery_enabled?: boolean;
+            /** @description A separate approval action is available for unused delivery signature originals in this selected country. */
+            unused_delivery_signature_erasure_enabled?: boolean;
+            /** @description Saved address erasure requests are available in this selected country. */
+            saved_address_erasure_enabled?: boolean;
+            revision: number;
+            /** @description A separately enabled India-only logical reservation; no physical purge worker is enabled. */
+            unused_delivery_photo_tombstone_enabled?: boolean;
+            bound_delivery_photo_erasure_enabled?: boolean;
+            /** @description The separate India-only, default-off fresh recovery approval path is configured. This does not enable ordinary media serving or physical provider deletion. */
+            bound_photo_restore_recovery_enabled?: boolean;
+        };
+        FacilityCycleCountLine: {
+            counted_quantity: number;
+            delta: number;
+            expected_revision: number;
+            journal_id?: number;
+            previous_quantity: number;
+            result_revision: number;
+            variant_id: string;
+        };
+        FacilityCycleCountPage: {
+            has_more: boolean;
+            items: components["schemas"]["FacilityCycleCountReceipt"][];
+            next_cursor?: number;
+        };
+        FacilityCycleCountReceipt: {
+            approved_by: string;
+            change_id: string;
+            count_scope: string;
+            /** Format: date-time */
+            created_at: string;
+            evidence_reference: string;
+            expected_facility_revision: number;
+            facility_id: string;
+            id: number;
+            lines: components["schemas"]["FacilityCycleCountLine"][];
+            /** Format: date-time */
+            observed_at: string;
+            reason: string;
+            reference: string;
+            requested_by: string;
+        };
+        FacilityLedgerPage: {
+            has_more: boolean;
+            items: components["schemas"]["FacilityStockLedgerEntry"][];
+            /** Format: int64 */
+            next_cursor?: number;
+        };
+        FacilityPage: {
+            has_more: boolean;
+            items: components["schemas"]["FulfillmentFacility"][];
+            next_cursor?: string;
+        };
+        FacilityStock: {
+            /** Format: int64 */
+            available_quantity: number;
+            facility_id: string;
+            reconciled: boolean;
+            /** Format: int64 */
+            revision: number;
+            variant_id: string;
+        };
+        FacilityStockLedgerEntry: {
+            change_id?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            delta: number;
+            facility_id: string;
+            /** Format: int64 */
+            id: number;
+            kind: string;
+            reference: string;
+            reservation_id?: string;
+            variant_id: string;
+        };
+        FacilityStockPage: {
+            has_more: boolean;
+            items: components["schemas"]["FacilityStock"][];
+            next_cursor?: string;
+        };
+        FranchiseCenter: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            parent_id?: string;
+            postal_codes: string[];
+            radius_meters: number;
+            revision: number;
+            /** @enum {string} */
+            tier: "MICRO" | "MINI" | "MASTER";
+        };
+        FranchiseCenterPool: {
+            /** Format: uuid */
+            center_id: string;
+            /** Format: int64 */
+            net_profit_minor: number;
+            pool: components["schemas"]["FranchisePool"];
+        };
+        FranchiseCostRecord: {
+            costs: components["schemas"]["FranchiseCosts"];
+            currency: string;
+            evidence_reference: string;
+            /** Format: uuid */
+            micro_center_id: string;
+            /** Format: uuid */
+            order_id?: string;
+            /** Format: date-time */
+            recognized_at: string;
+            /** Format: int64 */
+            revenue_minor: number;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            source_id: string;
+            /** @enum {string} */
+            source_kind: "CATALOG" | "FOOD" | "BOOKING" | "ADVERTISING";
+        };
+        FranchiseCosts: {
+            /** Format: int64 */
+            cogs_minor: number;
+            /** Format: int64 */
+            delivery_subsidies_minor: number;
+            /** Format: int64 */
+            operating_expenses_minor: number;
+            /** Format: int64 */
+            supplier_payables_minor: number;
+            /** Format: int64 */
+            taxes_minor: number;
+        };
+        FranchiseEntry: {
+            /** Format: int64 */
+            amount_minor: number;
+            /** Format: uuid */
+            batch_id: string;
+            /** Format: uuid */
+            center_id: string;
+            /** Format: date-time */
+            created_at: string;
+            currency: string;
+            /** Format: uuid */
+            holder_id: string;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "ACCRUAL" | "REVERSAL";
+        };
+        FranchiseLicense: {
+            /** Format: uuid */
+            center_id: string;
+            /** Format: uuid */
+            holder_id: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            valid_from: string;
+            /** Format: date-time */
+            valid_until?: string;
+            verification_reference: string;
+        };
+        FranchisePayout: {
+            /** Format: int64 */
+            amount_minor: number;
+            /** Format: int64 */
+            attempt_count: number;
+            bank_reference: string;
+            can_cancel: boolean;
+            can_retry: boolean;
+            /** Format: date-time */
+            created_at: string;
+            currency: string;
+            /** Format: uuid */
+            holder_id: string;
+            /** Format: uuid */
+            id: string;
+            provider_reference?: string;
+            requires_reconciliation: boolean;
+            /** Format: int64 */
+            revision: number;
+            settlement_reference?: string;
+            /** @enum {string} */
+            status: "QUEUED" | "DISPATCHING" | "UNKNOWN" | "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REQUIRES_REVIEW";
+            /** Format: date-time */
+            updated_at: string;
+        };
+        FranchisePayoutAccount: {
+            /** Format: int64 */
+            available_minor: number;
+            bank_ready: boolean;
+            bank_reference?: string;
+            currency: string;
+            /** Format: int64 */
+            debt_minor: number;
+            /** Format: int64 */
+            earned_minor: number;
+            /** Format: uuid */
+            holder_id: string;
+            holder_name?: string;
+            /** Format: int64 */
+            paid_minor: number;
+            requires_reconciliation: boolean;
+            /** Format: int64 */
+            reserved_minor: number;
+        };
+        FranchisePayoutWorkspace: {
+            accounts: components["schemas"]["FranchisePayoutAccount"][];
+            payouts: components["schemas"]["FranchisePayout"][];
+            provider_configured: boolean;
+        };
+        FranchisePeriod: {
+            /** Format: date-time */
+            ends_at: string;
+            policy_version: string;
+            /** Format: date-time */
+            starts_at: string;
+        };
+        FranchisePool: {
+            /** Format: int64 */
+            amount_minor: number;
+            /** @enum {integer} */
+            rate_basis_points: 800 | 900 | 700;
+            shares: components["schemas"]["FranchiseShare"][];
+            /** @enum {string} */
+            tier: "MICRO" | "MINI" | "MASTER";
+            /** Format: int64 */
+            unallocated_minor: number;
+        };
+        FranchiseShare: {
+            /** Format: int64 */
+            amount_minor: number;
+            /** Format: uuid */
+            holder_id: string;
+        };
+        FranchiseSourceReference: {
+            /** Format: uuid */
+            source_id: string;
+            /** @enum {string} */
+            source_kind: "CATALOG" | "FOOD" | "BOOKING" | "ADVERTISING";
+        };
+        FranchiseStatement: {
+            currency: string;
+            /** Format: uuid */
             id: string;
             /** Format: int64 */
+            net_profit_minor: number;
+            period: components["schemas"]["FranchisePeriod"];
+            /** Format: int64 */
+            platform_retained_minor: number;
+            pools: components["schemas"]["FranchiseCenterPool"][];
+            requires_reconciliation: boolean;
+            /** Format: int64 */
+            source_count: number;
+            source_order_count: number;
+            source_order_ids: string[];
+            source_references: components["schemas"]["FranchiseSourceReference"][];
+            /** @enum {string} */
+            state: "POSTED" | "REVERSED";
+        };
+        FranchiseWorkspace: {
+            centers: components["schemas"]["FranchiseCenter"][];
+            costs: components["schemas"]["FranchiseCostRecord"][];
+            entries: components["schemas"]["FranchiseEntry"][];
+            licenses: components["schemas"]["FranchiseLicense"][];
+            policy_version: string;
+            statements: components["schemas"]["FranchiseStatement"][];
+        };
+        FulfillmentFacility: {
+            active: boolean;
+            city_id: string;
+            coordinates: components["schemas"]["VerifiedCoordinates"];
+            evidence_reference: string;
+            id: string;
+            /** @enum {string} */
+            kind: "WAREHOUSE" | "MICRO_HUB";
+            name: string;
+            parent_id?: string;
+            /** Format: int64 */
+            parent_revision?: number;
+            postal_codes: string[];
+            /** Format: int64 */
+            radius_meters: number;
+            /** Format: int64 */
             revision: number;
-            tenant_id: string;
-            country: string;
-            command: components["schemas"]["AdminOperationCommand"];
-            risk: components["schemas"]["AdminOperationRisk"];
-            status: components["schemas"]["AdminOperationStatus"];
-            requested_by: string;
-            approved_by?: string;
+            rider_ids: string[];
             /** Format: date-time */
-            created_at: string;
+            valid_until: string;
+        };
+        GeographicDeliverySource: {
+            address_id: string;
+            /** Format: int64 */
+            address_revision: number;
+            customer_id: string;
+            locality: string;
+            postal_code: string;
+        };
+        GeographicVendorSource: {
+            /** Format: int64 */
+            application_revision: number;
+            vendor_id: string;
+        };
+        GovernanceMetric: {
+            /** Format: date-time */
+            freshness: string;
+            id: string;
+            masked: boolean;
+            title: string;
+            unit: string;
+            /** Format: int64 */
+            value: number;
+        };
+        GovernanceView: {
+            country: string;
+            feature_flags: {
+                [key: string]: boolean;
+            };
+            /** Format: date-time */
+            generated_at: string;
+            metrics: components["schemas"]["GovernanceMetric"][];
+            policy_version: string;
+            /** @enum {string} */
+            privacy_mode: "aggregate_and_masked";
+        };
+        NavigationItem: {
+            capability: string;
+            id: string;
+            label: string;
+            path: string;
+        };
+        OrganizationGeography: {
+            code: string;
+            country: string;
+            id: string;
+            /** @enum {string} */
+            kind: "HQ" | "COUNTRY" | "STATE" | "CITY";
+            /** Format: int64 */
+            latitude_microdegrees?: number;
+            /** Format: int64 */
+            level: number;
+            /** Format: int64 */
+            longitude_microdegrees?: number;
+            name: string;
+            parent_id?: string;
+            postal_codes: string[];
+            /** Format: int64 */
+            radius_meters: number;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+            zone_code?: string;
+        };
+        OrganizationWorkspace: {
+            country: string;
+            geography: components["schemas"]["OrganizationGeography"][];
+            has_more: boolean;
+            members: components["schemas"]["ReportingMembership"][];
+            reporting_nodes: components["schemas"]["ReportingNode"][];
+            role_definitions: components["schemas"]["ReportingRoleDefinition"][];
+            /** Format: date-time */
+            snapshot_at: string;
+        };
+        ParticipantHistory: {
+            events: components["schemas"]["ParticipantStatusEvent"][];
+        };
+        ParticipantProfile: {
+            attributes: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            enrolled_at: string;
+            identity_id: string;
+            /** Format: date-time */
+            joined_at: string;
+            metrics: {
+                [key: string]: number;
+            };
+            operational_allowed: boolean;
+            primary_role: string;
+            /** Format: int64 */
+            revision: number;
+            roles: string[];
+            /** @enum {string} */
+            status: "ONLINE" | "REGISTERED" | "REJECTED";
+            /** Format: date-time */
+            status_changed_at: string;
             /** Format: date-time */
             updated_at: string;
         };
-        AdminOperationPage: {
-            changes: components["schemas"]["AdminOperationChange"][];
-        };
-        AdminOperationDecision: {
+        ParticipantStatusEvent: {
+            change_id: string;
+            /** Format: date-time */
+            effective_at: string;
             /** Format: int64 */
-            expected_revision: number;
+            revision: number;
+            status: string;
+            verification_reference?: string;
         };
-        AdminOperationRejection: {
-            /** Format: int64 */
-            expected_revision: number;
-            reason: string;
-        };
-        AdminOperationAuditEvent: {
-            /** Format: int64 */
-            sequence: number;
-            tenant_id: string;
+        ParticipantWorkspace: {
             country: string;
-            actor_id: string;
-            action: string;
-            target_id: string;
-            /** @enum {string} */
-            outcome: "SUCCEEDED" | "DENIED" | "FAILED";
-            reason: string;
-            correlation_id: string;
+            items: components["schemas"]["ParticipantProfile"][];
+            next_cursor?: string;
+            roles: string[];
+            /** Format: date-time */
+            snapshot_at: string;
+            statuses: string[];
+        };
+        PolicyInput: {
+            active: boolean;
+            currency: string;
+            expected_revision: number;
+            gross_basis: string;
+            source_kind: string;
+            tax_treatment: string;
+            tier_rates: components["schemas"]["TierRate"][];
+            version: string;
+        };
+        PromotionAuthority: {
+            campaign_id: string;
+            draft_revision: number;
+            fingerprint: string;
+            revision: number;
+            terms: components["schemas"]["PromotionTerms"];
+        };
+        PromotionCampaign: {
+            draft: components["schemas"]["PromotionTerms"];
+            draft_fingerprint: string;
+            draft_revision: number;
+            id: string;
+            published?: components["schemas"]["PromotionAuthority"] | null;
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        PromotionDraftInput: {
+            expected_revision: number;
+            terms: components["schemas"]["PromotionTerms"];
+        };
+        PromotionPauseInput: {
+            expected_revision: number;
+        };
+        PromotionPublishInput: {
+            draft_fingerprint: string;
+            expected_draft_revision: number;
+            expected_revision: number;
+        };
+        PromotionTerms: {
+            code: string;
+            currency: string;
+            discount_basis_points: number;
+            /** Format: date-time */
+            ends_at: string;
+            maximum_discount_minor: number;
+            minimum_subtotal_minor: number;
+            /** Format: date-time */
+            starts_at: string;
+            title: string;
+        };
+        PromotionWorkspace: {
+            enabled: boolean;
+            items: components["schemas"]["PromotionCampaign"][];
+            next_cursor?: string;
+        };
+        QCommerceDispatchJob: {
+            attempts: number;
             /** Format: date-time */
             created_at: string;
+            id: string;
+            order_id: string;
+            setup_reason?: string;
+            shipment_id?: string;
+            state: string;
+            task_id?: string;
+            /** Format: date-time */
+            updated_at: string;
         };
-        AdminOperationAuditPage: {
-            events: components["schemas"]["AdminOperationAuditEvent"][];
+        QCommerceDispatchPolicy: {
+            base_earning_minor: number;
+            currency: string;
+            enabled: boolean;
+            id: string;
+            maximum_earning_minor: number;
+            otp_ttl_seconds: number;
+            per_km_minor: number;
+            revision: number;
+        };
+        QCommerceDispatchWorkspace: {
+            country: string;
+            has_more: boolean;
+            jobs: components["schemas"]["QCommerceDispatchJob"][];
+            policies: components["schemas"]["QCommerceDispatchPolicy"][];
+        };
+        RegistrationRewardPolicy: {
+            active: boolean;
+            change_id: string;
+            /** Format: date-time */
+            eligible_created_from: string;
+            expected_revision: number;
+            id: string;
+            /** Format: date-time */
+            published_at: string;
+            referral_expiry_seconds: number;
+            referral_recipient_points: number;
+            referral_sender_points: number;
+            require_distinct_referral_device: boolean;
+            revision: number;
+            version: string;
+            welcome_device_account_limit: number;
+            welcome_expiry_seconds: number;
+            welcome_points: number;
+        };
+        RegistrationRewardPolicyWorkspace: {
+            configured: boolean;
+            country: string;
+            policy?: components["schemas"]["RegistrationRewardPolicy"] | null;
+            /** Format: date-time */
+            snapshot_at: string;
+        };
+        ReportDetail: {
+            country: string;
+            /** Format: date-time */
+            from?: string;
+            items: components["schemas"]["ReportRow"][];
+            lineage: components["schemas"]["ReportLineage"];
+            next_cursor?: string;
+            report: components["schemas"]["ReportSummary"];
+            /** Format: date-time */
+            to?: string;
+        };
+        ReportExport: {
+            checksum_sha256?: string;
+            /** @enum {string} */
+            content_type?: "text/csv; charset=utf-8";
+            /** Format: date-time */
+            created_at: string;
+            download_url?: string;
+            /** Format: date-time */
+            expires_at: string;
+            file_name?: string;
+            /** @enum {string} */
+            format: "CSV";
+            id: string;
+            report_id: string;
+            /** Format: int64 */
+            size_bytes?: number;
+            /** @enum {string} */
+            status: "PROCESSING" | "READY" | "FAILED";
+        };
+        ReportLineage: {
+            aggregation: string;
+            /** Format: date-time */
+            freshness: string;
+            /** Format: date-time */
+            generated_at: string;
+            source_projection: string;
+        };
+        ReportPage: {
+            items: components["schemas"]["ReportSummary"][];
+            next_cursor?: string;
+        };
+        ReportRow: {
+            dimensions: {
+                [key: string]: string;
+            };
+            label: string;
+            unit: string;
+            /** Format: int64 */
+            value: number;
+        };
+        ReportSummary: {
+            domain: string;
+            /** @enum {string} */
+            export_policy: "MFA_AND_AUDIT_REQUIRED";
+            /** Format: date-time */
+            freshness: string;
+            id: string;
+            masked: boolean;
+            metric: string;
+            title: string;
+            unit: string;
+            /** Format: int64 */
+            value: number;
+        };
+        ReportingMembership: {
+            active: boolean;
+            id: string;
+            identity_id: string;
+            is_primary: boolean;
+            node_id: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            valid_from: string;
+            /** Format: date-time */
+            valid_until?: string;
+        };
+        ReportingNode: {
+            country: string;
+            direction?: string;
+            /** Format: int64 */
+            division_number?: number;
+            geography_id: string;
+            id: string;
+            /** Format: int64 */
+            level: number;
+            name: string;
+            parent_id?: string;
+            /** Format: int64 */
+            revision: number;
+            role_code: string;
+            role_title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ReportingRoleDefinition: {
+            code: string;
+            directions: string[];
+            division_numbers: number[];
+            /** Format: int64 */
+            level: number;
+            title: string;
+        };
+        RetainedCostApproval: {
+            costs: components["schemas"]["RetainedReturnCosts"];
+            evidence_reference: string;
+            /** Format: int64 */
+            expected_cost_revision: number;
+            /** Format: int64 */
+            expected_revision: number;
+            return_fingerprint: string;
+            /** Format: uuid */
+            source_id: string;
+        };
+        RetainedCostApprovalOperation: {
+            /** @enum {string} */
+            action: "APPROVE_RETAINED_RETURN_COSTS";
+            /** @enum {string} */
+            domain: "FRANCHISE";
+            payload: components["schemas"]["RetainedCostApproval"];
+            reason: string;
+            /** Format: uuid */
+            target_id: string;
+        };
+        RetainedCostRevocation: {
+            /** Format: int64 */
+            expected_revision: number;
+            /** Format: uuid */
+            source_id: string;
+        };
+        RetainedCostRevocationOperation: {
+            /** @enum {string} */
+            action: "REVOKE_RETAINED_RETURN_COSTS";
+            /** @enum {string} */
+            domain: "FRANCHISE";
+            payload: components["schemas"]["RetainedCostRevocation"];
+            reason: string;
+            /** Format: uuid */
+            target_id: string;
+        };
+        /** @description All five independently assessed absolute retained costs are required, including explicit zero. No cost or margin proration. */
+        RetainedReturnCosts: {
+            /** Format: int64 */
+            cogs_minor: number;
+            /** Format: int64 */
+            delivery_subsidies_minor: number;
+            /** Format: int64 */
+            operating_expenses_minor: number;
+            /** Format: int64 */
+            supplier_payables_minor: number;
+            /** Format: int64 */
+            taxes_minor: number;
+        };
+        RetainedReturnJob: {
+            applied_at?: string | null;
+            attempts: number;
+            authority_id: string;
+            last_error?: string;
+            previous_batch_id?: string;
+            replacement_batch_id?: string;
+            source_id: string;
+            state: string;
+        };
+        RetainedReturnPreview: {
+            authority_active: boolean;
+            authority_revision: number;
+            cost_revision: number;
+            currency: string;
+            original_revenue_minor: number;
+            retained_revenue_minor: number;
+            return_count: number;
+            return_fingerprint: string;
+            returned_minor: number;
+            source_id: string;
+        };
+        RetainedReturnWorkspace: {
+            enabled: boolean;
+            jobs: components["schemas"]["RetainedReturnJob"][];
         };
         /** @enum {string} */
-        AuditOutcome: "SUCCEEDED" | "DENIED" | "FAILED";
-        AuditActor: {
-            subject_id: string;
-            /** @enum {string} */
-            actor_type: "USER" | "SERVICE" | "SYSTEM";
-            ip_prefix?: string;
-        };
-        AuditTarget: {
-            type: string;
-            id: string;
-        };
-        AuditEntry: {
-            id: string;
-            tenant_id: string;
+        Role: "CUSTOMER" | "VENDOR" | "RIDER";
+        ServiceAreaWorkspace: {
             country: string;
-            actor: components["schemas"]["AuditActor"];
-            action: string;
-            target: components["schemas"]["AuditTarget"];
-            outcome: components["schemas"]["AuditOutcome"];
-            reason_code: string;
-            correlation_id: string;
-            /** Format: date-time */
-            occurred_at: string;
-            /** Format: date-time */
-            recorded_at: string;
-            hash: string;
-            /** Format: int64 */
-            sequence: number;
-        };
-        AuditPage: {
-            entries: components["schemas"]["AuditEntry"][];
-            next_cursor?: string;
+            delivery_locations: components["schemas"]["DeliveryLocationEvidence"][];
             has_more: boolean;
+            /** Format: date-time */
+            snapshot_at: string;
+            tiers: components["schemas"]["CommercialVendorTier"][];
+            vendor_reach: components["schemas"]["VendorReach"][];
+        };
+        SettlementPayout: {
+            /** Format: uuid */
+            account_id: string;
+            account_name?: string;
+            amount: {
+                /** Format: int64 */
+                amount_minor: number;
+                currency: string;
+            };
+            /** @enum {string} */
+            application_role?: "VENDOR" | "RIDER";
+            /** Format: int64 */
+            attempt_count: number;
+            bank_reference?: string;
+            can_cancel: boolean;
+            can_retry: boolean;
+            /** Format: date-time */
+            created_at: string;
+            entry_ids: string[];
+            first_approver_id?: string;
+            /** Format: uuid */
+            id: string;
+            provider_reference?: string;
+            requires_reconciliation: boolean;
+            /** Format: int64 */
+            revision: number;
+            second_approver_id?: string;
+            settlement_reference?: string;
+            /** @enum {string} */
+            status: "PENDING_REVIEW" | "QUEUED" | "DISPATCHING" | "UNKNOWN" | "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REQUIRES_REVIEW" | "RESERVED";
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int64 */
+            verified_paid_minor: number;
+        };
+        SettlementPayoutPage: {
+            items: components["schemas"]["SettlementPayout"][];
+            /** Format: uuid */
+            next_cursor?: string;
+            provider_configured: boolean;
+        };
+        SocialCreatorPolicyWorkspace: {
+            applied_claims: number;
+            country: string;
+            pending_claims: number;
+            policies: components["schemas"]["SocialCreatorRewardPolicy"][];
+            rejected_claims: number;
+            waiting_budget_claims: number;
+        };
+        SocialCreatorRewardPolicy: {
+            creator_daily_points_cap: number;
+            enabled: boolean;
+            id: string;
+            minimum_view_seconds: number;
+            revision: number;
+            reward_expiry_seconds: number;
+            rules: components["schemas"]["CreatorRewardRule"][];
+            subscriber_conversion?: string;
+            telemetry_retention_days: number;
+            view_session_ttl_seconds: number;
+        };
+        SupplierSettlementPolicy: {
+            active: boolean;
+            change_id: string;
+            currency: string;
+            expected_revision: number;
+            /** @enum {string} */
+            gross_basis: "ITEM_SUBTOTAL" | "FULL_SERVICE_PRICE";
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            published_at: string;
+            revision: number;
+            /** @enum {string} */
+            source_kind: "FOOD" | "BOOKING";
+            /** @enum {string} */
+            tax_treatment: "PRD_NO_SUPPLIER_WITHHOLDING";
+            tier_rates: components["schemas"]["TierRate"][];
+            version: string;
+        };
+        SupplierSettlementWorkspace: {
+            country: string;
+            policies: components["schemas"]["SupplierSettlementPolicy"][];
+            /** Format: date-time */
+            snapshot_at: string;
+            unavailable_sources: ("FOOD" | "BOOKING")[];
+        };
+        /** @enum {string} */
+        TicketCategory: "ACCOUNT" | "ORDER" | "PAYMENT" | "VENDOR_OPERATIONS" | "RIDER_OPERATIONS" | "OTHER";
+        /** @enum {string} */
+        TicketPriority: "LOW" | "NORMAL" | "HIGH" | "URGENT";
+        /** @enum {string} */
+        TicketStatus: "OPEN" | "WAITING_FOR_SUPPORT" | "WAITING_FOR_REQUESTER" | "RESOLVED" | "CLOSED";
+        TierRate: {
+            commission_basis_points: number;
+            tier: string;
+            wallet_redemption_basis_points?: number | null;
+        };
+        /** @description India-only logical reservation for one unused ready delivery photo from an acknowledged and completed unshipped Product order. All exact owner identifiers and two different photo IDs are required. Independent approval rechecks retention, deletion eligibility and holds. PROVIDER_PROOF_REQUIRED is not confirmation of original or derived storage deletion. */
+        UnusedDeliveryPhotoTombstoneOperation: {
+            /** @enum {string} */
+            jurisdiction: "IN";
+            expected_revision: number;
+            /** Format: uuid */
+            evidence_id: string;
+            /** Format: uuid */
+            task_id: string;
+            /** Format: uuid */
+            order_id: string;
+            /** Format: uuid */
+            customer_id: string;
+            /** Format: uuid */
+            used_photo_id: string;
+            /** Format: uuid */
+            asset_id: string;
+            /** @enum {integer} */
+            expected_asset_revision: 3;
+        };
+        VendorBankReplacementReview: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            expected_application_revision: number;
+            /** @enum {string} */
+            status: "PENDING_APPROVAL" | "CANCELLED" | "APPLIED";
+            candidate_last4: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int64 */
+            applied_application_revision?: number;
+            /** Format: uuid */
+            vendor_id: string;
+            current_last4?: string;
+            /** Format: int64 */
+            current_application_revision: number;
+        };
+        VendorBankReplacementReviewPage: {
+            items: components["schemas"]["VendorBankReplacementReview"][];
+            /** Format: uuid */
+            next_cursor?: string;
+        };
+        /** @description Latest approved revision for the selected country, placement and duration, including future effective revisions. */
+        VendorBoostRateHead: {
+            /** @enum {string} */
+            currency: "INR" | "NGN";
+            /** Format: date-time */
+            effective_at: string;
+            evidence_sha256: string;
+            /** Format: date-time */
+            expires_at?: string;
+            /** Format: uuid */
+            id: string;
+            price_minor?: number;
+            revision: number;
+            /** @enum {string} */
+            state: "AVAILABLE" | "PAUSED";
+        };
+        /** @description AVAILABLE terms require price_minor and expires_at. PAUSED terms omit both. */
+        VendorBoostRatePublicationTerms: {
+            /** @enum {string} */
+            currency: "INR" | "NGN";
+            duration_seconds: number;
+            /** Format: date-time */
+            effective_at: string;
+            evidence_sha256: string;
+            expected_revision: number;
+            /** Format: date-time */
+            expires_at?: string;
+            placement_code: string;
+            price_minor?: number;
+            /** @enum {string} */
+            state: "AVAILABLE" | "PAUSED";
+        };
+        VendorBoostRateWorkspace: {
+            country: string;
+            duration_seconds?: number;
+            enabled: boolean;
+            head: components["schemas"]["VendorBoostRateHead"] | null;
+            placement_code?: string;
+        };
+        VendorPromotionReview: {
+            budget: {
+                amount_minor: number;
+                currency: string;
+            };
+            conversions: number;
+            /** Format: date-time */
+            ends_at: string;
+            id: string;
+            impressions: number;
+            kind: string;
+            /** @constant */
+            revision: 2;
+            /** Format: date-time */
+            starts_at: string;
+            /** @constant */
+            status: "PENDING_REVIEW";
+            /** Format: date-time */
+            submitted_at: string;
+            title: string;
+            vendor_id: string;
+        };
+        VendorPromotionReviewPage: {
+            items: components["schemas"]["VendorPromotionReview"][];
+            /** Format: uuid */
+            next_cursor?: string;
+        };
+        VendorReach: {
+            active: boolean;
+            /** Format: int64 */
+            application_revision: number;
+            city_id: string;
+            coordinates: components["schemas"]["VerifiedCoordinates"];
+            evidence_reference: string;
+            /** Format: int64 */
+            revision: number;
+            state_ids: string[];
+            tier: string;
+            /** Format: date-time */
+            valid_until: string;
+            vendor_id: string;
+        };
+        VerifiedCoordinates: {
+            /** Format: int64 */
+            latitude_microdegrees: number;
+            /** Format: int64 */
+            longitude_microdegrees: number;
         };
         CorrelationID: string;
         FieldError: {
@@ -711,8 +3569,8 @@ export interface components {
     };
     parameters: {
         CSRFToken: string;
-        ReportID: string;
         ExportID: string;
+        ReportID: string;
     };
     requestBodies: never;
     headers: never;
@@ -720,41 +3578,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    adminExchangeVerifiedSession: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-P4U-Admin-Timestamp": string;
-                "X-P4U-Admin-Signature": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AdminSessionAssertion"];
-            };
-        };
-        responses: {
-            /** @description Opaque browser session issued from a verified upstream identity assertion */
-            201: {
-                headers: {
-                    "Set-Cookie"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AdminSessionExchangeResult"];
-                };
-            };
-            401: components["responses"]["Problem"];
-            403: components["responses"]["Problem"];
-            409: components["responses"]["Problem"];
-            413: components["responses"]["Problem"];
-            415: components["responses"]["Problem"];
-            422: components["responses"]["Problem"];
-        };
-    };
-    adminGetSession: {
+    getAdminAccessWorkspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -763,67 +3587,464 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Current authorized administrator context */
+            /** @description Current scoped workspace */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminSession"];
+                    "application/json": components["schemas"]["AdminPolicyWorkspace"];
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
         };
     };
-    adminEndSession: {
+    adminGetAdvertisingWorkspace: {
         parameters: {
             query?: never;
-            header: {
-                "X-CSRF-Token": components["parameters"]["CSRFToken"];
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Administrator session revoked and cookie cleared */
-            204: {
+            /** @description Scoped advertising data; estimates and scenarios never authorize earned money */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdvertisingWorkspace"];
+                };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
-    adminSetCountry: {
+    adminListAdvertisingCashAdjustments: {
+        parameters: {
+            query: {
+                original_change_id: string;
+                before_change_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped, append-only settled debit history. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingCashAdjustmentPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingCashNettingHistory: {
+        parameters: {
+            query: {
+                receipt_change_id: string;
+                direction: "INCOMING" | "OUTGOING";
+                before_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped immutable correction history with opaque line cursors. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingCashNettingHistoryPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingCashReceipts: {
+        parameters: {
+            query?: {
+                before_change_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped, append-only cash receipt evidence; no balance or payout is changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingCashReceiptPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingFeeTaxStatements: {
+        parameters: {
+            query: {
+                original_change_id: string;
+                before_change_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped immutable redacted fee and tax disclosure history. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingFeeTaxPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingFeeTaxCharges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Complete classified redacted charge lines. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingFeeTaxChargePage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingGeographicAllocations: {
+        parameters: {
+            query: {
+                original_change_id: string;
+                before_change_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped verified geographic allocation records. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingGeographicPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingGeographicSources: {
+        parameters: {
+            query: {
+                original_change_id: string;
+                change_id: string;
+                after_postal_code?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped verified geographic allocation records. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingGeographicSourcePage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminImportAdvertisingReport: {
         parameters: {
             query?: never;
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "Idempotency-Key": string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CountrySelection"];
+                "application/json": components["schemas"]["AdvertisingImportInput"];
             };
         };
         responses: {
-            /** @description Country context changed */
-            204: {
+            /** @description Scoped advertising data; estimates and scenarios never authorize earned money */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdvertisingReportBatch"];
+                };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminAdvertisingScenario: {
+        parameters: {
+            query: {
+                impressions: number;
+                ad_events: number;
+                ctr_basis_points: number;
+                ecpm_micros: number;
+                cpc_micros: number;
+                currency: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped advertising data; estimates and scenarios never authorize earned money */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingScenario"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingSplitBankCredits: {
+        parameters: {
+            query: {
+                settlement_change_id: string;
+                before_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Actual bank credits with redacted stable IDs and bounded pagination. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingSplitBankCreditPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingSplitCreditDebits: {
+        parameters: {
+            query: {
+                original_change_id: string;
+                before_change_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted physical debit history with exact INR magnitudes, original credit identities and bounded cursor pagination. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingSplitCreditDebitPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingSplitCreditSettlements: {
+        parameters: {
+            query?: {
+                before_change_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable split settlements with exact INR minor amounts and complete credit counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingSplitCreditPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListAdvertisingZeroCashSettlements: {
+        parameters: {
+            query?: {
+                before_change_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped, append-only cash receipt evidence; no balance or payout is changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvertisingZeroCashPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listAudiences: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current country-scoped audience authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudienceWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    listAudienceMembers: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                audience_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current country-scoped audience authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudienceMemberPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
         };
     };
     adminListAuditEvents: {
@@ -857,7 +4078,31 @@ export interface operations {
             422: components["responses"]["Problem"];
         };
     };
-    adminListOperations: {
+    adminFinishBrowserSignIn: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                iss?: string;
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to the workspace after session issuance or to the sign-in page with a retry state */
+            303: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminStartBrowserSignIn: {
         parameters: {
             query?: never;
             header?: never;
@@ -866,112 +4111,103 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Changes visible to the administrator in the selected country */
-            200: {
+            /** @description Redirect to the configured identity provider or the sign-in unavailable page */
+            303: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A cross-site request cannot begin administrator sign-in */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["AdminOperationPage"];
-                };
+                content?: never;
             };
-            401: components["responses"]["Problem"];
-            403: components["responses"]["Problem"];
         };
     };
-    adminSubmitOperation: {
+    adminListClassifiedAreas: {
         parameters: {
-            query?: never;
-            header: {
-                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            query?: {
+                cursor?: string;
+                limit?: number;
             };
+            header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AdminOperationInput"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Executed standard-risk change or high-risk change awaiting four-eyes approval */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AdminOperationChange"];
-                };
-            };
-            401: components["responses"]["Problem"];
-            403: components["responses"]["Problem"];
-            422: components["responses"]["Problem"];
-        };
-    };
-    adminApproveOperation: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-CSRF-Token": components["parameters"]["CSRFToken"];
-            };
-            path: {
-                change_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AdminOperationDecision"];
-            };
-        };
-        responses: {
-            /** @description Change approved and executed */
+            /** @description Current server-scoped verified operational authority. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminOperationChange"];
+                    "application/json": components["schemas"]["ClassifiedAreaPage"];
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
-            404: components["responses"]["Problem"];
-            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
-    adminRejectOperation: {
+    adminGetClassifiedCityRegistration: {
         parameters: {
             query?: never;
-            header: {
-                "X-CSRF-Token": components["parameters"]["CSRFToken"];
-            };
+            header?: never;
             path: {
-                change_id: string;
+                city_id: string;
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AdminOperationRejection"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Change rejected */
+            /** @description Current server-scoped verified operational authority. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminOperationChange"];
+                    "application/json": components["schemas"]["ClassifiedLocation"];
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
-            404: components["responses"]["Problem"];
-            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListClassifiedAreaOptions: {
+        parameters: {
+            query: {
+                cursor?: string;
+                limit?: number;
+                kind: "NATIONAL" | "ZONE" | "STATE" | "DISTRICT" | "CITY" | "NEIGHBORHOOD";
+                parent_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current server-scoped verified operational authority. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassifiedAreaOptionPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     adminListCMSPageDrafts: {
@@ -1081,6 +4317,103 @@ export interface operations {
             422: components["responses"]["Problem"];
         };
     };
+    adminGetFranchise: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Country scoped franchise centres, immutable profit statements and allocation ledger. Accruals are not bank payout confirmations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FranchiseWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetFranchisePayouts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped accrued entitlements, reservations and bank payouts settled only by authenticated provider receipts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FranchisePayoutWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetRetainedReturnWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Selected-country retained-cost processing history and explicit activation state. APPLIED means costs recorded; it is not bank payment confirmation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetainedReturnWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminPreviewRetainedReturn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read-only exact original purchase and completed cumulative refund authority. Tenant and country come only from the current authorized administrator session. No mutation or provider call. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetainedReturnPreview"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
     adminGetGovernance: {
         parameters: {
             query?: never;
@@ -1101,6 +4434,907 @@ export interface operations {
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+        };
+    };
+    adminListOperations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Changes visible to the administrator in the selected country */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    adminSubmitOperation: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOperationInput"];
+            };
+        };
+        responses: {
+            /** @description Executed standard-risk change or high-risk change awaiting four-eyes approval */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationChange"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    adminListOperationAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable privileged-operation audit evidence */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationAuditPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    adminApproveOperation: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOperationDecision"];
+            };
+        };
+        responses: {
+            /** @description Change approved and executed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationChange"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    adminRejectOperation: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOperationRejection"];
+            };
+        };
+        responses: {
+            /** @description Change rejected */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationChange"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getOrganizationWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped workspace */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    getServiceAreaWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped service-area authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAreaWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    getGeographicDeliverySource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                address_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped service-area authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeographicDeliverySource"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    getGeographicVendorSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vendor_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped service-area authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeographicVendorSource"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    listFulfillmentFacilities: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped physical inventory authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FacilityPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    adminListFacilityCycleCounts: {
+        parameters: {
+            query?: {
+                cursor?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                facility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session-scoped physical count receipts with immutable stock evidence. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FacilityCycleCountPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            /** @description Invalid cursor or page size. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listFacilityStockLedger: {
+        parameters: {
+            query?: {
+                cursor?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                facility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped physical inventory authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FacilityLedgerPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    listFacilityStock: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                facility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped physical inventory authority */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FacilityStockPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    listParticipants: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped participant records */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParticipantWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    getParticipantHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identity_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current scoped participant records */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParticipantHistory"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    adminGetErasureRegistry: {
+        parameters: {
+            query?: {
+                /** @description Defaults to the session country. */
+                jurisdiction?: "IN" | "NG" | "GLOBAL";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current registry metadata; no erasure is authorized. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErasureRegistryWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getSavedAddressErasureStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owner erasure receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "ERASED" | "ERASED_RETAINING_HISTORY";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBoundDeliveryPhotoErasureStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current owner job status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "QUEUED" | "RUNNING" | "RETRY" | "BLOCKED" | "VERIFIED";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBoundDeliveryPhotoRestoreRecoveryStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped recovery reservation status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "PREPARED" | "RUNNING" | "BLOCKED";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBoundDeliverySignatureErasureStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current owner job status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "QUEUED" | "RUNNING" | "RETRY" | "BLOCKED" | "VERIFIED";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBoundDeliverySignatureRestoreRecoveryStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped recovery reservation status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "PREPARED";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getPrivateMediaErasureStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current owner job status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "QUEUED" | "RUNNING" | "RETRY" | "BLOCKED" | "VERIFIED";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminPreviewErasureRegistry: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ErasureRegistryPreviewInput"];
+            };
+        };
+        responses: {
+            /** @description Current registry metadata; no erasure is authorized. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErasureRegistryPreview"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getUnusedDeliveryPhotoTombstoneStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped unused-photo logical reservation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "PROVIDER_PROOF_REQUIRED";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getUnusedDeliverySignatureErasureStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current owner job status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "QUEUED" | "RUNNING" | "RETRY" | "BLOCKED" | "VERIFIED";
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetRegistrationRewardPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current independently approved registration/onboarding rewards. Missing policy is unconfigured; no default award is implied. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationRewardPolicyWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetSocialRewardPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current independently approved creator reward policy and aggregate claim states. Estimates and pending claims are not earned cash. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialCreatorPolicyWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListPromotions: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published and draft campaign revisions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromotionWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getAdminVendorBoostRateWorkspace: {
+        parameters: {
+            query?: {
+                placement_code?: string;
+                duration_seconds?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped publication availability and optional exact head */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VendorBoostRateWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listAdminVendorPromotionReviews: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description Opaque last ID from the previous page in the selected country. */
+                after?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending vendor promotion proposals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VendorPromotionReviewPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetPromotion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                promotion_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published and draft campaign revisions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromotionCampaign"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetReportExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Country-scoped export status and signed artifact metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportExport"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            410: components["responses"]["Problem"];
+        };
+    };
+    adminDownloadReportExport: {
+        parameters: {
+            query: {
+                token: string;
+            };
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed, short-lived CSV report artifact */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            410: components["responses"]["Problem"];
         };
     };
     adminListReports: {
@@ -1194,58 +5428,320 @@ export interface operations {
             422: components["responses"]["Problem"];
         };
     };
-    adminGetReportExport: {
+    adminGetSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current authorized administrator context */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSession"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    adminEndSession: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Administrator session revoked and cookie cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminSetCountry: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CountrySelection"];
+            };
+        };
+        responses: {
+            /** @description Country context changed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    adminGetWarehouseDeliveryPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current server-scoped verified operational authority. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QCommerceDispatchWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListSettlementPayouts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped source-backed payout records. Only authenticated provider receipts establish verified paid amounts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettlementPayoutPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetSettlementPayout: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                export_id: components["parameters"]["ExportID"];
+                payout_id: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Country-scoped export status and signed artifact metadata */
+            /** @description Scoped source-backed payout records. Only authenticated provider receipts establish verified paid amounts. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReportExport"];
+                    "application/json": components["schemas"]["SettlementPayout"];
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
-            410: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
-    adminDownloadReportExport: {
+    adminGetSupplierSettlementPolicies: {
         parameters: {
-            query: {
-                token: string;
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current independently approved original supplier agreements. Missing or inactive policies block new purchase authorization before financial effects. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupplierSettlementWorkspace"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListSegmentedPush: {
+        parameters: {
+            query?: {
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List approved India push broadcasts and aggregate outcomes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSegmentedPushPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListBroadcastAudiences: {
+        parameters: {
+            query?: {
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List current India audiences available to Communications */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcastAudiences"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListOrderEmailDeliveries: {
+        parameters: {
+            query?: {
+                order_id?: string;
+                delivery_id?: string;
+                status?: components["schemas"]["AdminEmailDeliveryStatus"];
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted order email deliveries for the selected India tenant. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminEmailDeliveryPage"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminGetOrderEmailDelivery: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path: {
-                export_id: components["parameters"]["ExportID"];
+                delivery_id: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Signed, short-lived CSV report artifact */
+            /** @description Current delivery outcome and redacted, signed Resend receipt history. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/csv": string;
+                    "application/json": components["schemas"]["AdminEmailDeliveryDetail"];
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
-            410: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    adminListOrderEmailTemplates: {
+        parameters: {
+            query?: {
+                before?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped approved India order confirmation templates. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrderEmailTemplateHistory"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     adminListSupportTickets: {
@@ -1277,26 +5773,95 @@ export interface operations {
             503: components["responses"]["Problem"];
         };
     };
-    adminListOperationAudit: {
+    listPendingVendorBankReplacements: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Immutable privileged-operation audit evidence */
+            /** @description Page of pending masked proposals from the selected tenant. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminOperationAuditPage"];
+                    "application/json": components["schemas"]["VendorBankReplacementReviewPage"];
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getVendorBankReplacementReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Masked proposal and application evidence. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VendorBankReplacementReview"];
+                };
+            };
+            /** @description The proposal is unavailable in the selected scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminExchangeVerifiedSession: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-P4U-Admin-Timestamp": string;
+                "X-P4U-Admin-Signature": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminSessionAssertion"];
+            };
+        };
+        responses: {
+            /** @description Opaque browser session issued from a verified upstream identity assertion */
+            201: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSessionExchangeResult"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            415: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
         };
     };
 }

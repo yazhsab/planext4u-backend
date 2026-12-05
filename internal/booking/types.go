@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/purchasetender"
 	"github.com/yazhsab/planext4u-backend/internal/wallet"
 )
 
@@ -14,7 +15,9 @@ var (
 	ErrSlotNotFound        = errors.New("service slot not found")
 	ErrSlotUnavailable     = errors.New("service slot unavailable")
 	ErrHoldNotFound        = errors.New("service slot hold not found")
+	ErrCreationPending     = errors.New("booking creation recovery pending")
 	ErrHoldExpired         = errors.New("service slot hold expired")
+	ErrPriceChanged        = errors.New("reviewed service price changed")
 	ErrBookingNotFound     = errors.New("service booking not found")
 	ErrForbidden           = errors.New("booking action forbidden")
 	ErrInvalidTransition   = errors.New("invalid booking transition")
@@ -23,6 +26,7 @@ var (
 	ErrEvidenceRequired    = errors.New("completion evidence required")
 	ErrRevisionConflict    = errors.New("booking revision conflict")
 	ErrIdempotencyConflict = errors.New("booking idempotency conflict")
+	ErrAddressRequired     = errors.New("service address is required or unavailable")
 )
 
 type Scope struct {
@@ -99,14 +103,17 @@ const (
 )
 
 type SlotHold struct {
-	ID             string     `json:"id"`
-	SlotID         string     `json:"slot_id"`
-	OfferingID     string     `json:"offering_id"`
-	Status         HoldStatus `json:"status"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	CreatedAt      time.Time  `json:"created_at"`
-	AllowedActions []string   `json:"allowed_actions"`
-	scope          Scope
+	TenderReviewAvailable bool            `json:"tender_review_available"`
+	PriceQuote            *HoldPriceQuote `json:"price_quote,omitempty"`
+	ID                    string          `json:"id"`
+	SlotID                string          `json:"slot_id"`
+	OfferingID            string          `json:"offering_id"`
+	PostalCode            string          `json:"-"`
+	Status                HoldStatus      `json:"status"`
+	ExpiresAt             time.Time       `json:"expires_at"`
+	CreatedAt             time.Time       `json:"created_at"`
+	AllowedActions        []string        `json:"allowed_actions"`
+	scope                 Scope
 }
 
 type Status string
@@ -126,6 +133,7 @@ const (
 	StatusCancelRequested              Status = "CANCEL_REQUESTED"
 	StatusCancelled                    Status = "CANCELLED"
 	StatusDeclined                     Status = "DECLINED"
+	StatusDeclineRequested             Status = "DECLINE_REQUESTED"
 	StatusCustomerNoShow               Status = "CUSTOMER_NO_SHOW"
 	StatusProviderNoShow               Status = "PROVIDER_NO_SHOW"
 	StatusDisputed                     Status = "DISPUTED"
@@ -145,6 +153,7 @@ type CompletionEvidence struct {
 }
 
 type Booking struct {
+	Tender              *TenderSummary      `json:"tender,omitempty"`
 	ID                  string              `json:"id"`
 	Revision            int64               `json:"revision"`
 	Status              Status              `json:"status"`
@@ -153,6 +162,7 @@ type Booking struct {
 	Price               Money               `json:"price"`
 	AmountDue           Money               `json:"amount_due"`
 	Payment             payment.Payment     `json:"payment"`
+	ServiceAddress      *ServiceAddress     `json:"service_address,omitempty"`
 	StartOTP            string              `json:"start_otp,omitempty"`
 	CompletionEvidence  *CompletionEvidence `json:"completion_evidence,omitempty"`
 	RescheduleCount     int                 `json:"reschedule_count"`
@@ -166,6 +176,15 @@ type Booking struct {
 	startOTPDigest      [32]byte
 	otpExpiresAt        time.Time
 	paymentExpiresAt    time.Time
+	tender              *purchasetender.Plan
+	cashProgress        purchasetender.CashProgress
+}
+
+type TenderSummary struct {
+	WalletPoints      int64         `json:"wallet_points"`
+	WalletApplied     payment.Money `json:"wallet_applied"`
+	CashWalletApplied payment.Money `json:"cash_wallet_applied"`
+	ExternalDue       payment.Money `json:"external_due"`
 }
 
 type Policy struct {
@@ -183,11 +202,39 @@ type Configuration struct {
 	Offerings []Offering
 	Slots     []Slot
 	Policies  []Policy
+	Addresses []SavedServiceAddress
+}
+
+// ServiceAddress is the immutable destination selected by the customer. It
+// deliberately excludes phone numbers and identity IDs.
+type ServiceAddress struct {
+	AddressID  string   `json:"address_id"`
+	Revision   int64    `json:"revision"`
+	Label      string   `json:"label"`
+	Line1      string   `json:"line1"`
+	Line2      string   `json:"line2,omitempty"`
+	PostalCode string   `json:"postal_code"`
+	Locality   string   `json:"locality"`
+	Country    string   `json:"country"`
+	Latitude   *float64 `json:"latitude,omitempty"`
+	Longitude  *float64 `json:"longitude,omitempty"`
+}
+
+// SavedServiceAddress supports deterministic local fixtures; production uses
+// the commerce address authority, never configuration-provided destinations.
+type SavedServiceAddress struct {
+	Scope   Scope
+	Address ServiceAddress
 }
 
 type CreateBookingRequest struct {
-	HoldID        string         `json:"hold_id"`
-	PaymentMethod payment.Method `json:"payment_method"`
+	WalletPoints         int64          `json:"wallet_points,omitempty"`
+	CashWalletMinor      int64          `json:"cash_wallet_minor,omitempty"`
+	TenderFingerprint    string         `json:"tender_fingerprint,omitempty"`
+	HoldQuoteFingerprint string         `json:"hold_quote_fingerprint,omitempty"`
+	HoldID               string         `json:"hold_id"`
+	AddressID            string         `json:"address_id"`
+	PaymentMethod        payment.Method `json:"payment_method"`
 }
 
 type RescheduleRequest struct {

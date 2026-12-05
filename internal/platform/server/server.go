@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yazhsab/planext4u-backend/internal/platform/config"
+	"github.com/yazhsab/planext4u-backend/internal/platform/readiness"
 	"github.com/yazhsab/planext4u-backend/internal/platform/telemetry"
 )
 
@@ -176,6 +177,12 @@ func (s *Server) handleReadiness(writer http.ResponseWriter, request *http.Reque
 		ctx, cancel := context.WithTimeout(request.Context(), time.Second)
 		defer cancel()
 		if err := s.readiness(ctx); err != nil {
+			var failure *readiness.Failure
+			if errors.As(err, &failure) {
+				s.logger.WarnContext(request.Context(), "readiness dependency unavailable", "dependency", failure.Dependency)
+			} else if errors.Is(err, context.DeadlineExceeded) && request.Context().Err() == nil {
+				s.logger.WarnContext(request.Context(), "readiness deadline exceeded")
+			}
 			s.writeStatus(writer, http.StatusServiceUnavailable, "dependency_unavailable")
 			return
 		}

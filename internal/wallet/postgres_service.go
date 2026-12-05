@@ -22,10 +22,11 @@ const walletOperationTimeout = 10 * time.Second
 // serialize balance changes while debit allocations retain the original lot
 // expiries required for exact partial refunds and reversals.
 type PostgresService struct {
-	pool         *pgxpool.Pool
-	clock        func() time.Time
-	rewardPolicy RewardPolicy
-	program      Program
+	registrationReferralGuard RegistrationReferralGuard
+	pool                      *pgxpool.Pool
+	clock                     func() time.Time
+	rewardPolicy              RewardPolicy
+	program                   Program
 }
 
 func NewPostgresService(pool *pgxpool.Pool, clock func() time.Time, rewardPolicy RewardPolicy, program Program) (*PostgresService, error) {
@@ -190,11 +191,15 @@ func (service *PostgresService) credit(scope Scope, key, category, source string
 }
 
 func (service *PostgresService) Redeem(scope Scope, idempotencyKey, sourceReference string, points int64) (LedgerEntry, bool, error) {
+	return service.redeem(context.Background(), scope, idempotencyKey, sourceReference, points, nil)
+}
+
+func (service *PostgresService) redeem(parent context.Context, scope Scope, idempotencyKey, sourceReference string, points int64, expiresAt *time.Time) (LedgerEntry, bool, error) {
 	if !postgresWalletScope(scope) || !validCommand(idempotencyKey, "CHECKOUT_REDEMPTION", sourceReference) || points < 1 {
 		return LedgerEntry{}, false, ErrInvalidRequest
 	}
-	fingerprint := walletFingerprint(fmt.Sprintf("redeem\x00%s\x00%d", sourceReference, points))
-	ctx, cancel := context.WithTimeout(context.Background(), walletOperationTimeout)
+	fingerprint := walletFingerprint(redemptionFingerprint(sourceReference, points, expiresAt))
+	ctx, cancel := context.WithTimeout(parent, walletOperationTimeout)
 	defer cancel()
 	tx, balance, err := service.beginAccount(ctx, scope)
 	if err != nil {
@@ -205,6 +210,9 @@ func (service *PostgresService) Redeem(scope Scope, idempotencyKey, sourceRefere
 		return LedgerEntry{}, false, err
 	} else if found {
 		return replay, true, nil
+	}
+	if expiresAt != nil && !service.clock().UTC().Before(*expiresAt) {
+		return LedgerEntry{}, false, ErrConsentExpired
 	}
 	if _, balance, err = service.expireLocked(ctx, tx, scope, balance, service.clock().UTC()); err != nil {
 		return LedgerEntry{}, false, err
@@ -247,9 +255,20 @@ func (service *PostgresService) Redeem(scope Scope, idempotencyKey, sourceRefere
 	if remaining != 0 {
 		return LedgerEntry{}, false, ErrInsufficientBalance
 	}
+	if expiresAt != nil {
+		if !service.clock().UTC().Before(*expiresAt) {
+			return LedgerEntry{}, false, ErrConsentExpired
+		}
+		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(scopeKey(scope)+":"+idempotencyKey+":"+string(EntryDebit))).String()
+		if _, err = tx.Exec(ctx, `INSERT INTO wallet.point_purchase_authorizations
+			(debit_entry_id,tenant_id,country,customer_identity_id,idempotency_key,source_reference,points,request_fingerprint,expires_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, scope.TenantID, scope.Country, scope.CustomerID, idempotencyKey, sourceReference, points, fingerprint, *expiresAt); err != nil {
+			return LedgerEntry{}, false, fmt.Errorf("authorize point purchase: %w", err)
+		}
+	}
 	entry, balance, err := appendWalletEntry(ctx, tx, scope, idempotencyKey, fingerprint, EntryDebit, "CHECKOUT_REDEMPTION", sourceReference, "", -points, balance, nil, service.clock().UTC())
 	if err != nil {
-		return LedgerEntry{}, false, err
+		return LedgerEntry{}, false, pointConsentError(err)
 	}
 	for _, allocation := range allocations {
 		if _, err := tx.Exec(ctx, `UPDATE wallet.credit_lots SET remaining_points=remaining_points-$2 WHERE ledger_entry_id=$1`, allocation.id, allocation.used); err != nil {
@@ -472,7 +491,29 @@ func (service *PostgresService) ApplyReferral(scope Scope, idempotencyKey, code 
 	if profile, found, err := loadReferralReplay(ctx, tx, scope, idempotencyKey, fingerprint); err != nil {
 		return ReferralProfile{}, false, err
 	} else if found {
+		actualCode, lookupErr := ensureOwnedReferralCode(ctx, tx, scope, service.clock().UTC(), randomReferralCode)
+		if lookupErr != nil {
+			return ReferralProfile{}, false, lookupErr
+		}
+		profile.Code = actualCode
+		profile.ShareURL = ""
+		if service.program.ReferralBaseURL != "" {
+			profile.ShareURL = strings.TrimRight(service.program.ReferralBaseURL, "/") + "/" + actualCode
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return ReferralProfile{}, false, err
+		}
 		return profile, true, nil
+	}
+	if service.registrationReferralGuard != nil {
+		if err := service.registrationReferralGuard(ctx, tx, scope, "APPLY"); err != nil {
+			return ReferralProfile{}, false, err
+		}
+	}
+	if claimed, err := referralPreviouslyClaimed(ctx, tx, scope); err != nil {
+		return ReferralProfile{}, false, err
+	} else if claimed {
+		return ReferralProfile{}, false, ErrRewardNotEligible
 	}
 	var owner Scope
 	if err := tx.QueryRow(ctx, `SELECT tenant_id::text,country,customer_identity_id::text FROM wallet.referral_codes WHERE code=$1 FOR UPDATE`, code).Scan(&owner.TenantID, &owner.Country, &owner.CustomerID); errors.Is(err, pgx.ErrNoRows) {
@@ -480,7 +521,7 @@ func (service *PostgresService) ApplyReferral(scope Scope, idempotencyKey, code 
 	} else if err != nil {
 		return ReferralProfile{}, false, fmt.Errorf("load referral code: %w", err)
 	}
-	if owner == scope {
+	if owner.CustomerID == scope.CustomerID || owner.TenantID != scope.TenantID || owner.Country != scope.Country {
 		return ReferralProfile{}, false, ErrRewardNotEligible
 	}
 	var exists bool
@@ -490,11 +531,19 @@ func (service *PostgresService) ApplyReferral(scope Scope, idempotencyKey, code 
 	if exists {
 		return ReferralProfile{}, false, ErrRewardNotEligible
 	}
-	now := service.clock().UTC()
+	var now time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return ReferralProfile{}, false, err
+	}
+	now = now.UTC().Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `INSERT INTO wallet.referral_applications (tenant_id,country,customer_identity_id,referral_code,applied_at) VALUES ($1,$2,$3,$4,$5)`, scope.TenantID, scope.Country, scope.CustomerID, code, now); err != nil {
 		return ReferralProfile{}, false, fmt.Errorf("insert referral application: %w", err)
 	}
-	profile := service.profile(scope, referralCode(scope), code, false)
+	ownedCode, err := ensureOwnedReferralCode(ctx, tx, scope, now, randomReferralCode)
+	if err != nil {
+		return ReferralProfile{}, false, err
+	}
+	profile := service.profile(scope, ownedCode, code, false)
 	payload, _ := json.Marshal(profile)
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO wallet.referral_requests
@@ -519,6 +568,11 @@ func (service *PostgresService) ActivateReferral(referred Scope, purchaseReferen
 		return nil, fmt.Errorf("begin referral activation: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if service.registrationReferralGuard != nil {
+		if err := service.registrationReferralGuard(ctx, tx, referred, "ACTIVATE"); err != nil {
+			return nil, err
+		}
+	}
 	var code string
 	var activated bool
 	if err := tx.QueryRow(ctx, `SELECT referral_code,activated FROM wallet.referral_applications WHERE tenant_id=$1 AND country=$2 AND customer_identity_id=$3 FOR UPDATE`, referred.TenantID, referred.Country, referred.CustomerID).Scan(&code, &activated); errors.Is(err, pgx.ErrNoRows) || activated {
@@ -529,6 +583,12 @@ func (service *PostgresService) ActivateReferral(referred Scope, purchaseReferen
 	var owner Scope
 	if err := tx.QueryRow(ctx, `SELECT tenant_id::text,country,customer_identity_id::text FROM wallet.referral_codes WHERE code=$1`, code).Scan(&owner.TenantID, &owner.Country, &owner.CustomerID); err != nil {
 		return nil, fmt.Errorf("load referral owner: %w", err)
+	}
+	if owner.TenantID != referred.TenantID || owner.Country != referred.Country || owner.CustomerID == referred.CustomerID {
+		return nil, ErrRewardNotEligible
+	}
+	if err := legacyReferralClaim(ctx, tx, referred, purchaseReference, service.clock().UTC()); err != nil {
+		return nil, err
 	}
 	scopes := []Scope{owner, referred}
 	sort.Slice(scopes, func(i, j int) bool { return scopeKey(scopes[i]) < scopeKey(scopes[j]) })
@@ -590,14 +650,20 @@ func (service *PostgresService) AwardReferral(scope Scope, idempotencyKey, refer
 }
 
 func (service *PostgresService) RewardEngagement(scope Scope, idempotencyKey, eventReference, deviceReference string, points int64, expiresAt time.Time) (LedgerEntry, bool, error) {
+	return service.rewardEngagement(scope, idempotencyKey, eventReference, deviceReference, points, expiresAt, nil)
+}
+
+type engagementCreditGate func(context.Context, pgx.Tx, Scope, string, string, string, int64, time.Time, time.Time) error
+
+func (service *PostgresService) rewardEngagement(scope Scope, idempotencyKey, eventReference, deviceReference string, points int64, expiresAt time.Time, gate engagementCreditGate) (LedgerEntry, bool, error) {
 	now := service.clock().UTC()
-	if !postgresWalletScope(scope) || !validCommand(idempotencyKey, "ENGAGEMENT_REWARD", eventReference) || !safeID(deviceReference) || points < 1 || !expiresAt.After(now) || expiresAt.After(now.AddDate(3, 0, 0)) {
+	if !postgresWalletScope(scope) || !validCommand(idempotencyKey, "ENGAGEMENT_REWARD", eventReference) || !safeID(deviceReference) || points < 1 || expiresAt.IsZero() {
 		return LedgerEntry{}, false, ErrInvalidRequest
 	}
 	fingerprint := walletFingerprint(fmt.Sprintf("credit\x00ENGAGEMENT_REWARD\x00%s\x00%d\x00%s", eventReference, points, expiresAt.UTC().Format(time.RFC3339Nano)))
 	ctx, cancel := context.WithTimeout(context.Background(), walletOperationTimeout)
 	defer cancel()
-	tx, balance, err := service.beginAccount(ctx, scope)
+	tx, balance, err := service.beginEngagementAccount(ctx, scope, gate != nil)
 	if err != nil {
 		return LedgerEntry{}, false, err
 	}
@@ -609,6 +675,17 @@ func (service *PostgresService) RewardEngagement(scope Scope, idempotencyKey, ev
 	}
 	deviceDigest := sha256.Sum256([]byte(deviceReference))
 	deviceHash := hex.EncodeToString(deviceDigest[:])
+	// The account lock alone cannot protect a device shared by two accounts.
+	// Hold this budget lock through the limit read and append-only credit.
+	if _, err := tx.Exec(ctx, `/* wallet engagement device budget */ SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "wallet-engagement-device:"+scope.TenantID+":"+scope.Country+":"+deviceHash); err != nil {
+		return LedgerEntry{}, false, fmt.Errorf("lock engagement device budget: %w", err)
+	}
+	// A wait on the account/device budget cannot retain yesterday's cap window
+	// or an authorization clock that predates the original reward expiry.
+	now = service.clock().UTC()
+	if !expiresAt.After(now) || expiresAt.After(now.AddDate(3, 0, 0)) {
+		return LedgerEntry{}, false, ErrInvalidRequest
+	}
 	dayStart := now.Truncate(24 * time.Hour)
 	var used int64
 	var last *time.Time
@@ -618,8 +695,13 @@ func (service *PostgresService) RewardEngagement(scope Scope, idempotencyKey, ev
 		WHERE tenant_id=$1 AND country=$2 AND device_reference_hash=$3`, scope.TenantID, scope.Country, deviceHash, dayStart).Scan(&used, &last); err != nil {
 		return LedgerEntry{}, false, fmt.Errorf("load engagement reward limits: %w", err)
 	}
-	if (last != nil && now.Sub(*last) < service.rewardPolicy.Cooldown) || (service.rewardPolicy.DailyDeviceCap > 0 && used+points > service.rewardPolicy.DailyDeviceCap) {
+	if (last != nil && now.Sub(*last) < service.rewardPolicy.Cooldown) || rewardCapExceeded(used, points, service.rewardPolicy.DailyDeviceCap) {
 		return LedgerEntry{}, false, ErrRewardNotEligible
+	}
+	if gate != nil {
+		if err = gate(ctx, tx, scope, idempotencyKey, eventReference, deviceReference, points, expiresAt, now); err != nil {
+			return LedgerEntry{}, false, err
+		}
 	}
 	if _, balance, err = service.expireLocked(ctx, tx, scope, balance, now); err != nil {
 		return LedgerEntry{}, false, err
@@ -640,6 +722,11 @@ func (service *PostgresService) RewardEngagement(scope Scope, idempotencyKey, ev
 	if err := updateWalletAccount(ctx, tx, scope, balance, now); err != nil {
 		return LedgerEntry{}, false, err
 	}
+	if gate != nil {
+		if err := completeCreatorCredit(ctx, tx, scope, idempotencyKey, eventReference, entry.ID); err != nil {
+			return LedgerEntry{}, false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return LedgerEntry{}, false, fmt.Errorf("commit engagement reward: %w", err)
 	}
@@ -652,15 +739,30 @@ func (service *PostgresService) referralProfile(scope Scope, ensure bool) (Refer
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), walletOperationTimeout)
 	defer cancel()
-	code := referralCode(scope)
+	var code string
+	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return ReferralProfile{}, err
+	}
+	defer tx.Rollback(ctx)
 	if ensure {
-		if _, err := service.pool.Exec(ctx, `INSERT INTO wallet.referral_codes (code,tenant_id,country,customer_identity_id,created_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, code, scope.TenantID, scope.Country, scope.CustomerID, service.clock().UTC()); err != nil {
-			return ReferralProfile{}, fmt.Errorf("ensure referral code: %w", err)
+		code, err = ensureOwnedReferralCode(ctx, tx, scope, service.clock().UTC(), randomReferralCode)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT code FROM wallet.referral_codes WHERE tenant_id=$1 AND country=$2 AND customer_identity_id=$3`, scope.TenantID, scope.Country, scope.CustomerID).Scan(&code)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
 		}
 	}
+	if err != nil {
+		return ReferralProfile{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return ReferralProfile{}, err
+	}
+
 	var applicationCode string
 	var activated bool
-	err := service.pool.QueryRow(ctx, `SELECT referral_code,activated FROM wallet.referral_applications WHERE tenant_id=$1 AND country=$2 AND customer_identity_id=$3`, scope.TenantID, scope.Country, scope.CustomerID).Scan(&applicationCode, &activated)
+	err = service.pool.QueryRow(ctx, `SELECT referral_code,activated FROM wallet.referral_applications WHERE tenant_id=$1 AND country=$2 AND customer_identity_id=$3`, scope.TenantID, scope.Country, scope.CustomerID).Scan(&applicationCode, &activated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		applicationCode, activated = "", false
 	} else if err != nil {

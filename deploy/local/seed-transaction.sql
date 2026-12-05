@@ -26,7 +26,7 @@ ON CONFLICT (identity_id) DO UPDATE SET handle=excluded.handle,display_name=excl
 INSERT INTO social.posts
     (id,tenant_id,country,author_identity_id,revision,body,hashtags,mentions,status,ranking_version,created_at,updated_at)
 VALUES
-    ('0bc5faaa-a8cb-4531-b931-708847dd0d60','afc1e0db-73cf-40b3-9927-33590133da0b','IN','529a925f-2a7f-433e-b038-0007e13b0ab8',1,'Welcome to the durable P4U neighbourhood feed #local',ARRAY['local'],'{}','PUBLISHED','socio-feed-v1',now(),now())
+    ('0bc5faaa-a8cb-4531-b931-708847dd0d60','afc1e0db-73cf-40b3-9927-33590133da0b','IN','529a925f-2a7f-433e-b038-0007e13b0ab8',1,'Welcome to your P4U neighbourhood feed #local',ARRAY['local'],'{}','PUBLISHED','socio-feed-v1',now(),now())
 ON CONFLICT (id) DO UPDATE SET status='PUBLISHED',ranking_version=excluded.ranking_version,updated_at=now();
 
 INSERT INTO governance.country_controls
@@ -74,14 +74,20 @@ VALUES ('6be6b4c2-ab2b-44f6-8098-d1a53db48179',100000,now()+interval '365 days')
 ON CONFLICT (ledger_entry_id) DO UPDATE SET remaining_points=GREATEST(wallet.credit_lots.remaining_points,100000),expires_at=excluded.expires_at;
 
 INSERT INTO catalog.items (id,tenant_id,country,kind,title,status,priority,version,published_at,updated_at)
+VALUES ('5ad56f8d-47ad-454c-9e76-cac617cf47fe','afc1e0db-73cf-40b3-9927-33590133da0b','IN','CATEGORY',
+    '{"id":"5ad56f8d-47ad-454c-9e76-cac617cf47fe","name":"Daily needs","priority":1}'::jsonb,
+    'PUBLISHED',1,1,now(),now())
+ON CONFLICT (id) DO UPDATE SET title=excluded.title,status='PUBLISHED',updated_at=now();
+
+INSERT INTO catalog.items (id,tenant_id,country,kind,title,status,priority,version,published_at,updated_at)
 VALUES (
     '45f713f6-a2d2-4a55-84bd-29f4f2afe3ba','afc1e0db-73cf-40b3-9927-33590133da0b','IN','ITEM',
     jsonb_build_object(
         'id','45f713f6-a2d2-4a55-84bd-29f4f2afe3ba',
         'vendor_id','d5c667ab-3019-48f3-be65-bd742fa7bed2',
         'category_id','5ad56f8d-47ad-454c-9e76-cac617cf47fe',
-        'name','Local production validation item',
-        'summary','Durable checkout validation item',
+        'name','Everyday grocery pack',
+        'summary','A locally available grocery selection',
         'price',jsonb_build_object('amount_minor',12500,'currency','INR'),
         'available',true,
         'seller_name','Local Verified Vendor',

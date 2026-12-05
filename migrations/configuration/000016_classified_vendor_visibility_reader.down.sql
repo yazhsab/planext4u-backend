@@ -1,0 +1,5 @@
+SET ROLE planext4u_configuration_owner;
+DROP FUNCTION configuration.classified_coordinate(jsonb);
+DROP FUNCTION configuration.classified_distance_meters(bigint,bigint,bigint,bigint);
+REVOKE SELECT ON configuration.geography_nodes,configuration.geography_postal_codes,configuration.vendor_geographic_reach,configuration.delivery_geographic_locations FROM planext4u_local_verticals_runtime;
+RESET ROLE;

@@ -25,12 +25,18 @@ if [[ -n "${SMOKE_URL:-}" && ! "$SMOKE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?
   exit 2
 fi
 if [[ "$DEPLOYMENT_ENVIRONMENT" == "staging" ]]; then
-  for variable_name in VERTICAL_SLICE_SMOKE_ORIGIN STAGING_SMOKE_PROVIDER STAGING_SMOKE_PROVIDER_TOKEN; do
+  for variable_name in VERTICAL_SLICE_SMOKE_ORIGIN STAGING_SMOKE_PROVIDER; do
     if [[ -z "${!variable_name:-}" ]]; then
       printf '%s is required for a staging release\n' "$variable_name" >&2
       exit 2
     fi
   done
+  if [[ -z "${STAGING_SMOKE_PROVIDER_TOKEN:-}" &&
+        ( "$STAGING_SMOKE_PROVIDER" != "firebase" || -z "${STAGING_FIREBASE_API_KEY:-}" ||
+          -z "${STAGING_CUSTOMER_FIREBASE_REFRESH_TOKEN:-}" ) ]]; then
+    printf 'protected staging provider smoke credentials are required\n' >&2
+    exit 2
+  fi
 fi
 
 release_tmp="$(mktemp -d)"

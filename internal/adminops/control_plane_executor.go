@@ -305,7 +305,7 @@ func (executor *PostgresControlPlaneExecutor) moderateContent(ctx context.Contex
 		if change.Command.Action == ActionContentRestore || decision == "RESTORE" {
 			status = "PUBLISHED"
 		}
-		tag, err := tx.Exec(ctx, `UPDATE local_verticals.classified_listings SET status=$4,revision=revision+1,updated_at=$5 WHERE tenant_id=$1 AND country=$2 AND id=$3`, change.TenantID, change.Country, change.Command.TargetID, status, now)
+		tag, err := tx.Exec(ctx, `UPDATE local_verticals.classified_listings SET status=$4,revision=revision+1,updated_at=$5 WHERE tenant_id=$1 AND country=$2 AND id=$3 AND status<>'WITHDRAWN' AND ($4<>'PUBLISHED' OR expires_at>$5)`, change.TenantID, change.Country, change.Command.TargetID, status, now)
 		if err != nil {
 			return err
 		}

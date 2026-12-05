@@ -1,0 +1,13 @@
+.boost-rate-terms {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem 1rem;
+  margin: 0.75rem 0;
+}
+.boost-rate-terms > div { min-width: 0; }
+.boost-rate-terms dt { font-size: 0.75rem; color: var(--foreground-muted); }
+.boost-rate-terms dd { margin: 0.15rem 0 0; overflow-wrap: anywhere; }
+.boost-rate-terms .boost-rate-digest { grid-column: 1 / -1; }
+@media (max-width: 600px) {
+  .boost-rate-terms { grid-template-columns: minmax(0, 1fr); }
+}

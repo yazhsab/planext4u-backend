@@ -1,0 +1,11 @@
+SET ROLE planext4u_inventory_owner;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM inventory.facility_cycle_counts) OR EXISTS(SELECT 1 FROM inventory.facility_stock_ledger WHERE kind='COUNT_ADJUSTMENT') THEN RAISE EXCEPTION 'cannot remove audited physical cycle counts';END IF;END $$;
+DROP TABLE inventory.facility_cycle_count_lines;
+DROP TABLE inventory.facility_cycle_counts;
+ALTER TABLE inventory.facility_stock_ledger DROP CONSTRAINT facility_stock_ledger_kind_check;
+ALTER TABLE inventory.facility_stock_ledger DROP CONSTRAINT facility_stock_ledger_change_authority_check;
+ALTER TABLE inventory.facility_stock_ledger DROP CONSTRAINT facility_stock_ledger_sign_check;
+ALTER TABLE inventory.facility_stock_ledger ADD CONSTRAINT facility_stock_ledger_kind_check CHECK(kind IN('RECEIVE','TRANSFER_IN','TRANSFER_OUT','RESERVE','RELEASE','RESTOCK'));
+ALTER TABLE inventory.facility_stock_ledger ADD CONSTRAINT facility_stock_ledger_check CHECK((kind IN('RECEIVE','TRANSFER_IN','TRANSFER_OUT'))=(change_id IS NOT NULL));
+ALTER TABLE inventory.facility_stock_ledger ADD CONSTRAINT facility_stock_ledger_check2 CHECK((kind IN('RECEIVE','TRANSFER_IN','RELEASE','RESTOCK') AND delta>0) OR(kind IN('TRANSFER_OUT','RESERVE') AND delta<0));
+RESET ROLE;

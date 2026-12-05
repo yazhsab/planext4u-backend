@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	ErrSourceUnavailable   = errors.New("delivery source unavailable")
 	ErrInvalidRequest      = errors.New("invalid fulfillment request")
 	ErrNotFound            = errors.New("fulfillment resource not found")
 	ErrForbidden           = errors.New("fulfillment action forbidden")
@@ -13,17 +14,19 @@ var (
 	ErrInvalidTransition   = errors.New("invalid fulfillment transition")
 	ErrIdempotencyConflict = errors.New("fulfillment idempotency conflict")
 	ErrOfferExpired        = errors.New("fulfillment offer expired")
+	ErrDutyRequired        = errors.New("exact fulfillment duty session required")
 	ErrLocationStale       = errors.New("fulfillment location stale")
 	ErrChatExpired         = errors.New("fulfillment chat expired")
 	ErrMFARequired         = errors.New("fulfillment mfa required")
 )
 
 type Actor struct {
-	TenantID    string
-	Country     string
-	Subject     string
-	Roles       []string
-	MFAVerified bool
+	governedAuthorizationID string
+	TenantID                string
+	Country                 string
+	Subject                 string
+	Roles                   []string
+	MFAVerified             bool
 }
 
 type Money struct {
@@ -52,6 +55,7 @@ type RiderDocument struct {
 }
 
 type RiderProfile struct {
+	ReviewReason   string          `json:"review_reason,omitempty"`
 	ID             string          `json:"id"`
 	RiderID        string          `json:"rider_id"`
 	Revision       int64           `json:"revision"`
@@ -103,9 +107,13 @@ type Stop struct {
 }
 
 type DeliveryTask struct {
+	FacilityID        string     `json:"facility_id,omitempty"`
 	ID                string     `json:"id"`
 	Revision          int64      `json:"revision"`
 	OrderID           string     `json:"order_id"`
+	ShipmentID        string     `json:"shipment_id,omitempty"`
+	CODAmount         *Money     `json:"cod_amount,omitempty"`
+	CashCollected     bool       `json:"cash_collected,omitempty"`
 	OrderType         string     `json:"order_type"`
 	RegionID          string     `json:"region_id"`
 	TerritoryID       string     `json:"territory_id"`
@@ -147,8 +155,11 @@ type OfferDecline struct {
 }
 
 type TaskSeed struct {
+	FacilityID     string `json:"facility_id,omitempty"`
 	ID             string `json:"id"`
 	OrderID        string `json:"order_id"`
+	ShipmentID     string `json:"shipment_id,omitempty"`
+	CODAmount      *Money `json:"cod_amount,omitempty"`
 	OrderType      string `json:"order_type"`
 	RegionID       string `json:"region_id"`
 	TerritoryID    string `json:"territory_id"`
@@ -170,14 +181,16 @@ type LocationUpdate struct {
 }
 
 type RiderLocation struct {
-	RiderID   string    `json:"rider_id"`
-	Sequence  int64     `json:"sequence"`
-	Point     Point     `json:"point"`
-	AccuracyM float64   `json:"accuracy_m"`
-	UpdatedAt time.Time `json:"updated_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	tenantID  string
-	country   string
+	RiderID       string     `json:"rider_id"`
+	Sequence      int64      `json:"sequence"`
+	Point         Point      `json:"point"`
+	AccuracyM     float64    `json:"accuracy_m"`
+	CapturedAt    *time.Time `json:"captured_at,omitempty"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	ExpiresAt     time.Time  `json:"expires_at"`
+	dutySessionID string
+	tenantID      string
+	country       string
 }
 
 type OfflineCommand struct {
@@ -198,6 +211,7 @@ type OfflineResult struct {
 }
 
 type CompletionRequest struct {
+	CashCollected       bool   `json:"cash_collected,omitempty"`
 	OTP                 string `json:"otp,omitempty"`
 	BlurredPhotoAssetID string `json:"blurred_photo_asset_id"`
 	SignatureAssetID    string `json:"signature_asset_id,omitempty"`
@@ -206,6 +220,7 @@ type CompletionRequest struct {
 type Conversation struct {
 	ID             string        `json:"id"`
 	OrderID        string        `json:"order_id"`
+	ShipmentID     string        `json:"shipment_id,omitempty"`
 	ParticipantIDs []string      `json:"participant_ids"`
 	ExpiresAt      time.Time     `json:"expires_at"`
 	Blocked        bool          `json:"blocked"`
@@ -230,6 +245,8 @@ type MessageReceipt struct {
 }
 
 type LedgerEntry struct {
+	PayoutEligible     bool      `json:"payout_eligible"`
+	PayoutState        string    `json:"payout_state,omitempty"`
 	ID                 string    `json:"id"`
 	AccountID          string    `json:"account_id"`
 	ReferenceID        string    `json:"reference_id"`
@@ -246,20 +263,28 @@ type LedgerEntry struct {
 }
 
 type Payout struct {
-	ID                string    `json:"id"`
-	AccountID         string    `json:"account_id"`
-	Revision          int64     `json:"revision"`
-	Amount            Money     `json:"amount"`
-	Status            string    `json:"status"`
-	EntryIDs          []string  `json:"entry_ids"`
-	FirstApproverID   string    `json:"first_approver_id,omitempty"`
-	SecondApproverID  string    `json:"second_approver_id,omitempty"`
-	ProviderReference string    `json:"provider_reference,omitempty"`
-	AttemptCount      int       `json:"attempt_count"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
-	tenantID          string
-	country           string
+	ApplicationRole        string    `json:"application_role,omitempty"`
+	AccountName            string    `json:"account_name,omitempty"`
+	BankReference          string    `json:"bank_reference,omitempty"`
+	SettlementReference    string    `json:"settlement_reference,omitempty"`
+	VerifiedPaidMinor      int64     `json:"verified_paid_minor"`
+	RequiresReconciliation bool      `json:"requires_reconciliation"`
+	CanCancel              bool      `json:"can_cancel"`
+	CanRetry               bool      `json:"can_retry"`
+	ID                     string    `json:"id"`
+	AccountID              string    `json:"account_id"`
+	Revision               int64     `json:"revision"`
+	Amount                 Money     `json:"amount"`
+	Status                 string    `json:"status"`
+	EntryIDs               []string  `json:"entry_ids"`
+	FirstApproverID        string    `json:"first_approver_id,omitempty"`
+	SecondApproverID       string    `json:"second_approver_id,omitempty"`
+	ProviderReference      string    `json:"provider_reference,omitempty"`
+	AttemptCount           int       `json:"attempt_count"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
+	tenantID               string
+	country                string
 }
 
 type AttendanceEntry struct {
@@ -323,13 +348,17 @@ type RegionalDashboard struct {
 }
 
 type Reconciliation struct {
-	AccountID          string `json:"account_id"`
-	LedgerNetMinor     int64  `json:"ledger_net_minor"`
-	PaidMinor          int64  `json:"paid_minor"`
-	PendingMinor       int64  `json:"pending_minor"`
-	VarianceMinor      int64  `json:"variance_minor"`
-	Currency           string `json:"currency"`
-	CalculationVersion string `json:"calculation_version"`
+	VerifiedPaidMinor      int64  `json:"verified_paid_minor"`
+	UnverifiedLegacyMinor  int64  `json:"unverified_legacy_minor"`
+	FundingShortfallMinor  int64  `json:"funding_shortfall_minor"`
+	RequiresReconciliation bool   `json:"requires_reconciliation"`
+	AccountID              string `json:"account_id"`
+	LedgerNetMinor         int64  `json:"ledger_net_minor"`
+	PaidMinor              int64  `json:"paid_minor"`
+	PendingMinor           int64  `json:"pending_minor"`
+	VarianceMinor          int64  `json:"variance_minor"`
+	Currency               string `json:"currency"`
+	CalculationVersion     string `json:"calculation_version"`
 }
 
 type Configuration struct {

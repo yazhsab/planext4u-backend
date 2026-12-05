@@ -29,11 +29,20 @@ func (repository *PostgresRepository) Ready(ctx context.Context) error {
 		   AND to_regclass('identity.sessions') IS NOT NULL
 		   AND to_regclass('identity.refresh_tokens') IS NOT NULL
 		   AND to_regclass('identity.consent_evidence') IS NOT NULL
-		   AND to_regclass('identity.security_events') IS NOT NULL`).Scan(&ready); err != nil {
+		   AND to_regclass('identity.security_events') IS NOT NULL
+           AND to_regclass('identity.account_deletion_requests') IS NOT NULL`).Scan(&ready); err != nil {
 		return fmt.Errorf("check identity schema readiness: %w", err)
 	}
 	if !ready {
 		return errors.New("identity schema is unavailable")
+	}
+	rows, err := repository.pool.Query(ctx, `SELECT identity_id,status,effective_at FROM identity.account_deletion_requests LIMIT 0`)
+	if err != nil {
+		return fmt.Errorf("read effective deletion authority: %w", err)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -45,6 +54,19 @@ func (repository *PostgresRepository) StartSession(ctx context.Context, params S
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 
+	if err := identityAuthenticationGate(ctx, transaction, params.TenantID, true); err != nil {
+		return Identity{}, Session{}, err
+	}
+
+	ttl := params.RefreshExpires.Sub(params.Now)
+	if ttl <= 0 {
+		return Identity{}, Session{}, ErrSessionInvalid
+	}
+	if err := transaction.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&params.Now); err != nil {
+		return Identity{}, Session{}, err
+	}
+	params.Now = params.Now.UTC().Truncate(time.Microsecond)
+	params.RefreshExpires = params.Now.Add(ttl)
 	inserted, err := transaction.Exec(ctx, `
 		INSERT INTO identity.identities (id, tenant_id, provider, provider_subject, created_at)
 		VALUES ($1, $2, $3, $4, $5)
@@ -76,6 +98,9 @@ func (repository *PostgresRepository) StartSession(ctx context.Context, params S
 	if account.DisabledAt != nil {
 		return Identity{}, Session{}, ErrForbidden
 	}
+	if err := rejectEffectiveDeletion(ctx, transaction, account.ID); err != nil {
+		return Identity{}, Session{}, err
+	}
 	session := Session{
 		ID:              params.SessionID,
 		IdentityID:      account.ID,
@@ -104,6 +129,9 @@ func (repository *PostgresRepository) StartSession(ctx context.Context, params S
 	if err := insertSecurityEvent(ctx, transaction, "SESSION_AUTHENTICATED", account.ID, session.ID, session.DeviceReference, "", "SUCCEEDED", params.Now); err != nil {
 		return Identity{}, Session{}, err
 	}
+	if err := rejectEffectiveDeletion(ctx, transaction, account.ID); err != nil {
+		return Identity{}, Session{}, err
+	}
 	if err := transaction.Commit(ctx); err != nil {
 		return Identity{}, Session{}, fmt.Errorf("commit identity exchange: %w", err)
 	}
@@ -116,6 +144,16 @@ func (repository *PostgresRepository) RotateSession(ctx context.Context, params 
 		return Identity{}, Session{}, fmt.Errorf("begin refresh rotation: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	var tenant string
+	if err := transaction.QueryRow(ctx, `SELECT s.tenant_id FROM identity.refresh_tokens r JOIN identity.sessions s ON s.id=r.session_id WHERE r.digest=$1`, params.CurrentDigest).Scan(&tenant); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Identity{}, Session{}, ErrRefreshInvalid
+		}
+		return Identity{}, Session{}, fmt.Errorf("resolve refresh authority scope: %w", err)
+	}
+	if err := identityAuthenticationGate(ctx, transaction, tenant, true); err != nil {
+		return Identity{}, Session{}, err
+	}
 	var status, sessionID string
 	if err := transaction.QueryRow(ctx, `
 		SELECT status, session_id
@@ -130,6 +168,9 @@ func (repository *PostgresRepository) RotateSession(ctx context.Context, params 
 	session, err := loadSessionForUpdate(ctx, transaction, sessionID)
 	if err != nil {
 		return Identity{}, Session{}, err
+	}
+	if session.TenantID != tenant {
+		return Identity{}, Session{}, ErrForbidden
 	}
 	if status == "CONSUMED" {
 		changed, err := revokeSessionTx(ctx, transaction, session.ID, params.Now)
@@ -163,6 +204,9 @@ func (repository *PostgresRepository) RotateSession(ctx context.Context, params 
 			return Identity{}, Session{}, fmt.Errorf("commit refresh expiry: %w", err)
 		}
 		return Identity{}, Session{}, ErrRefreshExpired
+	}
+	if err := rejectEffectiveDeletion(ctx, transaction, session.IdentityID); err != nil {
+		return Identity{}, Session{}, err
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE identity.refresh_tokens
@@ -206,6 +250,9 @@ func (repository *PostgresRepository) RotateSession(ctx context.Context, params 
 	if err := insertSecurityEvent(ctx, transaction, "SESSION_REFRESHED", account.ID, session.ID, session.DeviceReference, "", "SUCCEEDED", params.Now); err != nil {
 		return Identity{}, Session{}, err
 	}
+	if err := rejectEffectiveDeletion(ctx, transaction, account.ID); err != nil {
+		return Identity{}, Session{}, err
+	}
 	if err := transaction.Commit(ctx); err != nil {
 		return Identity{}, Session{}, fmt.Errorf("commit refresh rotation: %w", err)
 	}
@@ -218,6 +265,16 @@ func (repository *PostgresRepository) RevokeByRefresh(ctx context.Context, diges
 		return fmt.Errorf("begin refresh revocation: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	var tenant string
+	if err := transaction.QueryRow(ctx, `SELECT s.tenant_id FROM identity.refresh_tokens r JOIN identity.sessions s ON s.id=r.session_id WHERE r.digest=$1`, digest).Scan(&tenant); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("resolve refresh revocation scope: %w", err)
+	}
+	if err := identityAuthenticationGate(ctx, transaction, tenant, true); err != nil {
+		return err
+	}
 	var sessionID string
 	if err := transaction.QueryRow(ctx, `
 		SELECT session_id FROM identity.refresh_tokens WHERE digest = $1 FOR UPDATE`, digest).Scan(&sessionID); err != nil {
@@ -246,7 +303,15 @@ func (repository *PostgresRepository) RevokeByRefresh(ctx context.Context, diges
 }
 
 func (repository *PostgresRepository) Authenticate(ctx context.Context, trusted TrustedIdentity, now time.Time) (Identity, Session, error) {
-	account, session, err := loadPrincipalSession(ctx, repository.pool, trusted.Session)
+	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return Identity{}, Session{}, fmt.Errorf("begin current identity authentication: %w", err)
+	}
+	defer transaction.Rollback(ctx)
+	if err = identityAuthenticationGate(ctx, transaction, trusted.TenantID, false); err != nil {
+		return Identity{}, Session{}, err
+	}
+	account, session, err := loadPrincipalSession(ctx, transaction, trusted.Session)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Identity{}, Session{}, ErrSessionInvalid
@@ -260,6 +325,9 @@ func (repository *PostgresRepository) Authenticate(ctx context.Context, trusted 
 		account.TenantID != trusted.TenantID || session.TenantID != trusted.TenantID ||
 		session.Country != trusted.Country {
 		return Identity{}, Session{}, ErrForbidden
+	}
+	if err := rejectEffectiveDeletion(ctx, transaction, account.ID); err != nil {
+		return Identity{}, Session{}, err
 	}
 	return account, session, nil
 }
@@ -306,6 +374,16 @@ func (repository *PostgresRepository) RevokeSession(ctx context.Context, identit
 		return fmt.Errorf("begin session revocation: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	var tenant string
+	if err := transaction.QueryRow(ctx, `SELECT tenant_id FROM identity.sessions WHERE id=$1 AND identity_id=$2`, sessionID, identityID).Scan(&tenant); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("resolve owned session scope: %w", err)
+	}
+	if err := identityAuthenticationGate(ctx, transaction, tenant, true); err != nil {
+		return err
+	}
 	var session Session
 	if err := transaction.QueryRow(ctx, `
 		SELECT id, identity_id, tenant_id, country, device_id, device_reference,
@@ -342,6 +420,19 @@ func (repository *PostgresRepository) UpdateProfile(ctx context.Context, identit
 		return Profile{}, fmt.Errorf("begin profile update: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	var tenant string
+	if err := transaction.QueryRow(ctx, `SELECT tenant_id FROM identity.identities WHERE id=$1`, identityID).Scan(&tenant); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Profile{}, ErrNotFound
+		}
+		return Profile{}, fmt.Errorf("resolve profile authority scope: %w", err)
+	}
+	if err := identityAuthenticationGate(ctx, transaction, tenant, true); err != nil {
+		return Profile{}, err
+	}
+	if err := rejectEffectiveDeletion(ctx, transaction, identityID); err != nil {
+		return Profile{}, err
+	}
 	var profile Profile
 	err = transaction.QueryRow(ctx, `
 		UPDATE identity.profiles
@@ -364,6 +455,9 @@ func (repository *PostgresRepository) UpdateProfile(ctx context.Context, identit
 		return Profile{}, fmt.Errorf("update profile: %w", err)
 	}
 	if err := insertSecurityEvent(ctx, transaction, "PROFILE_UPDATED", identityID, "", "", "", "SUCCEEDED", now); err != nil {
+		return Profile{}, err
+	}
+	if err := rejectEffectiveDeletion(ctx, transaction, identityID); err != nil {
 		return Profile{}, err
 	}
 	if err := transaction.Commit(ctx); err != nil {
@@ -400,18 +494,80 @@ func (repository *PostgresRepository) ListConsents(ctx context.Context, identity
 }
 
 func (repository *PostgresRepository) RecordConsent(ctx context.Context, identityID string, consent Consent, now time.Time) (Consent, error) {
-	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{})
+	// An account-policy grant needs the caller's actual country and session. The
+	// compatibility entry point never guesses either from another login.
+	if consent.Granted && mandatoryConsent(consent.Purpose) {
+		return Consent{}, ErrProviderUnavailable
+	}
+	return repository.recordConsent(ctx, nil, identityID, consent, now)
+}
+
+func (repository *PostgresRepository) RecordTrustedConsent(ctx context.Context, trusted TrustedIdentity, consent Consent, now time.Time) (Consent, error) {
+	if !validSafeIdentifier(trusted.Subject, 128) || !validSafeIdentifier(trusted.Session, 128) || !validSafeIdentifier(trusted.TenantID, 128) || !validCountry(trusted.Country) {
+		return Consent{}, ErrSessionInvalid
+	}
+	return repository.recordConsent(ctx, &trusted, trusted.Subject, consent, now)
+}
+
+func (repository *PostgresRepository) recordConsent(ctx context.Context, trusted *TrustedIdentity, identityID string, consent Consent, now time.Time) (Consent, error) {
+	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Consent{}, fmt.Errorf("begin consent evidence: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	var tenantID string
+	if trusted != nil {
+		tenantID = trusted.TenantID
+	} else if err := transaction.QueryRow(ctx, `SELECT tenant_id FROM identity.identities WHERE id=$1`, identityID).Scan(&tenantID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Consent{}, ErrNotFound
+		}
+		return Consent{}, fmt.Errorf("read consent identity scope: %w", err)
+	}
+	// Source writers use this lock before registration/audience locks. Taking it
+	// before the identity row avoids a reversed row -> source lock dependency.
+	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('commercialgeo:'||$1,0))`, tenantID); err != nil {
+		return Consent{}, fmt.Errorf("lock consent authority: %w", err)
+	}
 	var lockedIdentity string
-	if err := transaction.QueryRow(ctx, `SELECT id FROM identity.identities WHERE id = $1 FOR UPDATE`, identityID).Scan(&lockedIdentity); err != nil {
+	if err := transaction.QueryRow(ctx, `SELECT id FROM identity.identities WHERE id = $1 AND tenant_id=$2 FOR UPDATE`, identityID, tenantID).Scan(&lockedIdentity); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Consent{}, ErrNotFound
 		}
 		return Consent{}, fmt.Errorf("lock consent identity: %w", err)
 	}
+	if err := rejectEffectiveDeletion(ctx, transaction, identityID); err != nil {
+		return Consent{}, err
+	}
+	var databaseNow time.Time
+	if err := transaction.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
+		return Consent{}, fmt.Errorf("read consent clock: %w", err)
+	}
+	now = databaseNow.UTC().Truncate(time.Microsecond)
+	if trusted != nil {
+		account, session, err := loadPrincipalSession(ctx, transaction, trusted.Session)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Consent{}, ErrSessionInvalid
+		}
+		if err != nil {
+			return Consent{}, err
+		}
+		if session.RevokedAt != nil || !now.Before(session.RefreshExpires) {
+			return Consent{}, ErrSessionInvalid
+		}
+		if account.DisabledAt != nil || account.ID != trusted.Subject || session.IdentityID != trusted.Subject || account.TenantID != trusted.TenantID || session.TenantID != trusted.TenantID || session.Country != trusted.Country {
+			return Consent{}, ErrForbidden
+		}
+		if err := rejectEffectiveDeletion(ctx, transaction, account.ID); err != nil {
+			return Consent{}, err
+		}
+		if consent.Granted && mandatoryConsent(consent.Purpose) {
+			if err := ValidatePublishedConsent(ctx, transaction, *trusted, consent.Purpose, consent.PolicyVersion); err != nil {
+				return Consent{}, err
+			}
+		}
+	}
+	consent.RecordedAt = now
 	if err := transaction.QueryRow(ctx, `
 		SELECT COALESCE(MAX(version), 0) + 1
 		FROM identity.consent_evidence
@@ -428,6 +584,11 @@ func (repository *PostgresRepository) RecordConsent(ctx context.Context, identit
 	}
 	if err := insertSecurityEvent(ctx, transaction, "CONSENT_CHANGED", identityID, "", "", string(consent.Purpose), consentOutcome(consent.Granted), now); err != nil {
 		return Consent{}, err
+	}
+	if trusted != nil {
+		if err := rejectEffectiveDeletion(ctx, transaction, identityID); err != nil {
+			return Consent{}, err
+		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return Consent{}, fmt.Errorf("commit consent evidence: %w", err)

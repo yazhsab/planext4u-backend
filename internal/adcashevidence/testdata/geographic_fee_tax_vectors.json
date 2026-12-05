@@ -1,0 +1,58 @@
+{
+  "geography": {
+    "scope": {
+      "tenant_id": "tenant-a",
+      "country_code": "IN",
+      "provider": "ADMOB",
+      "publisher_id": "pub-123",
+      "settlement_account_id": "settlement-alias-a"
+    },
+    "authority_id": "geographic-revenue",
+    "reference": "geo-fee-tax",
+    "basis": "VERIFIED_GEOGRAPHIC_REVENUE",
+    "basis_reference": "independent-india-attribution",
+    "currency": "INR",
+    "original": {
+      "remittance_authority_id": "publisher-remittances",
+      "remittance_reference": "remittance-original",
+      "bank_authority_id": "bank-credits",
+      "bank_movement_reference": "credit-original",
+      "amount_minor": 1000000
+    },
+    "adjustments": [],
+    "net_amount_minor": 1000000,
+    "lines": [
+      {
+        "postal_code": "600001",
+        "amount_minor": 600000
+      },
+      {
+        "postal_code": "600002",
+        "amount_minor": 400000
+      }
+    ],
+    "finalized_at": "2026-11-01T10:00:00.000000111Z",
+    "fee_tax": {
+      "change_id": "change-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "revision": 1,
+      "statement_authority_id": "publisher-remittances",
+      "statement_reference": "fee-tax-statement",
+      "statement_evidence_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "confirmation_authority_id": "bank-credits",
+      "confirmation_reference": "fee-tax-confirmation",
+      "confirmation_evidence_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "accounting_policy_reference": "india-policy-net-cash-v1",
+      "recognition_basis": "NET_SETTLED_CASH",
+      "gross_amount_minor": 1006360,
+      "cash_amount_minor": 1000000,
+      "accounting_amount_minor": 1000000,
+      "fee_expense_minor": 2000,
+      "tax_expense_minor": 360,
+      "tax_receivable_minor": 4000,
+      "statement_finalized_at": "2026-11-01T08:00:00.123456789Z",
+      "confirmed_at": "2026-11-01T09:00:00.987654321Z"
+    }
+  },
+  "geography_sha256": "933a9a4b39a8c35d71820b233523c68295b572c70f70fe336327dedfed914f60",
+  "legacy_without_fee_tax_sha256": "23682beb2f6a6a8ad87449acd9549032f2c9353a60814e311429cd80d5a76b1a"
+}

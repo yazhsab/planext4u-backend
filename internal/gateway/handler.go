@@ -34,17 +34,21 @@ const (
 )
 
 type Config struct {
-	Upstream         *url.URL
-	UpstreamRoutes   map[string]*url.URL
-	UpstreamHandler  http.Handler
-	RequestTimeout   time.Duration
-	MaxRequestBytes  int64
-	PublicPaths      map[string]struct{}
-	AnonymousRoutes  map[string]map[string]struct{}
-	AnonymousLimiter Limiter
-	GuestLimiter     Limiter
-	PrincipalLimiter Limiter
-	Readiness        func(context.Context) error
+	// Runnable gateways require fresh authority; nil remains compatible only
+	// for existing in-process fixtures that explicitly leave the requirement off.
+	SessionAuthority      CurrentSessionAuthority
+	RequireCurrentSession bool
+	Upstream              *url.URL
+	UpstreamRoutes        map[string]*url.URL
+	UpstreamHandler       http.Handler
+	RequestTimeout        time.Duration
+	MaxRequestBytes       int64
+	PublicPaths           map[string]struct{}
+	AnonymousRoutes       map[string]map[string]struct{}
+	AnonymousLimiter      Limiter
+	GuestLimiter          Limiter
+	PrincipalLimiter      Limiter
+	Readiness             func(context.Context) error
 }
 
 func DefaultConfig(upstream *url.URL) Config {
@@ -83,7 +87,7 @@ func NewHandler(config Config, verifier Verifier, logger *slog.Logger) (*Handler
 		config.RequestTimeout <= 0 || config.RequestTimeout > time.Minute ||
 		config.MaxRequestBytes < 1 || config.MaxRequestBytes > 16<<20 ||
 		config.AnonymousLimiter == nil || config.GuestLimiter == nil || config.PrincipalLimiter == nil ||
-		verifier == nil || logger == nil {
+		verifier == nil || logger == nil || config.RequireCurrentSession && config.SessionAuthority == nil {
 		return nil, ErrInvalidConfiguration
 	}
 	if config.Upstream != nil {
@@ -213,9 +217,21 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		if !handler.applyLimit(writer, request, handler.config.PrincipalLimiter, principalRateKey(request, principal)) {
 			return
 		}
+		// Export services independently verify the normal JWT and use the
+		// purpose-specific current-owner Boolean before/after scoped reads. An
+		// account losing an application role must retain owned-history access;
+		// ordinary routes still require the current role intersection below.
+		if !exportDelegationPath(request) {
+			var allowed bool
+			principal, allowed = handler.currentSession(writer, request, principal)
+			if !allowed {
+				return
+			}
+		}
 	}
 
 	request = request.WithContext(context.WithValue(request.Context(), principalContextKey, principal))
+	request = request.WithContext(context.WithValue(request.Context(), exportBearerKey, token))
 	handler.forward(writer, request)
 }
 
@@ -251,7 +267,19 @@ func (handler *Handler) isAnonymousRoute(request *http.Request) bool {
 }
 
 func (handler *Handler) forward(writer http.ResponseWriter, request *http.Request) {
-	requestContext, cancel := context.WithTimeout(request.Context(), handler.config.RequestTimeout)
+	if request.Method == http.MethodGet && request.URL.Path == "/v1/rider/tasks" {
+		// ReverseProxy strips invalid query parameters. Reject them before a
+		// malformed task filter can turn into an unfiltered task list.
+		if _, err := url.ParseQuery(request.URL.RawQuery); err != nil {
+			writeProblem(writer, request, http.StatusUnprocessableEntity, "FULFILLMENT_REQUEST_INVALID", "The fulfillment request is invalid.", false)
+			return
+		}
+	}
+	timeout := handler.config.RequestTimeout
+	if request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/download") && exportDelegationPath(request) {
+		timeout = time.Minute
+	}
+	requestContext, cancel := context.WithTimeout(request.Context(), timeout)
 	defer cancel()
 	request = request.WithContext(requestContext)
 
@@ -375,6 +403,7 @@ func (handler *Handler) rewrite(proxyRequest *httputil.ProxyRequest) {
 	proxyRequest.SetXForwarded()
 	removeTrustedHeaders(proxyRequest.Out.Header)
 	proxyRequest.Out.Header.Del("Authorization")
+	forwardExportBearer(proxyRequest.Out.Header, proxyRequest.In)
 	proxyRequest.Out.Header.Del("Cookie")
 	proxyRequest.Out.Header.Set(correlationIDHeader, correlationID)
 	if principal.Subject != "" {
@@ -427,6 +456,7 @@ func (handler *Handler) prepareTrustedRequest(request *http.Request) {
 	principal, _ := request.Context().Value(principalContextKey).(Principal)
 	removeTrustedHeaders(request.Header)
 	request.Header.Del("Authorization")
+	forwardExportBearer(request.Header, request)
 	request.Header.Del("Cookie")
 	request.Header.Set(correlationIDHeader, correlationIDFromContext(request.Context()))
 	if principal.Subject != "" {
@@ -475,7 +505,9 @@ func (writer *sanitizingResponseWriter) Unwrap() http.ResponseWriter { return wr
 func (handler *Handler) modifyResponse(response *http.Response) error {
 	response.Header.Del("Server")
 	response.Header.Del("X-Powered-By")
-	response.Header.Set(correlationIDHeader, correlationIDFromContext(response.Request.Context()))
+	// ServeHTTP already set the canonical ID. ReverseProxy appends upstream
+	// response headers, so leaving an ID here would create a second value.
+	response.Header.Del(correlationIDHeader)
 	if response.StatusCode < http.StatusBadRequest {
 		return nil
 	}

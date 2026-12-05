@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yazhsab/planext4u-backend/internal/wallet"
 )
 
 type replayRecord struct {
@@ -27,14 +29,18 @@ type createCall struct {
 }
 
 type Service struct {
-	clock     func() time.Time
-	secrets   map[Method][]byte
-	providers map[Method]ProviderInitializer
-	mu        sync.Mutex
-	payments  map[string]Payment
-	requests  map[string]replayRecord
-	events    map[string]eventRecord
-	inflight  map[string]*createCall
+	recoveryCursor        *recoveryCursorCodec
+	cashRefundProvider    ProviderRefunder
+	walletRefundAuthority wallet.DebitRefundAuthority
+	walletRefundReceipts  map[string]walletRefundEvidence
+	clock                 func() time.Time
+	secrets               map[Method][]byte
+	providers             map[Method]ProviderInitializer
+	mu                    sync.Mutex
+	payments              map[string]Payment
+	requests              map[string]replayRecord
+	events                map[string]eventRecord
+	inflight              map[string]*createCall
 }
 
 func NewService(clock func() time.Time, providerSecrets map[Method][]byte) (*Service, error) {
@@ -70,10 +76,17 @@ func (service *Service) Create(scope Scope, idempotencyKey, orderReference strin
 }
 
 func (service *Service) CreateWithPayer(ctx context.Context, scope Scope, idempotencyKey, orderReference string, method Method, amount Money, payer Payer) (Payment, bool, error) {
-	if !validScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !safeID(orderReference) || !validMoney(amount) || !service.supported(scope.Country, method) {
+	return service.createWithPayer(ctx, scope, idempotencyKey, orderReference, method, amount, payer, nil)
+}
+
+func (service *Service) createWithPayer(ctx context.Context, scope Scope, idempotencyKey, orderReference string, method Method, amount Money, payer Payer, expires *time.Time) (Payment, bool, error) {
+	if ctx == nil || !validScope(scope) || !safeID(idempotencyKey) || len(idempotencyKey) < 16 || !safeID(orderReference) || !validMoney(amount) || !service.supported(scope.Country, method) {
 		return Payment{}, false, ErrInvalidRequest
 	}
 	fingerprint := fmt.Sprintf("%s\x00%s\x00%d\x00%s", orderReference, method, amount.AmountMinor, amount.Currency)
+	if expires != nil {
+		fingerprint += "\x00initialization-before:" + expires.Format(time.RFC3339Nano)
+	}
 	requestKey := scopeKey(scope) + "\x00" + idempotencyKey
 	for {
 		service.mu.Lock()
@@ -104,7 +117,17 @@ func (service *Service) CreateWithPayer(ctx context.Context, scope Scope, idempo
 	providerReference := "provider-" + hex.EncodeToString(digest[8:16])
 	var handoff *ClientHandoff
 	var initializeErr error
-	if method == MethodCOD {
+	if expires != nil {
+		if !now.Before(*expires) {
+			initializeErr = ErrInvalidTransition
+		} else {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, expires.Sub(now))
+			defer cancel()
+		}
+	}
+	if initializeErr != nil { // Keep the common in-flight cleanup below.
+	} else if method == MethodCOD {
 		status = StatusAuthorisationPending
 		providerReference = ""
 	} else if method == MethodWallet {
@@ -131,7 +154,7 @@ func (service *Service) CreateWithPayer(ctx context.Context, scope Scope, idempo
 		service.mu.Unlock()
 		return Payment{}, false, initializeErr
 	}
-	value := Payment{ID: id, OrderReference: orderReference, Method: method, Status: status, Amount: amount, ProviderReference: providerReference, ClientHandoff: handoff, AllowedActions: allowedActions(status), CreatedAt: now, UpdatedAt: now, scope: scope, payer: payer}
+	value := Payment{ID: id, OrderReference: orderReference, Method: method, Status: status, Amount: amount, ProviderReference: providerReference, ClientHandoff: handoff, AllowedActions: allowedActions(status), CreatedAt: now, UpdatedAt: now, scope: scope, payer: payer, initializationExpiresAt: expires}
 	service.payments[id] = clonePayment(value)
 	service.requests[requestKey] = replayRecord{fingerprint: fingerprint, value: clonePayment(value)}
 	close(call.done)
@@ -162,6 +185,15 @@ func (service *Service) RetryProvider(ctx context.Context, scope Scope, idempote
 			service.mu.Unlock()
 			return Payment{}, false, ErrInvalidTransition
 		}
+		if value.initializationExpiresAt != nil && !service.clock().UTC().Before(*value.initializationExpiresAt) {
+			value.Status = StatusCancelled
+			value.UpdatedAt = service.clock().UTC()
+			value.AllowedActions = allowedActions(value.Status)
+			service.payments[paymentID] = clonePayment(value)
+			service.requests[requestKey] = replayRecord{fingerprint: paymentID, value: clonePayment(value)}
+			service.mu.Unlock()
+			return value, false, nil
+		}
 		if call, exists := service.inflight[requestKey]; exists {
 			service.mu.Unlock()
 			select {
@@ -176,9 +208,15 @@ func (service *Service) RetryProvider(ctx context.Context, scope Scope, idempote
 
 		digest := sha256.Sum256([]byte(requestKey))
 		retryReference := value.OrderReference + "-" + hex.EncodeToString(digest[:4])
-		session, err := service.providers[value.Method].Initialize(ctx, ProviderInitialization{
+		providerCtx := ctx
+		providerCancel := func() {}
+		if value.initializationExpiresAt != nil {
+			providerCtx, providerCancel = context.WithTimeout(ctx, value.initializationExpiresAt.Sub(service.clock().UTC()))
+		}
+		session, err := service.providers[value.Method].Initialize(providerCtx, ProviderInitialization{
 			PaymentID: value.ID, OrderReference: retryReference, Amount: value.Amount, Payer: value.payer,
 		})
+		providerCancel()
 		if err == nil && !validProviderSession(value.Method, session) {
 			err = ErrProviderResponse
 		}
@@ -255,13 +293,19 @@ func (service *Service) applyProviderEvent(method Method, event ProviderEvent, d
 		return clonePayment(recorded.value), true, nil
 	}
 	value, found := service.payments[event.PaymentID]
+	if method == MethodCOD && (!found || !cashRefundEventMatches(value, event) || event.AllocationID != legacyRefundAllocationID(value.ID) || (value.ProviderRefundReference != "" && value.ProviderRefundReference != event.ProviderRefundReference)) {
+		return Payment{}, false, ErrReconciliation
+	}
 	expectedAmount := value.Amount
 	if (value.Status == StatusRefundRequested || value.Status == StatusRefundSubmitted || value.Status == StatusRefundFailed) && value.RefundAmount != nil {
 		expectedAmount = *value.RefundAmount
 	}
 	providerReferenceMatches := value.ProviderReference == event.ProviderReference
-	if event.ProviderReference == "" && value.Status == StatusRefundSubmitted {
+	if event.ProviderReference == "" && value.RefundAmount != nil && (value.Status == StatusRefundRequested || value.Status == StatusRefundSubmitted || value.Status == StatusRefundFailed) && event.ProviderTransactionReference != "" && event.ProviderTransactionReference == value.ProviderTransactionReference {
 		providerReferenceMatches = true
+	}
+	if method == MethodCOD {
+		providerReferenceMatches = event.ProviderReference == value.OrderReference
 	}
 	transactionReferenceMatches := event.ProviderTransactionReference == "" || value.ProviderTransactionReference == "" || value.ProviderTransactionReference == event.ProviderTransactionReference
 	if !found || value.Method != method || !providerReferenceMatches || !transactionReferenceMatches || expectedAmount.AmountMinor != event.AmountMinor || expectedAmount.Currency != event.Currency {
@@ -273,6 +317,9 @@ func (service *Service) applyProviderEvent(method Method, event ProviderEvent, d
 	value.Status = event.Status
 	if event.ProviderTransactionReference != "" {
 		value.ProviderTransactionReference = event.ProviderTransactionReference
+	}
+	if method == MethodCOD {
+		value.ProviderRefundReference = event.ProviderRefundReference
 	}
 	value.AllowedActions = allowedActions(event.Status)
 	value.UpdatedAt = service.clock().UTC()
@@ -354,6 +401,16 @@ func (service *Service) RequestRefund(scope Scope, paymentID string, amount Mone
 }
 
 func (service *Service) RequestRefundWithProvider(ctx context.Context, scope Scope, paymentID string, amount Money, reason string) (Payment, error) {
+	return service.requestRefund(ctx, scope, paymentID, amount, reason, true)
+}
+
+// RequestRefundOnce never resubmits an external refund after an ambiguous result.
+// A recorded intent, including a failed one, requires provider reconciliation.
+func (service *Service) RequestRefundOnce(ctx context.Context, scope Scope, paymentID string, amount Money, reason string) (Payment, error) {
+	return service.requestRefund(ctx, scope, paymentID, amount, reason, false)
+}
+
+func (service *Service) requestRefund(ctx context.Context, scope Scope, paymentID string, amount Money, reason string, allowRetry bool) (Payment, error) {
 	if !validScope(scope) || !safeID(paymentID) || !validMoney(amount) {
 		return Payment{}, ErrInvalidRequest
 	}
@@ -366,6 +423,13 @@ func (service *Service) RequestRefundWithProvider(ctx context.Context, scope Sco
 	if !exists || value.scope != scope {
 		service.mu.Unlock()
 		return Payment{}, ErrPaymentNotFound
+	}
+	if !allowRetry && value.RefundAmount != nil {
+		service.mu.Unlock()
+		if *value.RefundAmount != amount {
+			return Payment{}, ErrReconciliation
+		}
+		return clonePayment(value), nil
 	}
 	if value.RefundAmount != nil && *value.RefundAmount == amount {
 		switch value.Status {
@@ -382,11 +446,17 @@ func (service *Service) RequestRefundWithProvider(ctx context.Context, scope Sco
 		service.mu.Unlock()
 		return Payment{}, ErrInvalidRequest
 	}
-	provider := service.providers[value.Method]
-	refunder, providerRefund := provider.(ProviderRefunder)
-	if (value.Method == MethodRazorpay || value.Method == MethodPaystack) && !providerRefund {
+	refunder, providerRefund := service.refundProvider(value.Method)
+	if (value.Method == MethodCOD || value.Method == MethodRazorpay || value.Method == MethodPaystack) && !providerRefund {
 		service.mu.Unlock()
 		return Payment{}, ErrProviderUnavailable
+	}
+	if value.Method == MethodCOD {
+		capacity, err := refundablePaymentCapacity(value)
+		if err != nil || amount.AmountMinor > capacity {
+			service.mu.Unlock()
+			return Payment{}, ErrReconciliation
+		}
 	}
 	value.Status = StatusRefundRequested
 	refundAmount := amount
@@ -407,13 +477,16 @@ func (service *Service) RequestRefundWithProvider(ctx context.Context, scope Sco
 		return clonePayment(value), nil
 	}
 	submission, err := refunder.Refund(ctx, ProviderRefundRequest{
-		PaymentID: paymentID, ProviderReference: value.ProviderReference,
+		TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID, AllocationID: legacyRefundAllocationID(paymentID), OrderReference: value.OrderReference, PaymentID: paymentID, ProviderReference: value.ProviderReference,
 		ProviderTransactionReference: value.ProviderTransactionReference,
 		Amount:                       amount, Reason: reason,
 	})
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	latest, exists := service.payments[paymentID]
+	if exists && latest.scope == scope && latest.Status == StatusRefunded && latest.RefundAmount != nil && *latest.RefundAmount == amount {
+		return clonePayment(latest), nil
+	}
 	if !exists || latest.scope != scope || latest.Status != StatusRefundRequested || latest.RefundAmount == nil || *latest.RefundAmount != amount {
 		return Payment{}, ErrReconciliation
 	}
@@ -453,6 +526,9 @@ func (service *Service) MarkCODCollected(scope Scope, paymentID string) (Payment
 		return Payment{}, ErrInvalidTransition
 	}
 	value.Status = StatusCaptured
+	collected := value.Amount
+	cancelled := Money{Currency: value.Amount.Currency}
+	value.CODCollectedAmount, value.CODCancelledAmount = &collected, &cancelled
 	value.AllowedActions = allowedActions(value.Status)
 	value.UpdatedAt = service.clock().UTC()
 	service.payments[paymentID] = value
@@ -502,10 +578,12 @@ func validProviderTransition(current, target Status) bool {
 	case StatusAuthorised:
 		return current == StatusProviderOrderCreated || current == StatusAuthorisationPending
 	case StatusCaptured:
-		return current == StatusProviderOrderCreated || current == StatusAuthorised || current == StatusFailedRetryable
+		return current == StatusCancelled || current == StatusProviderOrderCreated || current == StatusAuthorised || current == StatusFailedRetryable
 	case StatusFailedRetryable, StatusFailedFinal:
 		return current == StatusProviderOrderCreated || current == StatusAuthorisationPending || current == StatusAuthorised
-	case StatusRefunded, StatusRefundFailed:
+	case StatusRefunded:
+		return current == StatusRefundRequested || current == StatusRefundSubmitted || current == StatusRefundFailed
+	case StatusRefundFailed:
 		return current == StatusRefundRequested || current == StatusRefundSubmitted
 	default:
 		return false
@@ -557,6 +635,18 @@ func scopeKey(scope Scope) string {
 	return scope.TenantID + "\x00" + scope.Country + "\x00" + scope.CustomerID
 }
 func clonePayment(value Payment) Payment {
+	if value.initializationExpiresAt != nil {
+		copy := *value.initializationExpiresAt
+		value.initializationExpiresAt = &copy
+	}
+	if value.CODCollectedAmount != nil {
+		copy := *value.CODCollectedAmount
+		value.CODCollectedAmount = &copy
+	}
+	if value.CODCancelledAmount != nil {
+		copy := *value.CODCancelledAmount
+		value.CODCancelledAmount = &copy
+	}
 	value.AllowedActions = append([]string(nil), value.AllowedActions...)
 	if value.RefundAmount != nil {
 		copy := *value.RefundAmount

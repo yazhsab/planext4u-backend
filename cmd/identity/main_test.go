@@ -90,18 +90,36 @@ func TestDatabaseConfigRequiresVerifiedTLSOutsideDevelopment(t *testing.T) {
 	}
 }
 
+func TestStagingFirebaseDoesNotRequireBridgeOrAllowEmulator(t *testing.T) {
+	t.Parallel()
+	values := validIdentityConfig()
+	delete(values, "PROVIDER_BASE_URL")
+	values["APP_ENV"] = "staging"
+	values["JWT_ISSUER"] = "https://identity.staging.example"
+	values["FIREBASE_AUTH_PROJECT_ID"] = "planext4u-staging"
+	values["FIREBASE_AUTH_SERVICE_ACCOUNT_FILE"] = "/run/secrets/firebase-auth"
+	if config, err := loadRuntimeConfig(configLookup(values)); err != nil || config.providerBaseURL != nil {
+		t.Fatalf("staging Firebase without a bridge: %v", err)
+	}
+	values["FIREBASE_AUTH_EMULATOR_HOST"] = "127.0.0.1:9099"
+	if _, err := loadRuntimeConfig(configLookup(values)); err == nil {
+		t.Fatal("staging accepted the Firebase Auth emulator")
+	}
+}
+
 func validIdentityConfig() map[string]string {
 	return map[string]string{
-		"DATABASE_URL_FILE":           "/run/secrets/identity-database-url",
-		"PROVIDER_BASE_URL":           "http://127.0.0.1:18081",
-		"TENANT_ID":                   "c688a212-50fc-4d5c-b370-35a8c1d04f55",
-		"ALLOWED_COUNTRIES":           "IN, GB, IN",
-		"JWT_ISSUER":                  "http://identity.local",
-		"JWT_AUDIENCE":                "planext4u-mobile",
-		"JWT_KEY_ID":                  "identity-2026-01",
-		"JWT_PRIVATE_KEY_FILE":        "/run/secrets/identity-private-key",
-		"REFRESH_HMAC_KEY_FILE":       "/run/secrets/identity-refresh-hmac",
-		"GUEST_SESSION_HMAC_KEY_FILE": "/run/secrets/identity-guest-session-hmac",
+		"DATABASE_URL_FILE":               "/run/secrets/identity-database-url",
+		"PROVIDER_BASE_URL":               "http://127.0.0.1:18081",
+		"TENANT_ID":                       "c688a212-50fc-4d5c-b370-35a8c1d04f55",
+		"ALLOWED_COUNTRIES":               "IN, GB, IN",
+		"JWT_ISSUER":                      "http://identity.local",
+		"JWT_AUDIENCE":                    "planext4u-mobile",
+		"JWT_KEY_ID":                      "identity-2026-01",
+		"JWT_PRIVATE_KEY_FILE":            "/run/secrets/identity-private-key",
+		"REFRESH_HMAC_KEY_FILE":           "/run/secrets/identity-refresh-hmac",
+		"GUEST_SESSION_HMAC_KEY_FILE":     "/run/secrets/identity-guest-session-hmac",
+		"SESSION_AUTHORITY_HMAC_KEY_FILE": "/run/secrets/session-authority-hmac",
 	}
 }
 
@@ -109,5 +127,13 @@ func configLookup(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, exists := values[key]
 		return value, exists
+	}
+}
+
+func TestCurrentSessionAuthorityKeyIsRequired(t *testing.T) {
+	values := validIdentityConfig()
+	delete(values, "SESSION_AUTHORITY_HMAC_KEY_FILE")
+	if _, e := loadRuntimeConfig(configLookup(values)); e == nil {
+		t.Fatal("missing private authority key accepted")
 	}
 }

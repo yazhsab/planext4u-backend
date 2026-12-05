@@ -52,7 +52,15 @@ func (service *PostgresService) Now() time.Time { return service.clock().UTC() }
 
 func (service *PostgresService) Ready(ctx context.Context) error {
 	var ready bool
-	err := service.pool.QueryRow(ctx, `SELECT to_regclass('emergency.requests') IS NOT NULL AND to_regclass('emergency.policies') IS NOT NULL AND to_regclass('emergency.idempotency_records') IS NOT NULL`).Scan(&ready)
+	err := service.pool.QueryRow(ctx, `SELECT to_regclass('emergency.requests') IS NOT NULL AND to_regclass('emergency.policies') IS NOT NULL
+		AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('emergency.idempotency_records')
+			AND attname='resource_id' AND atttypid='uuid'::regtype AND NOT attisdropped)
+		AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('emergency.idempotency_records')
+			AND conname='emergency_retry_reference_present' AND convalidated)
+		AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('emergency.idempotency_records')
+			AND conname='emergency_retry_payload_retired' AND convalidated)
+		AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('emergency.requests')
+			AND conname='emergency_resolved_location_retired' AND convalidated)`).Scan(&ready)
 	if err != nil {
 		return fmt.Errorf("check emergency schema readiness: %w", err)
 	}
@@ -64,12 +72,12 @@ func (service *PostgresService) Ready(ctx context.Context) error {
 
 func (service *PostgresService) Create(actor Actor, key string, input CreateRequest) (Request, bool, error) {
 	category, priority, description := strings.ToUpper(strings.TrimSpace(input.Category)), strings.ToUpper(strings.TrimSpace(input.Priority)), strings.TrimSpace(input.Description)
-	if !postgresEmergencyActor(actor) || (!customer(actor) && !hasRole(actor, "RIDER")) || !validKey(key) || !input.LocationConsent || !map[string]bool{"MEDICAL": true, "SAFETY": true, "FIRE": true, "ACCIDENT": true, "OTHER": true}[category] || !map[string]bool{"HIGH": true, "CRITICAL": true}[priority] || len(description) < 5 || len(description) > 2000 || !validLocation(input.Location) {
+	if !postgresEmergencyActor(actor) || !emergencyRequesterRole(actor) || !validKey(key) || !input.LocationConsent || !map[string]bool{"MEDICAL": true, "SAFETY": true, "FIRE": true, "ACCIDENT": true, "OTHER": true}[category] || !map[string]bool{"HIGH": true, "CRITICAL": true}[priority] || len(description) < 5 || len(description) > 2000 || !validLocation(input.Location) {
 		return Request{}, false, ErrInvalidRequest
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), emergencyOperationTimeout)
 	defer cancel()
-	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Request{}, false, err
 	}
@@ -78,19 +86,20 @@ func (service *PostgresService) Create(actor Actor, key string, input CreateRequ
 		return Request{}, false, err
 	}
 	fingerprint := digest(input)
-	var replay Request
-	if found, err := loadEmergencyReplay(ctx, tx, actor, "create", key, fingerprint, &replay); err != nil {
+	if resourceID, err := loadEmergencyReplay(ctx, tx, actor, "create", key, fingerprint); err != nil {
 		return Request{}, false, err
-	} else if found {
-		return replay, true, nil
+	} else if resourceID != "" {
+		return service.replayRequest(ctx, tx, actor, resourceID, "")
 	}
 	policy, err := loadEmergencyPolicy(ctx, tx, actor.TenantID, actor.Country)
 	if err != nil {
 		return Request{}, false, err
 	}
 	now := service.Now()
-	location := input.Location
-	location.CapturedAt = now
+	location, err := emergencyLocationAt(input.Location, now, policy.locationMaxAge)
+	if err != nil {
+		return Request{}, false, err
+	}
 	id := uuid.NewString()
 	plaintext, _ := json.Marshal(location)
 	ciphertext, err := service.encrypt(plaintext, id+":location")
@@ -98,7 +107,7 @@ func (service *PostgresService) Create(actor Actor, key string, input CreateRequ
 		return Request{}, false, err
 	}
 	value := Request{ID: id, Revision: 1, RequesterID: actor.Subject, Category: category, Description: description, Priority: priority, Status: "OPEN", LocationConsent: true, EscalationLevel: 0, SLADeadline: now.Add(policy.assignmentSLA), CreatedAt: now, UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country, lastLocation: &location, encryptedLocation: ciphertext}
-	_, err = tx.Exec(ctx, `INSERT INTO emergency.requests (id,tenant_id,country,requester_identity_id,revision,category,description,priority,status,location_consent,encrypted_location,location_captured_at,escalation_level,sla_deadline,created_at,updated_at) VALUES ($1,$2,$3,$4,1,$5,$6,$7,'OPEN',true,$8,$9,0,$10,$9,$9)`, id, actor.TenantID, actor.Country, actor.Subject, category, description, priority, ciphertext, now, value.SLADeadline)
+	_, err = tx.Exec(ctx, `INSERT INTO emergency.requests (id,tenant_id,country,requester_identity_id,revision,category,description,priority,status,location_consent,encrypted_location,location_captured_at,escalation_level,sla_deadline,created_at,updated_at) VALUES ($1,$2,$3,$4,1,$5,$6,$7,'OPEN',true,$8,$9,0,$10,$11,$11)`, id, actor.TenantID, actor.Country, actor.Subject, category, description, priority, ciphertext, location.CapturedAt, value.SLADeadline, now)
 	if err != nil {
 		return Request{}, false, mapEmergencyError(err)
 	}
@@ -109,7 +118,7 @@ func (service *PostgresService) Create(actor Actor, key string, input CreateRequ
 	if err != nil {
 		return Request{}, false, err
 	}
-	if err := storeEmergencyReplay(ctx, tx, actor, "create", key, fingerprint, presented, now); err != nil {
+	if err := storeEmergencyReplay(ctx, tx, actor, "create", key, fingerprint, value.ID, now); err != nil {
 		return Request{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -143,7 +152,10 @@ func (service *PostgresService) List(actor Actor) ([]Request, error) {
 	query := emergencyRequestSelect + ` WHERE tenant_id=$1 AND country=$2`
 	args := []any{actor.TenantID, actor.Country}
 	if !responder(actor) && !administrator(actor) {
-		query += ` AND (requester_identity_id=$3 OR assigned_responder_identity_id=$3)`
+		if !emergencyRequesterRole(actor) {
+			return nil, ErrForbidden
+		}
+		query += ` AND requester_identity_id=$3`
 		args = append(args, actor.Subject)
 	}
 	query += ` ORDER BY created_at DESC`
@@ -158,13 +170,21 @@ func (service *PostgresService) List(actor Actor) ([]Request, error) {
 		if err != nil {
 			return nil, err
 		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Release the query connection before presentation loads location policy.
+	rows.Close()
+	for index, value := range values {
 		presented, err := service.presentValue(ctx, service.pool, actor, value)
 		if err != nil {
 			return nil, err
 		}
-		values = append(values, presented)
+		values[index] = presented
 	}
-	return values, rows.Err()
+	return values, nil
 }
 
 func (service *PostgresService) Accept(actor Actor, key, id string) (Request, bool, error) {
@@ -176,7 +196,7 @@ func (service *PostgresService) Accept(actor Actor, key, id string) (Request, bo
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), emergencyOperationTimeout)
 	defer cancel()
-	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Request{}, false, err
 	}
@@ -186,11 +206,10 @@ func (service *PostgresService) Accept(actor Actor, key, id string) (Request, bo
 		return Request{}, false, err
 	}
 	fingerprint := digest(id)
-	var replay Request
-	if found, err := loadEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if resourceID, err := loadEmergencyReplay(ctx, tx, actor, operation, key, fingerprint); err != nil {
 		return Request{}, false, err
-	} else if found {
-		return replay, true, nil
+	} else if resourceID != "" {
+		return service.replayRequest(ctx, tx, actor, resourceID, id)
 	}
 	value, err := loadEmergencyRequest(ctx, tx, actor.TenantID, actor.Country, id, true)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -215,7 +234,7 @@ func (service *PostgresService) Accept(actor Actor, key, id string) (Request, bo
 	if err != nil {
 		return Request{}, false, err
 	}
-	if err := storeEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, presented, now); err != nil {
+	if err := storeEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, value.ID, now); err != nil {
 		return Request{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -242,7 +261,16 @@ func (service *PostgresService) UpdateLocation(actor Actor, id string, input Loc
 	if err != nil {
 		return Request{}, err
 	}
-	if actor.Subject != value.RequesterID && actor.Subject != value.AssignedResponder {
+	if !emergencyParticipant(actor, value) {
+		return Request{}, ErrForbidden
+	}
+	if value.Status == "RESOLVED" {
+		if input.Consent {
+			return Request{}, ErrConflict
+		}
+		return service.presentValue(ctx, tx, actor, value)
+	}
+	if input.Consent && !value.LocationConsent && actor.Subject != value.RequesterID {
 		return Request{}, ErrForbidden
 	}
 	now := service.Now()
@@ -250,14 +278,20 @@ func (service *PostgresService) UpdateLocation(actor Actor, id string, input Loc
 	var ciphertext []byte
 	var capturedAt any
 	if input.Consent {
-		location := input.Location
-		location.CapturedAt = now
-		plaintext, _ := json.Marshal(location)
-		ciphertext, err = service.encrypt(plaintext, id+":location")
+		policy, err := loadEmergencyPolicy(ctx, tx, actor.TenantID, actor.Country)
 		if err != nil {
 			return Request{}, err
 		}
-		capturedAt, value.lastLocation = now, &location
+		location, err := emergencyLocationAt(input.Location, now, policy.locationMaxAge)
+		if err != nil {
+			return Request{}, err
+		}
+		plaintext, _ := json.Marshal(location)
+		encrypted, err := service.encrypt(plaintext, id+":location")
+		if err != nil {
+			return Request{}, err
+		}
+		ciphertext, capturedAt, value.lastLocation = encrypted, location.CapturedAt, &location
 	} else {
 		value.lastLocation = nil
 	}
@@ -293,7 +327,7 @@ func (service *PostgresService) Transition(actor Actor, key, id string, revision
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), emergencyOperationTimeout)
 	defer cancel()
-	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Request{}, false, err
 	}
@@ -303,11 +337,10 @@ func (service *PostgresService) Transition(actor Actor, key, id string, revision
 		return Request{}, false, err
 	}
 	fingerprint := digest(input)
-	var replay Request
-	if found, err := loadEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
+	if resourceID, err := loadEmergencyReplay(ctx, tx, actor, operation, key, fingerprint); err != nil {
 		return Request{}, false, err
-	} else if found {
-		return replay, true, nil
+	} else if resourceID != "" {
+		return service.replayRequest(ctx, tx, actor, resourceID, id)
 	}
 	value, err := loadEmergencyRequest(ctx, tx, actor.TenantID, actor.Country, id, true)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -324,15 +357,15 @@ func (service *PostgresService) Transition(actor Actor, key, id string, revision
 	}
 	now := service.Now()
 	value.Status, value.UpdatedAt, value.Revision = status, now, value.Revision+1
-	var resolvedAt any
-	var encryptedLocation any = value.encryptedLocation
-	var locationCaptured any = value.CurrentLocation
 	if status == "RESOLVED" {
 		value.ResolvedAt, value.lastLocation, value.encryptedLocation = &now, nil, nil
-		resolvedAt, encryptedLocation, locationCaptured = now, nil, nil
+		value.LocationConsent = false
 	}
-	_, err = tx.Exec(ctx, `UPDATE emergency.requests SET status=$2,revision=revision+1,resolved_at=$3,encrypted_location=$4,location_captured_at=CASE WHEN $2='RESOLVED' THEN NULL ELSE location_captured_at END,updated_at=$5 WHERE id=$1`, id, status, resolvedAt, encryptedLocation, now)
-	_ = locationCaptured
+	_, err = tx.Exec(ctx, `UPDATE emergency.requests
+		SET status=$2,revision=revision+1,resolved_at=$3,encrypted_location=$4,
+		    location_captured_at=CASE WHEN $2='RESOLVED' THEN NULL ELSE location_captured_at END,
+		    updated_at=$5,location_consent=$6 WHERE id=$1`,
+		id, status, value.ResolvedAt, value.encryptedLocation, now, value.LocationConsent)
 	if err != nil {
 		return Request{}, false, err
 	}
@@ -343,7 +376,7 @@ func (service *PostgresService) Transition(actor Actor, key, id string, revision
 	if err != nil {
 		return Request{}, false, err
 	}
-	if err := storeEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, presented, now); err != nil {
+	if err := storeEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, value.ID, now); err != nil {
 		return Request{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -359,29 +392,23 @@ func (service *PostgresService) Messages(actor Actor, id string) ([]Message, err
 	ctx, cancel := context.WithTimeout(context.Background(), emergencyOperationTimeout)
 	defer cancel()
 	request, err := loadEmergencyRequest(ctx, service.pool, actor.TenantID, actor.Country, id, false)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !canViewEmergency(actor, request) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !canSeeEmergencyLocation(actor, request) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	rows, err := service.pool.Query(ctx, `SELECT id::text,request_id::text,sender_identity_id::text,body_ciphertext,delivery_status,created_at FROM emergency.communications WHERE tenant_id=$1 AND country=$2 AND request_id=$3 ORDER BY created_at`, actor.TenantID, actor.Country, id)
+	rows, err := service.pool.Query(ctx, emergencyMessageSelect+` WHERE tenant_id=$1 AND country=$2 AND request_id=$3 ORDER BY created_at`, actor.TenantID, actor.Country, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	values := []Message{}
 	for rows.Next() {
-		var value Message
-		var ciphertext []byte
-		if err := rows.Scan(&value.ID, &value.RequestID, &value.SenderID, &ciphertext, &value.Status, &value.CreatedAt); err != nil {
-			return nil, err
-		}
-		plaintext, err := service.decrypt(ciphertext, id+":message:"+value.ID)
+		value, err := service.readEmergencyMessage(rows)
 		if err != nil {
 			return nil, err
 		}
-		value.Body = string(plaintext)
 		values = append(values, value)
 	}
 	return values, rows.Err()
@@ -394,7 +421,7 @@ func (service *PostgresService) SendMessage(actor Actor, key, id string, input M
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), emergencyOperationTimeout)
 	defer cancel()
-	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Message{}, false, err
 	}
@@ -404,12 +431,6 @@ func (service *PostgresService) SendMessage(actor Actor, key, id string, input M
 		return Message{}, false, err
 	}
 	fingerprint := digest(input)
-	var replay Message
-	if found, err := loadEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
-		return Message{}, false, err
-	} else if found {
-		return replay, true, nil
-	}
 	request, err := loadEmergencyRequest(ctx, tx, actor.TenantID, actor.Country, id, true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, false, ErrNotFound
@@ -417,7 +438,21 @@ func (service *PostgresService) SendMessage(actor Actor, key, id string, input M
 	if err != nil {
 		return Message{}, false, err
 	}
-	if request.Status == "RESOLVED" || actor.Subject != request.RequesterID && actor.Subject != request.AssignedResponder {
+	if !emergencyParticipant(actor, request) {
+		return Message{}, false, ErrForbidden
+	}
+	if resourceID, err := loadEmergencyReplay(ctx, tx, actor, operation, key, fingerprint); err != nil {
+		return Message{}, false, err
+	} else if resourceID != "" {
+		message, err := service.readEmergencyMessage(tx.QueryRow(ctx, emergencyMessageSelect+
+			` WHERE tenant_id=$1 AND country=$2 AND request_id=$3 AND id=$4 AND sender_identity_id=$5 FOR SHARE`,
+			actor.TenantID, actor.Country, id, resourceID, actor.Subject))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Message{}, false, ErrNotFound
+		}
+		return message, err == nil, err
+	}
+	if request.Status == "RESOLVED" {
 		return Message{}, false, ErrForbidden
 	}
 	now := service.Now()
@@ -433,7 +468,7 @@ func (service *PostgresService) SendMessage(actor Actor, key, id string, input M
 	if err := insertEmergencyTimeline(ctx, tx, actor, id, "MESSAGE_SENT", map[string]any{"message_id": value.ID}, now); err != nil {
 		return Message{}, false, err
 	}
-	if err := storeEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, value, now); err != nil {
+	if err := storeEmergencyReplay(ctx, tx, actor, operation, key, fingerprint, value.ID, now); err != nil {
 		return Message{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -545,7 +580,7 @@ func scanEmergencyRequest(row emergencyRow) (Request, error) {
 func (service *PostgresService) presentValue(ctx context.Context, query emergencyQuerier, actor Actor, value Request) (Request, error) {
 	value.AllowedActions = []string{"VIEW"}
 	value.CurrentLocation = nil
-	if value.LocationConsent && len(value.encryptedLocation) > 0 && canSeeEmergencyLocation(actor, value) {
+	if value.Status != "RESOLVED" && value.LocationConsent && len(value.encryptedLocation) > 0 && canSeeEmergencyLocation(actor, value) {
 		policy, err := loadEmergencyPolicy(ctx, query, value.tenantID, value.country)
 		if err != nil {
 			return Request{}, err
@@ -558,15 +593,18 @@ func (service *PostgresService) presentValue(ctx context.Context, query emergenc
 		if err := json.Unmarshal(plaintext, &location); err != nil {
 			return Request{}, err
 		}
-		if service.Now().Sub(location.CapturedAt) <= policy.locationMaxAge {
+		if emergencyLocationVisible(location.CapturedAt, service.Now(), policy.locationMaxAge) {
 			value.CurrentLocation = &location
 		}
 	}
-	if actor.Subject == value.RequesterID && value.Status != "RESOLVED" {
+	if emergencyRequester(actor, value) && value.Status != "RESOLVED" {
 		value.AllowedActions = []string{"UPDATE_LOCATION", "REVOKE_LOCATION"}
 	}
-	if actor.Subject == value.AssignedResponder {
-		value.AllowedActions = []string{"UPDATE_LOCATION", "EN_ROUTE", "ON_SCENE", "RESOLVE"}
+	if emergencyAssignedResponder(actor, value) && value.Status != "RESOLVED" {
+		value.AllowedActions = []string{"EN_ROUTE", "ON_SCENE", "RESOLVE"}
+		if value.LocationConsent {
+			value.AllowedActions = append([]string{"UPDATE_LOCATION"}, value.AllowedActions...)
+		}
 	}
 	if responder(actor) && value.Status == "OPEN" {
 		value.AllowedActions = []string{"ACCEPT"}
@@ -576,10 +614,10 @@ func (service *PostgresService) presentValue(ctx context.Context, query emergenc
 }
 
 func canViewEmergency(actor Actor, value Request) bool {
-	return actor.Subject == value.RequesterID || actor.Subject == value.AssignedResponder || responder(actor) || administrator(actor)
+	return emergencyRequester(actor, value) || responder(actor) || administrator(actor)
 }
 func canSeeEmergencyLocation(actor Actor, value Request) bool {
-	return actor.Subject == value.RequesterID || actor.Subject == value.AssignedResponder || administrator(actor)
+	return emergencyParticipant(actor, value) || administrator(actor)
 }
 
 func loadEmergencyPolicy(ctx context.Context, query emergencyQuerier, tenantID, country string) (emergencyPolicy, error) {
@@ -597,36 +635,71 @@ func insertEmergencyTimeline(ctx context.Context, tx pgx.Tx, actor Actor, reques
 }
 
 func emergencyCommandLock(ctx context.Context, tx pgx.Tx, actor Actor, operation, key string) error {
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, actor.TenantID+":"+actor.Subject+":"+operation+":"+key)
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, actor.TenantID+":"+actor.Country+":"+actor.Subject+":"+operation+":"+key)
 	return err
 }
 
-func loadEmergencyReplay(ctx context.Context, query emergencyQuerier, actor Actor, operation, key, fingerprint string, output any) (bool, error) {
-	var stored string
-	var payload []byte
-	err := query.QueryRow(ctx, `SELECT request_fingerprint,response_payload FROM emergency.idempotency_records WHERE tenant_id=$1 AND country=$2 AND subject_id=$3 AND operation=$4 AND idempotency_key=$5`, actor.TenantID, actor.Country, actor.Subject, operation, key).Scan(&stored, &payload)
+// The advisory lock serializes retries before this read. READ COMMITTED
+// observes the preceding writer's committed reference after acquiring it.
+func loadEmergencyReplay(ctx context.Context, query emergencyQuerier, actor Actor, operation, key, fingerprint string) (string, error) {
+	var stored, resourceID string
+	err := query.QueryRow(ctx, `SELECT request_fingerprint,resource_id::text FROM emergency.idempotency_records
+		WHERE tenant_id=$1 AND country=$2 AND subject_id=$3 AND operation=$4 AND idempotency_key=$5`,
+		actor.TenantID, actor.Country, actor.Subject, operation, key).Scan(&stored, &resourceID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if stored != fingerprint {
-		return false, ErrIdempotencyConflict
+		return "", ErrIdempotencyConflict
 	}
-	if err := json.Unmarshal(payload, output); err != nil {
-		return false, err
-	}
-	return true, nil
+	return resourceID, nil
 }
 
-func storeEmergencyReplay(ctx context.Context, tx pgx.Tx, actor Actor, operation, key, fingerprint string, response any, now time.Time) error {
-	payload, err := json.Marshal(response)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO emergency.idempotency_records (tenant_id,country,subject_id,operation,idempotency_key,request_fingerprint,response_payload,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, actor.TenantID, actor.Country, actor.Subject, operation, key, fingerprint, payload, now)
+func storeEmergencyReplay(ctx context.Context, tx pgx.Tx, actor Actor, operation, key, fingerprint, resourceID string, now time.Time) error {
+	_, err := tx.Exec(ctx, `INSERT INTO emergency.idempotency_records
+		(tenant_id,country,subject_id,operation,idempotency_key,request_fingerprint,resource_id,created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, actor.TenantID, actor.Country, actor.Subject, operation, key, fingerprint, resourceID, now)
 	return mapEmergencyError(err)
+}
+
+// Request replays read current owner or assignment authority and the same
+// location presentation policy as an ordinary request read.
+func (service *PostgresService) replayRequest(ctx context.Context, tx pgx.Tx, actor Actor, resourceID, expectedID string) (Request, bool, error) {
+	if expectedID != "" && resourceID != expectedID {
+		return Request{}, false, ErrNotFound
+	}
+	value, err := loadEmergencyRequest(ctx, tx, actor.TenantID, actor.Country, resourceID, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Request{}, false, ErrNotFound
+	}
+	if err != nil {
+		return Request{}, false, err
+	}
+	if (expectedID == "" && !emergencyRequester(actor, value)) ||
+		(expectedID != "" && !emergencyAssignedResponder(actor, value)) {
+		return Request{}, false, ErrForbidden
+	}
+	result, err := service.presentValue(ctx, tx, actor, value)
+	return result, err == nil, err
+}
+
+const emergencyMessageSelect = `SELECT id::text,request_id::text,sender_identity_id::text,body_ciphertext,delivery_status,created_at FROM emergency.communications`
+
+func (service *PostgresService) readEmergencyMessage(row emergencyRow) (Message, error) {
+	var value Message
+	var ciphertext []byte
+	if err := row.Scan(&value.ID, &value.RequestID, &value.SenderID, &ciphertext, &value.Status, &value.CreatedAt); err != nil {
+		return Message{}, err
+	}
+	plaintext, err := service.decrypt(ciphertext, value.RequestID+":message:"+value.ID)
+	if err != nil {
+		return Message{}, err
+	}
+	value.Body = string(plaintext)
+	return value, nil
 }
 
 func (service *PostgresService) encrypt(plaintext []byte, aad string) ([]byte, error) {

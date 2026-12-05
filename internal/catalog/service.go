@@ -6,12 +6,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yazhsab/planext4u-backend/internal/commercialgeo"
 )
 
 var ErrQuestionLimit = fmt.Errorf("question submission limit reached")
@@ -30,6 +33,9 @@ type cachedServiceCollections struct {
 }
 
 type Service struct {
+	discovery              *commercialgeo.Service
+	scopedDiscovery        bool
+	locationRequired       bool
 	repository             Repository
 	clock                  func() time.Time
 	staleTTL               time.Duration
@@ -38,6 +44,7 @@ type Service struct {
 	categoryCache          map[string]cachedCategories
 	serviceCollectionCache map[string]cachedServiceCollections
 	zones                  []Zone
+	geocoder               Geocoder
 }
 
 type Zone struct {
@@ -107,12 +114,35 @@ func (service *Service) Geocode(tenantID, country, query string) ([]GeocodeCandi
 	return result, nil
 }
 
+// UseGeocoder selects the configured provider before the service accepts requests.
+func (service *Service) UseGeocoder(provider Geocoder) error {
+	if provider == nil {
+		return ErrInvalidRequest
+	}
+	service.geocoder = provider
+	return nil
+}
+
+func (service *Service) SearchGeocodes(ctx context.Context, tenantID, country, query string) ([]GeocodeCandidate, error) {
+	if service.geocoder == nil {
+		return service.Geocode(tenantID, country, query)
+	}
+	query = strings.TrimSpace(query)
+	if !safeID(tenantID) || country != "IN" || len(query) < 2 || len(query) > 100 || strings.ContainsAny(query, "\r\n\x00") {
+		return nil, ErrInvalidRequest
+	}
+	return service.geocoder.Search(ctx, query)
+}
+
 func (service *Service) Suggestions(ctx context.Context, tenantID, country, query string) ([]Suggestion, ProjectionStatus, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if len(query) > 100 {
 		return nil, "", ErrInvalidRequest
 	}
-	items, status, _ := service.loadItems(ctx, tenantID, country)
+	items, status, _, err := service.loadItems(ctx, tenantID, country)
+	if err != nil {
+		return nil, "", err
+	}
 	result := []Suggestion{}
 	seen := map[string]bool{}
 	appendSuggestion := func(value Suggestion) {
@@ -175,7 +205,10 @@ func (service *Service) Items(ctx context.Context, tenantID, country, categoryID
 	if limit < 1 || limit > 50 || (categoryID != "" && !safeID(categoryID)) || len(query) > 100 {
 		return Page[Item]{}, ErrInvalidRequest
 	}
-	values, status, generatedAt := service.loadItems(ctx, tenantID, country)
+	values, status, generatedAt, err := service.loadItems(ctx, tenantID, country)
+	if err != nil {
+		return Page[Item]{}, err
+	}
 	values = activeItemPresentations(values, service.clock().UTC())
 	query = strings.ToLower(strings.TrimSpace(query))
 	filtered := make([]Item, 0, len(values))
@@ -204,14 +237,17 @@ func (service *Service) Items(ctx context.Context, tenantID, country, categoryID
 	if hasMore && len(pageValues) > 0 {
 		next = encodeCursor(pageValues[len(pageValues)-1].ID)
 	}
-	return Page[Item]{Items: pageValues, NextCursor: next, HasMore: hasMore, ProjectionStatus: status, GeneratedAt: generatedAt}, nil
+	return Page[Item]{Items: pageValues, NextCursor: next, HasMore: hasMore, ProjectionStatus: status, GeneratedAt: generatedAt, DiscoveryLocationRequired: service.locationRequired}, nil
 }
 
 func (service *Service) Item(ctx context.Context, tenantID, country, itemID string) (Item, ProjectionStatus, error) {
 	if !safeID(itemID) {
 		return Item{}, "", ErrInvalidRequest
 	}
-	items, status, _ := service.loadItems(ctx, tenantID, country)
+	items, status, _, err := service.loadItems(ctx, tenantID, country)
+	if err != nil {
+		return Item{}, "", err
+	}
 	items = activeItemPresentations(items, service.clock().UTC())
 	for _, item := range items {
 		if item.ID == itemID {
@@ -252,7 +288,10 @@ func (service *Service) AskQuestion(ctx context.Context, tenantID, country, subj
 	}
 	digest := sha256.Sum256([]byte(tenantID + "\x00" + subjectID + "\x00" + idempotencyKey))
 	questionID := "question-" + hex.EncodeToString(digest[:12])
-	items, _, _ := service.loadItems(ctx, tenantID, country)
+	items, _, _, err := service.loadItems(ctx, tenantID, country)
+	if err != nil {
+		return Question{}, err
+	}
 	found := false
 	pending := 0
 	for _, item := range items {
@@ -293,23 +332,29 @@ func (service *Service) AskQuestion(ctx context.Context, tenantID, country, subj
 	return created, nil
 }
 
-func (service *Service) loadItems(ctx context.Context, tenantID, country string) ([]Item, ProjectionStatus, time.Time) {
+func (service *Service) loadItems(ctx context.Context, tenantID, country string) ([]Item, ProjectionStatus, time.Time, error) {
 	now := service.clock().UTC()
+	if service.discovery != nil {
+		return nil, "", now, ErrLocationRequired
+	}
 	values, err := service.repository.Items(ctx, tenantID, country)
+	if err != nil && service.scopedDiscovery {
+		return nil, "", now, errors.Join(ErrDiscoveryUnavailable, err)
+	}
 	key := scopeKey(tenantID, country)
 	if err == nil {
 		service.mu.Lock()
 		service.itemCache[key] = cachedItems{values: cloneItems(values), generatedAt: now}
 		service.mu.Unlock()
-		return values, ProjectionFresh, now
+		return values, ProjectionFresh, now, nil
 	}
 	service.mu.RLock()
 	cached, found := service.itemCache[key]
 	service.mu.RUnlock()
 	if !found || now.Sub(cached.generatedAt) > service.staleTTL {
-		return []Item{}, ProjectionDegraded, now
+		return []Item{}, ProjectionDegraded, now, nil
 	}
-	return cloneItems(cached.values), ProjectionStale, cached.generatedAt
+	return cloneItems(cached.values), ProjectionStale, cached.generatedAt, nil
 }
 
 func (service *Service) Home(ctx context.Context, tenantID, country string, postalCodes ...string) (Home, error) {
@@ -325,7 +370,10 @@ func (service *Service) Home(ctx context.Context, tenantID, country string, post
 	if err != nil {
 		return Home{}, err
 	}
-	serviceCollections, serviceStatus, serviceGeneratedAt := service.loadServiceCollections(ctx, tenantID, country, postalCode)
+	serviceCollections, serviceStatus, serviceGeneratedAt, err := service.loadServiceCollections(ctx, tenantID, country, postalCode)
+	if err != nil {
+		return Home{}, err
+	}
 	status := worstStatus(worstStatus(categories.ProjectionStatus, items.ProjectionStatus), serviceStatus)
 	generatedAt := categories.GeneratedAt
 	if items.GeneratedAt.Before(generatedAt) {
@@ -366,15 +414,19 @@ func (service *Service) Home(ctx context.Context, tenantID, country string, post
 	})
 	return Home{
 		Categories: categories.Items, FeaturedItems: items.Items, Recommendations: recommendations, Leaderboard: leaders,
-		HelpShortcuts:      []HelpShortcut{{ID: "orders", Title: "Order help", Route: "/app/orders"}, {ID: "payments", Title: "Payment help", Route: "/app/orders"}, {ID: "browse", Title: "Browse categories", Route: "/app/catalog"}},
-		ServiceCollections: serviceCollections,
-		ProjectionStatus:   status, GeneratedAt: generatedAt,
+		HelpShortcuts:             []HelpShortcut{{ID: "orders", Title: "Order help", Route: "/app/orders"}, {ID: "payments", Title: "Payment help", Route: "/app/orders"}, {ID: "browse", Title: "Browse categories", Route: "/app/catalog"}},
+		ServiceCollections:        serviceCollections,
+		DiscoveryLocationRequired: service.locationRequired,
+		ProjectionStatus:          status, GeneratedAt: generatedAt,
 	}, nil
 }
 
-func (service *Service) loadServiceCollections(ctx context.Context, tenantID, country, postalCode string) (map[string]ServiceCollection, ProjectionStatus, time.Time) {
+func (service *Service) loadServiceCollections(ctx context.Context, tenantID, country, postalCode string) (map[string]ServiceCollection, ProjectionStatus, time.Time, error) {
 	now := service.clock().UTC()
 	values, err := service.repository.ServiceCollections(ctx, tenantID, country, postalCode)
+	if err != nil && service.scopedDiscovery {
+		return nil, "", now, err
+	}
 	key := scopeKey(tenantID, country) + "\x00" + postalCode
 	status, generatedAt := ProjectionFresh, now
 	if err == nil {
@@ -386,7 +438,7 @@ func (service *Service) loadServiceCollections(ctx context.Context, tenantID, co
 		cached, found := service.serviceCollectionCache[key]
 		service.mu.RUnlock()
 		if !found || now.Sub(cached.generatedAt) > service.staleTTL {
-			return map[string]ServiceCollection{}, ProjectionDegraded, now
+			return map[string]ServiceCollection{}, ProjectionDegraded, now, nil
 		}
 		values, status, generatedAt = cached.values, ProjectionStale, cached.generatedAt
 	}
@@ -394,7 +446,7 @@ func (service *Service) loadServiceCollections(ctx context.Context, tenantID, co
 	for _, collection := range cloneServiceCollections(values, now) {
 		result[collection.CollectionID] = collection
 	}
-	return result, status, generatedAt
+	return result, status, generatedAt, nil
 }
 
 func cloneServiceCollections(values []ServiceCollection, now time.Time) []ServiceCollection {

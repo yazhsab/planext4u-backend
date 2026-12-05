@@ -13,6 +13,34 @@ func TestFileSecretsOnlyAcceptsExplicitNonEmptyFileValues(t *testing.T) {
 	}
 }
 
+func TestMediaWorkspaceIsFixedAndOwnedBeforePrivilegeDrop(t *testing.T) {
+	var created, owned string
+	create := func(path string, mode os.FileMode) error {
+		if mode != 0o700 {
+			t.Fatalf("unsafe media workspace mode %o", mode)
+		}
+		created = path
+		return nil
+	}
+	chown := func(path string, uid, gid int) error {
+		if uid != 65532 || gid != 65532 {
+			t.Fatal("workspace not assigned to service identity")
+		}
+		owned = path
+		return nil
+	}
+	if err := prepareMediaWorkspace([]string{"SERVICE_NAME=planext4u-media", "TMPDIR=" + mediaWorkspace}, create, chown); err != nil || created != mediaWorkspace || owned != mediaWorkspace {
+		t.Fatalf("workspace %s %s %v", created, owned, err)
+	}
+	created, owned = "", ""
+	if err := prepareMediaWorkspace([]string{"SERVICE_NAME=planext4u-media", "TMPDIR=/run/planext4u-secrets"}, create, chown); err == nil || created != "" || owned != "" {
+		t.Fatal("arbitrary ownership target accepted")
+	}
+	if err := prepareMediaWorkspace([]string{"SERVICE_NAME=planext4u-transaction", "TMPDIR=/tmp"}, create, chown); err != nil || created != "" || owned != "" {
+		t.Fatal("unrelated service workspace modified")
+	}
+}
+
 func TestRunMaterializesSecretWithRestrictedModeAndExecutesService(t *testing.T) {
 	var target, contents string
 	var mode os.FileMode

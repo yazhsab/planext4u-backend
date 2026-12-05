@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/yazhsab/planext4u-backend/internal/media"
 	"regexp"
 	"sort"
 	"strconv"
@@ -20,27 +21,31 @@ type idempotentResult struct {
 }
 
 type Service struct {
-	clock         func() time.Time
-	configuration Configuration
-	mu            sync.Mutex
-	sequence      int64
-	profiles      map[string]*Profile
-	posts         map[string]*Post
-	shares        map[string]bool
-	comments      map[string]*Comment
-	follows       map[string]*Follow
-	blocked       map[string]bool
-	muted         map[string]bool
-	reports       map[string]*Report
-	idempotency   map[string]idempotentResult
-	mediaJobs     map[string]*MediaJob
-	ephemeral     map[string]*EphemeralContent
-	collections   map[string]*Collection
-	conversations map[string]*Conversation
-	messages      map[string][]DirectMessage
-	presence      map[string]Presence
-	calls         map[string]*CallSession
-	tombstones    map[string]time.Time
+	recipientIdentity     RecipientIdentityAuthority
+	ownerProfileRevisions map[string]int64
+	privateReadResolver   media.PrivateReadResolver
+	mediaValidator        media.ReferenceValidator
+	clock                 func() time.Time
+	configuration         Configuration
+	mu                    sync.Mutex
+	sequence              int64
+	profiles              map[string]*Profile
+	posts                 map[string]*Post
+	shares                map[string]bool
+	comments              map[string]*Comment
+	follows               map[string]*Follow
+	blocked               map[string]bool
+	muted                 map[string]bool
+	reports               map[string]*Report
+	idempotency           map[string]idempotentResult
+	mediaJobs             map[string]*MediaJob
+	ephemeral             map[string]*EphemeralContent
+	collections           map[string]*Collection
+	conversations         map[string]*Conversation
+	messages              map[string][]DirectMessage
+	presence              map[string]Presence
+	calls                 map[string]*CallSession
+	tombstones            map[string]time.Time
 }
 
 func NewService(configuration Configuration, clock func() time.Time) (*Service, error) {
@@ -464,7 +469,7 @@ func (service *Service) Follow(actor Actor, key, profileID string) (Follow, bool
 	return *value, false, nil
 }
 
-func (service *Service) AcceptFollow(actor Actor, key, followerID string) (Follow, bool, error) {
+func (service *Service) acceptFollowExpected(actor Actor, key, followerID, expectedID string) (Follow, bool, error) {
 	if !validCustomer(actor) || !validKey(key) || !safeID(followerID) || followerID == actor.Subject {
 		return Follow{}, false, ErrInvalidRequest
 	}
@@ -472,16 +477,28 @@ func (service *Service) AcceptFollow(actor Actor, key, followerID string) (Follo
 	defer service.mu.Unlock()
 	pair := relationKey(followerID, actor.Subject)
 	value := service.follows[pair]
-	if value == nil || value.Status != "PENDING" || service.isBlockedLocked(actor.Subject, followerID) {
+	if value == nil || value.tenantID != actor.TenantID || value.country != actor.Country || service.isBlockedLocked(actor.Subject, followerID) {
 		return Follow{}, false, ErrNotFound
 	}
+	if expectedID != "" && value.ID != expectedID {
+		return Follow{}, false, ErrConflict
+	}
 	fingerprint := digest(followerID)
+	if expectedID != "" {
+		fingerprint = digest([]string{followerID, expectedID})
+	}
 	scope := idempotencyScope(actor, "accept-follow:"+followerID, key)
 	if previous, exists := service.idempotency[scope]; exists {
 		if previous.fingerprint != fingerprint {
 			return Follow{}, false, ErrIdempotencyConflict
 		}
+		if value.Status != "ACCEPTED" {
+			return Follow{}, false, ErrNotFound
+		}
 		return *value, true, nil
+	}
+	if value.Status != "PENDING" {
+		return Follow{}, false, ErrNotFound
 	}
 	value.Status, value.UpdatedAt = "ACCEPTED", service.clock().UTC()
 	service.incrementFollowCountsLocked(value, 1)
@@ -516,6 +533,11 @@ func (service *Service) SetRelationship(actor Actor, key, profileID, action stri
 		service.blocked[pair] = true
 		service.removeFollowLocked(relationKey(actor.Subject, profileID))
 		service.removeFollowLocked(relationKey(profileID, actor.Subject))
+		for _, conversation := range service.conversations {
+			if conversation.tenantID == actor.TenantID && conversation.country == actor.Country && member(actor.Subject, conversation.ParticipantIDs) && member(profileID, conversation.ParticipantIDs) {
+				conversation.Status, conversation.UpdatedAt = "BLOCKED", service.clock().UTC()
+			}
+		}
 	case "MUTE":
 		service.muted[pair] = true
 	}

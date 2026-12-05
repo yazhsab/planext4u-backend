@@ -41,6 +41,9 @@ func TestPostgresFoodPricingPaymentReplayRestartLifecycleAndIsolation(t *testing
 		"../../migrations/platform/000005_phase4_roles.up.sql",
 		"../../migrations/food/000001_food.up.sql",
 		"../../migrations/food/000002_durable_order_runtime.up.sql",
+		"../../migrations/food/000004_compensation_intents.up.sql",
+		"../../migrations/food/000005_pending_payment.up.sql",
+		"../../migrations/food/000006_place_intents.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -89,6 +92,18 @@ func TestPostgresFoodPricingPaymentReplayRestartLifecycleAndIsolation(t *testing
 		if err != nil {
 			t.Fatalf("restaurant transition %s: %v", transition, err)
 		}
+		if transition == StatusAccepted {
+			if _, _, err := restarted.RestaurantTransition(vendor, "food-vendor-"+string(transition)+"-0001", order.ID, order.Revision, RestaurantTransitionRequest{Status: transition}); !errors.Is(err, ErrIdempotencyConflict) {
+				t.Fatalf("changed revision replayed: %v", err)
+			}
+		}
+	}
+	unassignedRider := Actor{TenantID: foodTenantOne, Country: "IN", Subject: foodDispatchOne, Roles: []string{"RIDER"}}
+	if _, _, err := restarted.DispatchTransition(unassignedRider, "rider-food-transition-deny1", order.ID, order.Revision, StatusRiderAssigned); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("rider bypassed assigned task workflow: %v", err)
+	}
+	if _, err := restarted.Order(unassignedRider, order.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("rider read unrelated food order: %v", err)
 	}
 	dispatch := Actor{TenantID: foodTenantOne, Country: "IN", Subject: foodDispatchOne, Roles: []string{"DISPATCH"}}
 	for _, transition := range []OrderStatus{StatusRiderAssigned, StatusPickedUp, StatusDelivered} {
@@ -162,6 +177,16 @@ func (fake *foodPaymentFake) RequestRefund(_ pay.Scope, id string, _ pay.Money) 
 	value := fake.values[id]
 	value.Status = pay.StatusRefundSubmitted
 	fake.values[id] = value
+	return value, nil
+}
+
+func (fake *foodPaymentFake) Get(_ pay.Scope, id string) (pay.Payment, error) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	value, found := fake.values[id]
+	if !found {
+		return pay.Payment{}, pay.ErrPaymentNotFound
+	}
 	return value, nil
 }
 

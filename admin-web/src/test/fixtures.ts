@@ -12,6 +12,7 @@ export const adminSession: AdminSession = {
     {id: "workspace", label: "Workspace", path: "/", capability: "admin.shell.read"},
     {id: "operations", label: "Operations", path: "/operations", capability: "admin.operations.read"},
     {id: "governance", label: "Governance", path: "/governance", capability: "admin.governance.read"},
+    {id:"franchise",label:"Franchise finance",path:"/franchise",capability:"admin.franchise.manage"},
     {id: "support", label: "Support", path: "/support", capability: "admin.support.manage"},
     {id: "cms", label: "Page builder", path: "/cms", capability: "admin.config.manage"},
     {id: "audit", label: "Audit trail", path: "/audit", capability: "admin.audit.read"},

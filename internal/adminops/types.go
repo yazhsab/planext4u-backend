@@ -76,6 +76,7 @@ const (
 	ActionSettlementApprove   = "APPROVE_PAYOUT"
 	ActionSettlementReconcile = "RECONCILE"
 	ActionSettlementRetry     = "RETRY_PAYOUT"
+	ActionSettlementCancel    = "CANCEL_PAYOUT"
 	ActionFranchiseAssign     = "ASSIGN_TERRITORY"
 	ActionFranchiseSLA        = "UPDATE_SLA"
 	ActionFranchiseCheckIn    = "CHECKIN_OVERRIDE"
@@ -112,12 +113,15 @@ const (
 )
 
 type Principal struct {
-	TenantID        string
-	Country         string
-	SubjectID       string
-	Capabilities    map[string]bool
-	AuthMethods     []string
-	AuthenticatedAt time.Time
+	Roles             []string
+	PolicyPermissions map[string]bool
+	PolicyEvaluated   bool
+	TenantID          string
+	Country           string
+	SubjectID         string
+	Capabilities      map[string]bool
+	AuthMethods       []string
+	AuthenticatedAt   time.Time
 }
 
 type Command struct {

@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -74,8 +75,10 @@ func (service *Service) Experience(scope Scope) (Experience, error) {
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	code := referralCode(scope)
-	service.referralCodes[code] = scope
+	code, err := service.ownedReferralCodeLocked(scope)
+	if err != nil {
+		return Experience{}, err
+	}
 	profile := ReferralProfile{Code: code, SenderPoints: service.rewardPolicy.ReferralSenderPoints, RecipientPoints: service.rewardPolicy.ReferralRecipientPoints, PendingCode: service.pendingReferrals[scopeKey(scope)], Rewarded: service.activatedReferrals[scopeKey(scope)]}
 	if service.program.ReferralBaseURL != "" {
 		profile.ShareURL = strings.TrimRight(service.program.ReferralBaseURL, "/") + "/" + code
@@ -128,7 +131,7 @@ func (service *Service) ApplyReferral(scope Scope, idempotencyKey, code string) 
 	}
 	owner, exists := service.referralCodes[code]
 	key := scopeKey(scope)
-	if !exists || owner == scope || service.pendingReferrals[key] != "" || service.activatedReferrals[key] {
+	if !exists || owner.CustomerID == scope.CustomerID || owner.TenantID != scope.TenantID || owner.Country != scope.Country || service.pendingReferrals[key] != "" || service.activatedReferrals[key] {
 		service.mu.Unlock()
 		return ReferralProfile{}, false, ErrRewardNotEligible
 	}
@@ -205,16 +208,26 @@ func (service *Service) creditLocked(scope Scope, idempotencyKey, category, sour
 }
 
 func (service *Service) Redeem(scope Scope, idempotencyKey, sourceReference string, points int64) (LedgerEntry, bool, error) {
+	return service.redeem(context.Background(), scope, idempotencyKey, sourceReference, points, nil)
+}
+
+func (service *Service) redeem(ctx context.Context, scope Scope, idempotencyKey, sourceReference string, points int64, expiresAt *time.Time) (LedgerEntry, bool, error) {
 	if !validScope(scope) || !validCommand(idempotencyKey, "CHECKOUT_REDEMPTION", sourceReference) || points < 1 {
 		return LedgerEntry{}, false, ErrInvalidRequest
 	}
-	fingerprint := fmt.Sprintf("redeem\x00%s\x00%d", sourceReference, points)
+	fingerprint := redemptionFingerprint(sourceReference, points, expiresAt)
 	service.mu.Lock()
 	defer service.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return LedgerEntry{}, false, err
+	}
 	if entry, replayed, err := service.replayLocked(scope, idempotencyKey, fingerprint); replayed || err != nil {
 		return entry, replayed, err
 	}
 	now := service.clock().UTC()
+	if expiresAt != nil && !now.Before(*expiresAt) {
+		return LedgerEntry{}, false, ErrConsentExpired
+	}
 	service.expireLocked(scope, now)
 	state := service.accountLocked(scope)
 	if state.balance < points {
@@ -385,7 +398,7 @@ func (service *Service) RewardEngagement(scope Scope, idempotencyKey, eventRefer
 	if last, exists := service.rewardLast[cooldownKey]; exists && now.Sub(last) < service.rewardPolicy.Cooldown {
 		return LedgerEntry{}, false, ErrRewardNotEligible
 	}
-	if service.rewardPolicy.DailyDeviceCap > 0 && service.rewardUsage[usageKey]+points > service.rewardPolicy.DailyDeviceCap {
+	if rewardCapExceeded(service.rewardUsage[usageKey], points, service.rewardPolicy.DailyDeviceCap) {
 		return LedgerEntry{}, false, ErrRewardNotEligible
 	}
 	service.rewardUsage[usageKey] += points
@@ -507,11 +520,6 @@ func validProgram(value Program) bool {
 		}
 	}
 	return true
-}
-
-func referralCode(scope Scope) string {
-	digest := sha256.Sum256([]byte(scopeKey(scope)))
-	return "P4U" + strings.ToUpper(hex.EncodeToString(digest[:4]))
 }
 
 func cloneRefillOffer(value RefillOffer) RefillOffer {

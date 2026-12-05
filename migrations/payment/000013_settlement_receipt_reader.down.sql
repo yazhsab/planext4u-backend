@@ -1,0 +1,3 @@
+SET ROLE planext4u_payment_owner;
+REVOKE SELECT ON payment.franchise_payment_receipts,payment.cash_wallet_funding_facts,payment.hosted_initialization_authority FROM planext4u_fulfillment_runtime;
+RESET ROLE;

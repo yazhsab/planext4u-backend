@@ -1,0 +1,10 @@
+SET ROLE planext4u_fulfillment_owner;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM fulfillment.delivery_tasks WHERE shipment_id IS NOT NULL) THEN RAISE EXCEPTION 'shipment delivery tasks must be drained and archived before rollback'; END IF; END $$;
+DROP INDEX fulfillment.fulfillment_shipment_task_idx;
+DROP INDEX fulfillment.fulfillment_shipment_conversation_idx;
+DROP INDEX fulfillment.fulfillment_legacy_conversation_idx;
+ALTER TABLE fulfillment.conversations DROP COLUMN shipment_id;
+ALTER TABLE fulfillment.conversations ADD CONSTRAINT conversations_order_id_key UNIQUE(order_id);
+ALTER TABLE fulfillment.delivery_tasks DROP CONSTRAINT product_shipment_only;
+ALTER TABLE fulfillment.delivery_tasks DROP COLUMN shipment_id;
+RESET ROLE;

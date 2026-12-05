@@ -3,6 +3,9 @@ package food
 import (
 	"errors"
 	"time"
+
+	pay "github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/purchasetender"
 )
 
 var (
@@ -107,26 +110,28 @@ type CartLine struct {
 }
 
 type Cart struct {
-	ID             string     `json:"id"`
-	CustomerID     string     `json:"customer_id"`
-	Restaurant     Restaurant `json:"restaurant"`
-	PostalCode     string     `json:"postal_code"`
-	Revision       int64      `json:"revision"`
-	Lines          []CartLine `json:"lines"`
-	Subtotal       Money      `json:"subtotal"`
-	DeliveryFee    Money      `json:"delivery_fee"`
-	Tax            Money      `json:"tax"`
-	Total          Money      `json:"total"`
-	PricingVersion string     `json:"pricing_version"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	tenantID       string
-	country        string
+	TenderReviewAvailable bool       `json:"tender_review_available,omitempty"`
+	ID                    string     `json:"id"`
+	CustomerID            string     `json:"customer_id"`
+	Restaurant            Restaurant `json:"restaurant"`
+	PostalCode            string     `json:"postal_code"`
+	Revision              int64      `json:"revision"`
+	Lines                 []CartLine `json:"lines"`
+	Subtotal              Money      `json:"subtotal"`
+	DeliveryFee           Money      `json:"delivery_fee"`
+	Tax                   Money      `json:"tax"`
+	Total                 Money      `json:"total"`
+	PricingVersion        string     `json:"pricing_version"`
+	ExpiresAt             time.Time  `json:"expires_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
+	tenantID              string
+	country               string
 }
 
 type OrderStatus string
 
 const (
+	StatusPendingPayment    OrderStatus = "PENDING_PAYMENT"
 	StatusPendingRestaurant OrderStatus = "PENDING_RESTAURANT"
 	StatusAccepted          OrderStatus = "ACCEPTED"
 	StatusPreparing         OrderStatus = "PREPARING"
@@ -140,10 +145,11 @@ const (
 )
 
 type Payment struct {
-	Method      string `json:"method"`
-	Status      string `json:"status"`
-	Reference   string `json:"reference"`
-	RefundState string `json:"refund_state,omitempty"`
+	Method        string             `json:"method"`
+	Status        string             `json:"status"`
+	Reference     string             `json:"reference"`
+	RefundState   string             `json:"refund_state,omitempty"`
+	ClientHandoff *pay.ClientHandoff `json:"client_handoff,omitempty"`
 }
 
 type OrderEvent struct {
@@ -154,34 +160,50 @@ type OrderEvent struct {
 }
 
 type Order struct {
-	ID               string       `json:"id"`
-	CustomerID       string       `json:"customer_id"`
-	RestaurantID     string       `json:"restaurant_id"`
-	Revision         int64        `json:"revision"`
-	Status           OrderStatus  `json:"status"`
-	Lines            []CartLine   `json:"lines"`
-	Subtotal         Money        `json:"subtotal"`
-	DeliveryFee      Money        `json:"delivery_fee"`
-	Tax              Money        `json:"tax"`
-	Total            Money        `json:"total"`
-	Payment          Payment      `json:"payment"`
-	PostalCode       string       `json:"postal_code"`
-	PricingVersion   string       `json:"pricing_version"`
-	AcceptBy         time.Time    `json:"accept_by"`
-	EstimatedReadyAt *time.Time   `json:"estimated_ready_at,omitempty"`
-	RejectionReason  string       `json:"rejection_reason,omitempty"`
-	AllowedActions   []string     `json:"allowed_actions"`
-	Timeline         []OrderEvent `json:"timeline"`
-	CreatedAt        time.Time    `json:"created_at"`
-	UpdatedAt        time.Time    `json:"updated_at"`
+	Tender           *TenderSummary `json:"tender,omitempty"`
+	ID               string         `json:"id"`
+	CustomerID       string         `json:"customer_id"`
+	RestaurantID     string         `json:"restaurant_id"`
+	Revision         int64          `json:"revision"`
+	Status           OrderStatus    `json:"status"`
+	Lines            []CartLine     `json:"lines"`
+	Subtotal         Money          `json:"subtotal"`
+	DeliveryFee      Money          `json:"delivery_fee"`
+	Tax              Money          `json:"tax"`
+	Total            Money          `json:"total"`
+	Payment          Payment        `json:"payment"`
+	PostalCode       string         `json:"postal_code"`
+	PricingVersion   string         `json:"pricing_version"`
+	AcceptBy         time.Time      `json:"accept_by"`
+	EstimatedReadyAt *time.Time     `json:"estimated_ready_at,omitempty"`
+	RejectionReason  string         `json:"rejection_reason,omitempty"`
+	AllowedActions   []string       `json:"allowed_actions"`
+	Timeline         []OrderEvent   `json:"timeline"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
 	tenantID         string
 	country          string
 	walletDebitID    string
+	paymentExpiresAt time.Time
+	tender           *purchasetender.Plan
+	cashProgress     purchasetender.CashProgress
+	tenderExpiresAt  time.Time
+}
+
+type TenderSummary struct {
+	WalletPoints      int64     `json:"wallet_points"`
+	WalletApplied     pay.Money `json:"wallet_applied"`
+	CashWalletApplied pay.Money `json:"cash_wallet_applied"`
+	ExternalDue       pay.Money `json:"external_due"`
 }
 
 type CreateOrderRequest struct {
-	CartID        string `json:"cart_id"`
-	PaymentMethod string `json:"payment_method"`
+	CartID            string `json:"cart_id"`
+	PaymentMethod     string `json:"payment_method"`
+	CartRevision      int64  `json:"cart_revision,omitempty"`
+	WalletPoints      int64  `json:"wallet_points,omitempty"`
+	CashWalletMinor   int64  `json:"cash_wallet_minor,omitempty"`
+	TenderFingerprint string `json:"tender_fingerprint,omitempty"`
 }
 
 type RestaurantTransitionRequest struct {

@@ -31,7 +31,7 @@ func (service *PostgresService) Conversation(actor Actor, orderID string) (Conve
 }
 
 func (service *PostgresService) SendMessage(actor Actor, key, conversationID, body string) (ChatMessage, bool, error) {
-	if !postgresFulfillmentActor(actor) || !hasAnyRole(actor, "CUSTOMER", "RIDER", "RESTAURANT_VENDOR") || !validKey(key) || !fulfillmentIsUUID(conversationID) || len(strings.TrimSpace(body)) == 0 || len(body) > 1000 {
+	if !postgresFulfillmentActor(actor) || !hasAnyRole(actor, "CUSTOMER", "RIDER", "RESTAURANT_VENDOR", "VENDOR") || !validKey(key) || !fulfillmentIsUUID(conversationID) || len(strings.TrimSpace(body)) == 0 || len(body) > 1000 {
 		return ChatMessage{}, false, ErrInvalidRequest
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), fulfillmentOperationTimeout)
@@ -212,8 +212,11 @@ func loadPostgresConversationWhere(ctx context.Context, query fulfillmentQuerier
 	if lock {
 		suffix = " FOR UPDATE"
 	}
+	if column == "order_id" {
+		suffix = " AND shipment_id IS NULL" + suffix
+	}
 	var value Conversation
-	err := query.QueryRow(ctx, `SELECT id::text,order_id::text,participant_identity_ids::text[],expires_at,blocked,tenant_id::text,country FROM fulfillment.conversations WHERE tenant_id=$1 AND country=$2 AND `+column+`=$3`+suffix, tenantID, country, id).Scan(&value.ID, &value.OrderID, &value.ParticipantIDs, &value.ExpiresAt, &value.Blocked, &value.tenantID, &value.country)
+	err := query.QueryRow(ctx, `SELECT id::text,order_id::text,participant_identity_ids::text[],expires_at,blocked,tenant_id::text,country,coalesce(shipment_id::text,'') FROM fulfillment.conversations WHERE tenant_id=$1 AND country=$2 AND `+column+`=$3`+suffix, tenantID, country, id).Scan(&value.ID, &value.OrderID, &value.ParticipantIDs, &value.ExpiresAt, &value.Blocked, &value.tenantID, &value.country, &value.ShipmentID)
 	if err != nil {
 		return Conversation{}, err
 	}

@@ -58,7 +58,7 @@ make identity-schema-local
 APP_ENV=development HTTP_ADDRESS=:8083 \
 DATABASE_URL_FILE=.local/identity/database.url \
 PROVIDER_BASE_URL=http://127.0.0.1:18081 \
-TENANT_ID=c688a212-50fc-4d5c-b370-35a8c1d04f55 ALLOWED_COUNTRIES=IN,GB \
+TENANT_ID=c688a212-50fc-4d5c-b370-35a8c1d04f55 ALLOWED_COUNTRIES=IN \
 JWT_ISSUER=http://identity.local JWT_AUDIENCE=planext4u-mobile \
 JWT_KEY_ID=identity-local-01 JWT_PRIVATE_KEY_FILE=.local/identity/jwt-private.pem \
 REFRESH_HMAC_KEY_FILE=.local/identity/refresh-hmac.key \

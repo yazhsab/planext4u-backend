@@ -1,0 +1,5 @@
+SET ROLE planext4u_configuration_owner;
+DO $$BEGIN IF EXISTS(SELECT 1 FROM configuration.advertising_policy_commands)OR EXISTS(SELECT 1 FROM configuration.advertising_report_batches)OR EXISTS(SELECT 1 FROM configuration.advertising_client_diagnostics)THEN RAISE EXCEPTION 'advertising evidence requires archival before rollback';END IF;END$$;
+DROP TABLE configuration.advertising_client_diagnostics,configuration.advertising_diagnostic_day_budgets,configuration.advertising_report_rows,configuration.advertising_report_imports,configuration.advertising_report_batches,configuration.advertising_proof_refresh_jobs,configuration.advertising_provider_proofs,configuration.advertising_policy_versions,configuration.advertising_placement_policies,configuration.advertising_policy_commands;
+DROP FUNCTION configuration.guard_advertising_policy_mutation(),configuration.advertising_policy_version_matches(),configuration.advertising_evidence_immutable(),configuration.advertising_report_row_matches();
+RESET ROLE;

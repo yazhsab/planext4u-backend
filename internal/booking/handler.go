@@ -10,6 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yazhsab/planext4u-backend/internal/media"
+	"github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/purchasetender"
+	"github.com/yazhsab/planext4u-backend/internal/supplierterms"
+	"github.com/yazhsab/planext4u-backend/internal/wallet"
+	"github.com/yazhsab/planext4u-backend/internal/walletcash"
 )
 
 type Application interface {
@@ -33,19 +40,33 @@ type Application interface {
 	List(Actor) ([]Booking, error)
 }
 
-type Handler struct{ service Application }
+type locatedBooking interface {
+	ServiceLocations(context.Context, Scope, string) (ServiceLocationPage, error)
+	OfferingsAt(context.Context, Scope, string, string, string) ([]Offering, error)
+	OfferingAt(context.Context, Scope, string, string, string) (Offering, error)
+	SlotsAt(context.Context, Scope, string, time.Time, time.Time, string) ([]Slot, error)
+	HoldAt(context.Context, Scope, string, string, string, string) (SlotHold, bool, error)
+}
+
+type Handler struct {
+	service Application
+	located locatedBooking
+}
 
 func NewHandler(service Application) (http.Handler, error) {
 	if service == nil {
 		return nil, ErrInvalidRequest
 	}
-	handler := &Handler{service: service}
+	located, _ := service.(locatedBooking)
+	handler := &Handler{service: service, located: located}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/services", handler.listOfferings)
+	mux.HandleFunc("GET /v1/services/locations", handler.serviceLocations)
 	mux.HandleFunc("GET /v1/services/{service_id}", handler.getOffering)
 	mux.HandleFunc("GET /v1/services/{service_id}/slots", handler.listSlots)
 	mux.HandleFunc("POST /v1/service-slot-holds", handler.hold)
 	mux.HandleFunc("DELETE /v1/service-slot-holds/{hold_id}", handler.releaseHold)
+	mux.HandleFunc("POST /v1/service-slot-holds/{hold_id}/tender-quote", handler.tenderQuote)
 	mux.HandleFunc("GET /v1/service-bookings", handler.listBookings)
 	mux.HandleFunc("POST /v1/service-bookings", handler.createBooking)
 	mux.HandleFunc("GET /v1/service-bookings/{booking_id}", handler.getBooking)
@@ -61,12 +82,60 @@ func NewHandler(service Application) (http.Handler, error) {
 	return mux, nil
 }
 
+func (handler *Handler) serviceLocations(writer http.ResponseWriter, request *http.Request) {
+	scope, ok := customerScope(writer, request)
+	if !ok {
+		return
+	}
+	if handler.located == nil {
+		writeJSON(writer, http.StatusOK, ServiceLocationPage{Items: []ServiceLocation{}})
+		return
+	}
+	page, err := handler.located.ServiceLocations(request.Context(), scope, request.URL.Query().Get("cursor"))
+	if err != nil {
+		handler.problem(writer, request, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, page)
+}
+
+func (handler *Handler) tenderQuote(w http.ResponseWriter, r *http.Request) {
+	scope, ok := customerScope(w, r)
+	if !ok {
+		return
+	}
+	var input purchasetender.QuoteRequest
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	app, ok := handler.service.(interface {
+		TenderQuote(Scope, string, purchasetender.QuoteRequest) (purchasetender.Quote, error)
+	})
+	if !ok {
+		handler.problem(w, r, payment.ErrProviderUnavailable)
+		return
+	}
+	quote, err := app.TenderQuote(scope, r.PathValue("hold_id"), input)
+	if err != nil {
+		handler.problem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, quote)
+}
+
 func (handler *Handler) listOfferings(writer http.ResponseWriter, request *http.Request) {
 	scope, ok := customerScope(writer, request)
 	if !ok {
 		return
 	}
-	values, err := handler.service.Offerings(scope, request.URL.Query().Get("postal_code"), request.URL.Query().Get("category_id"))
+	query := request.URL.Query()
+	var values []Offering
+	var err error
+	if handler.located != nil {
+		values, err = handler.located.OfferingsAt(request.Context(), scope, query.Get("postal_code"), query.Get("category_id"), query.Get("viewer_address_id"))
+	} else {
+		values, err = handler.service.Offerings(scope, query.Get("postal_code"), query.Get("category_id"))
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -79,7 +148,14 @@ func (handler *Handler) getOffering(writer http.ResponseWriter, request *http.Re
 	if !ok {
 		return
 	}
-	value, err := handler.service.Offering(scope, request.PathValue("service_id"), request.URL.Query().Get("postal_code"))
+	query := request.URL.Query()
+	var value Offering
+	var err error
+	if handler.located != nil {
+		value, err = handler.located.OfferingAt(request.Context(), scope, request.PathValue("service_id"), query.Get("postal_code"), query.Get("viewer_address_id"))
+	} else {
+		value, err = handler.service.Offering(scope, request.PathValue("service_id"), query.Get("postal_code"))
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -103,7 +179,12 @@ func (handler *Handler) listSlots(writer http.ResponseWriter, request *http.Requ
 		handler.problem(writer, request, ErrInvalidRequest)
 		return
 	}
-	values, err := handler.service.Slots(scope, request.PathValue("service_id"), from, to)
+	var values []Slot
+	if handler.located != nil {
+		values, err = handler.located.SlotsAt(request.Context(), scope, request.PathValue("service_id"), from, to, request.URL.Query().Get("viewer_address_id"))
+	} else {
+		values, err = handler.service.Slots(scope, request.PathValue("service_id"), from, to)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -117,13 +198,23 @@ func (handler *Handler) hold(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	var input struct {
-		SlotID     string `json:"slot_id"`
-		PostalCode string `json:"postal_code"`
+		SlotID          string `json:"slot_id"`
+		PostalCode      string `json:"postal_code"`
+		ViewerAddressID string `json:"viewer_address_id"`
 	}
 	if !decodeJSON(writer, request, &input) {
 		return
 	}
-	value, replay, err := handler.service.Hold(scope, request.Header.Get("Idempotency-Key"), input.SlotID, input.PostalCode)
+	var value SlotHold
+	var replay bool
+	var err error
+	if handler.located != nil {
+		value, replay, err = handler.located.HoldAt(request.Context(), scope, request.Header.Get("Idempotency-Key"), input.SlotID, input.PostalCode, input.ViewerAddressID)
+	} else if input.ViewerAddressID != "" {
+		err = ErrServiceLocationUnavailable
+	} else {
+		value, replay, err = handler.service.Hold(scope, request.Header.Get("Idempotency-Key"), input.SlotID, input.PostalCode)
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -308,14 +399,43 @@ func (handler *Handler) actorMutation(writer http.ResponseWriter, request *http.
 		handler.problem(writer, request, err)
 		return
 	}
+	if !customerOwns(actor, value) {
+		value.StartOTP = ""
+	}
 	writeBooking(writer, http.StatusOK, value, replay)
 }
 
 func (handler *Handler) problem(writer http.ResponseWriter, request *http.Request, err error) {
 	status, code, message := http.StatusUnprocessableEntity, "BOOKING_REQUEST_INVALID", "The booking request is invalid."
 	switch {
+	case errors.Is(err, ErrCreationPending):
+		status, code, message = http.StatusServiceUnavailable, "BOOKING_CREATION_PENDING", "Booking creation is recovering. Retry this same request without starting another payment."
+	case errors.Is(err, ErrHoldExpired):
+		status, code, message = http.StatusConflict, "BOOKING_HOLD_EXPIRED", "The original appointment authorization expired. No new payment can be started for it."
+	case errors.Is(err, ErrTenderChanged):
+		status, code, message = http.StatusConflict, "BOOKING_TENDER_CHANGED", "The appointment price or payment breakdown changed. Review it again before continuing."
+	case errors.Is(err, purchasetender.ErrPointsCap), errors.Is(err, purchasetender.ErrPointsUnavailable):
+		status, code, message = http.StatusConflict, "BOOKING_POINTS_UNAVAILABLE", "Choose fewer points within this provider's current redemption limit."
+	case errors.Is(err, walletcash.ErrInsufficient), errors.Is(err, wallet.ErrInsufficientBalance):
+		status, code, message = http.StatusConflict, "BOOKING_WALLET_INSUFFICIENT", "The selected wallet balance is no longer available. Review the payment breakdown."
+	case errors.Is(err, walletcash.ErrReview), errors.Is(err, payment.ErrReconciliation):
+		status, code, message = http.StatusConflict, "BOOKING_TENDER_REVIEW_REQUIRED", "This payment needs reconciliation before booking can continue."
+	case errors.Is(err, ErrAddressRequired):
+		status, code, message = http.StatusUnprocessableEntity, "BOOKING_SERVICE_ADDRESS_REQUIRED", "Select a complete saved service address matching this appointment location."
+	case errors.Is(err, ErrServiceLocationUnavailable):
+		status, code, message = http.StatusServiceUnavailable, "BOOKING_SERVICE_LOCATION_UNAVAILABLE", "Service location verification is temporarily unavailable."
+	case errors.Is(err, media.ErrDependency):
+		status, code, message = http.StatusServiceUnavailable, "BOOKING_MEDIA_UNAVAILABLE", "Booking evidence verification is temporarily unavailable."
+	case errors.Is(err, supplierterms.ErrUnavailable), errors.Is(err, supplierterms.ErrInvalid):
+		status, code, message = http.StatusServiceUnavailable, "BOOKING_COMMERCIAL_TERMS_UNAVAILABLE", "This service is temporarily unavailable. No new payment was started."
+	case errors.Is(err, payment.ErrProviderUnavailable):
+		status, code, message = http.StatusServiceUnavailable, "BOOKING_PAYMENT_UNAVAILABLE", "Booking payment compensation is temporarily unavailable."
+	case errors.Is(err, media.ErrNotFound), errors.Is(err, media.ErrConflict), errors.Is(err, media.ErrInvalidRequest):
+		status, code, message = http.StatusUnprocessableEntity, "BOOKING_PRIVATE_EVIDENCE_INVALID", "A ready provider-owned completion photo bound to this booking is required."
 	case errors.Is(err, ErrOfferingNotFound), errors.Is(err, ErrSlotNotFound), errors.Is(err, ErrHoldNotFound), errors.Is(err, ErrBookingNotFound):
 		status, code, message = http.StatusNotFound, "BOOKING_RESOURCE_NOT_FOUND", "The requested service booking resource was not found."
+	case errors.Is(err, ErrPriceChanged):
+		status, code, message = http.StatusConflict, "BOOKING_PRICE_CHANGED", "Service pricing changed. Review the current price and reserve the time again."
 	case errors.Is(err, ErrForbidden):
 		status, code, message = http.StatusForbidden, "BOOKING_ACTION_FORBIDDEN", "This account cannot perform that booking action."
 	case errors.Is(err, ErrSlotUnavailable), errors.Is(err, ErrHoldExpired), errors.Is(err, ErrPolicyDenied), errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrRevisionConflict), errors.Is(err, ErrIdempotencyConflict):

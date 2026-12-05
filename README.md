@@ -23,6 +23,11 @@ The system will use Go for all backend services and workers. The administrator c
 
 ## Current status
 
+The launch scope is **India / IN / INR / Asia/Kolkata**. The local accepted
+runtime and staged implementation are tracked separately in the shared
+workspace's `planext4u-moble/docs/PRODUCTION_COMPLETION_TRACKER.md`. Local tests
+and implemented phases do not establish live-provider or full release acceptance.
+
 Phase 1 architecture, Phase 2 platform foundations, Phase 3 customer commerce
 and Phase 4 supply, food and fulfilment are implemented. Phase 3 includes catalog and
 Q&A, authoritative cart/checkout, Razorpay/Paystack/COD orchestration, orders,
@@ -30,7 +35,7 @@ partial returns/refunds, wallet/referrals/refills/rewards, FCM push delivery and
 the secured administrator operation domains. Phase 4 adds contract-first service
 booking, vendor/KYC and supply operations, restaurant ordering, rider dispatch,
 background-location ingestion, order chat, settlement/payout, field operations
-and their administrator controls. Phase 5 is complete: Socio profiles, feeds,
+and their administrator controls. Phase 5 includes Socio profiles, feeds,
 moderated media, stories/reels, collections, messaging/presence/call signalling;
 KYC-gated Homes and consent-safe classifieds; emergency dispatch, live-location,
 communications, escalation and SLA reporting; and the country-scoped governance
@@ -46,7 +51,7 @@ rollback evidence.
 
 ## Local development
 
-Prerequisite: Go 1.25.14 or newer. The module toolchain directive prevents
+Prerequisite: Go 1.27.3 or newer. The module toolchain directive prevents
 builds with earlier vulnerable Go 1.25 patch releases.
 
 ```sh
@@ -61,6 +66,17 @@ The typed React administrator client lives under `admin-web/`. Run
 `make admin-verify` for strict TypeScript, lint, unit/coverage, production build,
 desktop/mobile Playwright, and accessibility checks. Its browser session is an
 opaque Secure/HttpOnly/SameSite cookie; the browser never stores access tokens.
+
+Account-wide erasure governance uses the selected India scope and current
+managed account-wide permissions. Both requester and independent approver need
+current publishing authority and fresh MFA. India-only sessions do not need a
+foreign-country role. Account preferences are tenant/account records; historical
+holds from any recorded jurisdiction still block erasure. Notification7 and
+Admin14 add explicit India owner contracts and remove ordinary Admin access to
+the historical global execution entry point. Existing receipts and offline
+restore replay remain unchanged. The separate notification-erasure execution
+flag remains off by default, and new code refuses readiness if its owner
+contracts are missing after a partial rollout or rollback.
 
 `make infra-check` validates all Terraform roots with their locked provider
 versions. It requires Terraform 1.13 or newer. `make container-build` builds the

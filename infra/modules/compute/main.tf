@@ -3,6 +3,8 @@ data "aws_caller_identity" "current" {}
 locals {
   tags                   = { Product = "planext4u", Environment = var.environment, ManagedBy = "terraform" }
   additional_secret_arns = distinct(flatten([for values_by_name in values(var.service_secret_arns) : values(values_by_name)]))
+  ses_from               = lookup(lookup(var.service_environment, "notification", {}), "SES_FROM_EMAIL", "")
+  ses_region             = lookup(lookup(var.service_environment, "notification", {}), "SES_REGION", var.region)
 }
 
 resource "aws_kms_key" "logs" {
@@ -98,7 +100,25 @@ resource "aws_iam_role_policy" "task" {
     Version = "2012-10-17"
     Statement = concat(
       [{ Effect = "Allow", Action = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource = "*" }],
-      each.key == "media" ? [{ Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"], Resource = "${var.media_bucket_arn}/*" }] : []
+      each.key == "notification" && local.ses_from != "" ? [{
+        Effect = "Allow"
+        Action = ["ses:SendEmail"]
+        Resource = [for identity in distinct([local.ses_from, element(reverse(split("@", local.ses_from)), 0)]) :
+          "arn:aws:ses:${local.ses_region}:${data.aws_caller_identity.current.account_id}:identity/${identity}"
+        ]
+        Condition = { StringEquals = { "ses:FromAddress" = local.ses_from } }
+      }] : [],
+      each.key == "media" ? [{ Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], Resource = "${var.media_bucket_arn}/*" }] : [],
+      each.key == "media" ? [{ Effect = "Allow", Action = ["s3:ListBucket"], Resource = var.media_bucket_arn }] : [],
+      each.key == "media" ? [{
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = [var.data_kms_key_arn]
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.${var.region}.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = [var.media_bucket_arn, "${var.media_bucket_arn}/*"] }
+        }
+      }] : []
     )
   })
 }
@@ -238,6 +258,10 @@ resource "aws_ecs_task_definition" "service" {
     cpu_architecture        = "X86_64"
   }
   volume { name = "runtime-secrets" }
+  dynamic "volume" {
+    for_each = each.key == "media" ? [1] : []
+    content { name = "media-workspace" }
+  }
   container_definitions = jsonencode([{
     name                   = each.key
     image                  = each.value.image
@@ -258,7 +282,10 @@ resource "aws_ecs_task_definition" "service" {
       },
       { name = "EVENT_BUS_URL", valueFrom = var.event_bus_secret_arn }
     ], [for name, arn in lookup(var.service_secret_arns, each.key, {}) : { name = name, valueFrom = arn }])
-    mountPoints      = [{ sourceVolume = "runtime-secrets", containerPath = "/run/planext4u-secrets", readOnly = false }]
+    mountPoints = concat(
+      [{ sourceVolume = "runtime-secrets", containerPath = "/run/planext4u-secrets", readOnly = false }],
+      each.key == "media" ? [{ sourceVolume = "media-workspace", containerPath = "/var/planext4u-media-work", readOnly = false }] : []
+    )
     logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.service[each.key].name, awslogs-region = var.region, awslogs-stream-prefix = "service", mode = "non-blocking", max-buffer-size = "25m" } }
   }])
   tags = merge(local.tags, { Service = each.key })

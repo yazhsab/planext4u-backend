@@ -18,34 +18,44 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/erasureassessment"
+	"github.com/yazhsab/planext4u-backend/internal/firebaseauth"
 	"github.com/yazhsab/planext4u-backend/internal/identity"
+	"github.com/yazhsab/planext4u-backend/internal/onboardingreward"
 	"github.com/yazhsab/planext4u-backend/internal/platform/logging"
+	"github.com/yazhsab/planext4u-backend/internal/platform/readiness"
+	"github.com/yazhsab/planext4u-backend/internal/sessionauthority"
 )
 
 type runtimeConfig struct {
-	environment         string
-	httpAddress         string
-	databaseURLFile     string
-	providerBaseURL     *url.URL
-	providerTimeout     time.Duration
-	tenantID            string
-	allowedCountries    []string
-	issuer              string
-	audience            string
-	keyID               string
-	privateKeyFile      string
-	refreshHMACKeyFile  string
-	guestHMACKeyFile    string
-	accessTTL           time.Duration
-	sessionTTL          time.Duration
-	guestMaxSkew        time.Duration
-	guestRateWindow     time.Duration
-	guestRateLimit      int
-	shutdownTimeout     time.Duration
-	logLevel            string
-	databaseMaxConns    int32
-	databaseMinConns    int32
-	databaseMaxLifetime time.Duration
+	sessionAuthorityKeyFile     string
+	onboardingRewardKeyringFile string
+	onboardingWalletURLFile     string
+	environment                 string
+	httpAddress                 string
+	databaseURLFile             string
+	providerBaseURL             *url.URL
+	firebaseProjectID           string
+	firebaseAuthCredentials     string
+	providerTimeout             time.Duration
+	tenantID                    string
+	allowedCountries            []string
+	issuer                      string
+	audience                    string
+	keyID                       string
+	privateKeyFile              string
+	refreshHMACKeyFile          string
+	guestHMACKeyFile            string
+	accessTTL                   time.Duration
+	sessionTTL                  time.Duration
+	guestMaxSkew                time.Duration
+	guestRateWindow             time.Duration
+	guestRateLimit              int
+	shutdownTimeout             time.Duration
+	logLevel                    string
+	databaseMaxConns            int32
+	databaseMinConns            int32
+	databaseMaxLifetime         time.Duration
 }
 
 func main() {
@@ -88,6 +98,11 @@ func run() int {
 		logger.Error("load guest-session exchange key", "error", "guest-session exchange key file is unavailable or invalid")
 		return 2
 	}
+	sessionAuthorityKey, err := sessionauthority.ReadKey(config.sessionAuthorityKeyFile)
+	if err != nil {
+		logger.Error("load current session authority key", "error", "protected authority key is unavailable or invalid")
+		return 2
+	}
 	databaseURL, err := readSecretFile(config.databaseURLFile, 4096)
 	if err != nil {
 		logger.Error("load database configuration", "error", "database URL file is unavailable or invalid")
@@ -119,16 +134,38 @@ func run() int {
 		logger.Error("check identity schema", "error", "identity schema is unavailable")
 		return 1
 	}
-	providerVerifier, err := identity.NewHTTPProviderVerifier(identity.HTTPProviderVerifierConfig{
-		BaseURL:          config.providerBaseURL,
-		AllowedProviders: providersForEnvironment(config.environment),
-		Timeout:          config.providerTimeout,
-	})
-	if err != nil {
-		logger.Error("configure identity provider", "error", err)
-		return 2
+	var providerVerifier identity.ProviderVerifier
+	if config.providerBaseURL != nil {
+		bridge, err := identity.NewHTTPProviderVerifier(identity.HTTPProviderVerifierConfig{
+			BaseURL:          config.providerBaseURL,
+			AllowedProviders: providersForEnvironment(config.environment),
+			Timeout:          config.providerTimeout,
+		})
+		if err != nil {
+			logger.Error("configure identity provider", "error", err)
+			return 2
+		}
+		defer bridge.CloseIdleConnections()
+		providerVerifier = bridge
 	}
-	defer providerVerifier.CloseIdleConnections()
+	if config.firebaseProjectID != "" {
+		credentials, err := readSecretFile(config.firebaseAuthCredentials, 64*1024)
+		if err != nil {
+			logger.Error("Firebase Auth credentials are unavailable")
+			return 2
+		}
+		client, err := firebaseauth.NewClient(config.firebaseProjectID, credentials)
+		if err != nil {
+			logger.Error("configure Firebase Auth", "error", err)
+			return 2
+		}
+		verifier, err := identity.NewFirebaseProviderVerifier(client, config.providerTimeout)
+		if err != nil {
+			logger.Error("configure Firebase verifier", "error", err)
+			return 2
+		}
+		providerVerifier = identity.WithFirebaseVerifier(verifier, providerVerifier)
+	}
 	tokenIssuer, err := identity.NewJWTIssuer(identity.JWTIssuerConfig{
 		Issuer:    config.issuer,
 		Audience:  config.audience,
@@ -154,10 +191,42 @@ func run() int {
 		logger.Error("configure identity service", "error", err)
 		return 2
 	}
+	rewards, closeRewards, err := configureOnboardingRewards(startupContext, pool, config)
+	if err != nil {
+		logger.Error("configure registration reward authority", "error", err)
+		return 2
+	}
+	defer closeRewards()
+	consentPolicies, err := onboardingreward.NewPolicyService(pool, time.Now)
+	if err != nil {
+		logger.Error("configure required consent authority", "error", err)
+		return 2
+	}
+	service.SetRequiredConsentValidator(consentPolicies.ValidateRequiredConsent)
+	if rewards != nil {
+		service.SetRewardObserver(func(ctx context.Context, actor identity.TrustedIdentity, onboarding bool) {
+			observeRewardCompletion(ctx, logger, rewards, actor, onboarding)
+		})
+	}
+	exports, err := configureAccountExports(startupContext, pool, config.environment, os.LookupEnv)
+	if err != nil {
+		logger.Error("configure account export", "error", "account export configuration or source authority is unavailable")
+		return 2
+	}
+	defer exports.close()
+	dependencies := []readiness.Check{
+		{Name: "identity schema", Run: repository.Ready},
+		{Name: "required consent", Run: consentPolicies.RequiredConsentReady},
+		{Name: "account exports", Run: exports.Ready},
+	}
+	if rewards != nil {
+		dependencies = append(dependencies, readiness.Check{Name: "registration rewards", Run: rewards.Ready})
+	}
+	dependenciesReady := readiness.New(poolConfig.MaxConns, dependencies)
 	handler, err := identity.NewHandlerWithGuestSessions(service, func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		return repository.Ready(ctx) == nil
+		return dependenciesReady(ctx) == nil
 	}, identity.GuestSessionHTTPConfig{
 		Secret: guestHMACKey, MaxSkew: config.guestMaxSkew,
 		RateLimit: config.guestRateLimit, RateWindow: config.guestRateWindow,
@@ -166,9 +235,45 @@ func run() int {
 		logger.Error("configure identity HTTP handler", "error", err)
 		return 2
 	}
+	var application http.Handler = handler
+	if rewards != nil {
+		rewardHandler, err := onboardingreward.NewHandler(rewards)
+		if err != nil {
+			logger.Error("configure registration reward HTTP handler", "error", err)
+			return 2
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/v1/me/registration-rewards", rewardHandler)
+		mux.Handle("/v1/me/onboarding-rewards", rewardHandler)
+		mux.Handle("/", handler)
+		application = mux
+	}
+	currentSource, err := identity.NewSessionAuthority(repository, config.tenantID, config.allowedCountries)
+	if err != nil {
+		logger.Error("configure current session scope authority")
+		return 2
+	}
+	currentHandler, err := sessionauthority.NewServer(currentSource, sessionAuthorityKey, time.Now)
+	if err != nil {
+		logger.Error("configure private current session authority")
+		return 2
+	}
+	currentMux := http.NewServeMux()
+	currentMux.Handle(sessionauthority.Path, currentHandler)
+	erasureAssessment, err := configureErasureAssessment(startupContext, config, repository, os.LookupEnv)
+	if err != nil {
+		logger.Error("configure identity erasure assessment", "error", err)
+		return 2
+	}
+	if erasureAssessment != nil {
+		currentMux.Handle(erasureassessment.Path, erasureAssessment)
+	}
+	currentMux.Handle("/", application)
+	application = currentMux
+	application = exports.Wrap(application)
 	server := &http.Server{
 		Addr:              config.httpAddress,
-		Handler:           handler,
+		Handler:           application,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -177,6 +282,17 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if exports.jobs != nil {
+		server.WriteTimeout = time.Minute
+		done := make(chan struct{})
+		go func() { defer close(done); accountExportLoop(ctx, logger, exports.jobs) }()
+		defer func() { stop(); <-done }()
+	}
+	if rewards != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); onboardingRecoveryLoop(ctx, logger, rewards) }()
+		defer func() { stop(); <-done }()
+	}
 	errorsChannel := make(chan error, 1)
 	go func() { errorsChannel <- server.ListenAndServe() }()
 	logger.Info("identity service starting", "environment", config.environment, "address", config.httpAddress)
@@ -204,36 +320,53 @@ func run() int {
 
 func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error) {
 	config := runtimeConfig{
-		environment:         valueOrDefault(lookup, "APP_ENV", "development"),
-		httpAddress:         valueOrDefault(lookup, "HTTP_ADDRESS", ":8083"),
-		databaseURLFile:     requiredValue(lookup, "DATABASE_URL_FILE"),
-		providerTimeout:     3 * time.Second,
-		tenantID:            requiredValue(lookup, "TENANT_ID"),
-		allowedCountries:    splitValues(valueOrDefault(lookup, "ALLOWED_COUNTRIES", "IN")),
-		issuer:              requiredValue(lookup, "JWT_ISSUER"),
-		audience:            requiredValue(lookup, "JWT_AUDIENCE"),
-		keyID:               requiredValue(lookup, "JWT_KEY_ID"),
-		privateKeyFile:      requiredValue(lookup, "JWT_PRIVATE_KEY_FILE"),
-		refreshHMACKeyFile:  requiredValue(lookup, "REFRESH_HMAC_KEY_FILE"),
-		guestHMACKeyFile:    requiredValue(lookup, "GUEST_SESSION_HMAC_KEY_FILE"),
-		accessTTL:           10 * time.Minute,
-		sessionTTL:          30 * 24 * time.Hour,
-		guestMaxSkew:        time.Minute,
-		guestRateWindow:     time.Minute,
-		guestRateLimit:      120,
-		shutdownTimeout:     10 * time.Second,
-		logLevel:            valueOrDefault(lookup, "LOG_LEVEL", "info"),
-		databaseMaxConns:    50,
-		databaseMinConns:    5,
-		databaseMaxLifetime: 30 * time.Minute,
+		sessionAuthorityKeyFile:     requiredValue(lookup, "SESSION_AUTHORITY_HMAC_KEY_FILE"),
+		onboardingRewardKeyringFile: requiredValue(lookup, "ONBOARDING_REWARD_KEYRING_FILE"),
+		onboardingWalletURLFile:     requiredValue(lookup, "ONBOARDING_REWARD_WALLET_DATABASE_URL_FILE"),
+		environment:                 valueOrDefault(lookup, "APP_ENV", "development"),
+		httpAddress:                 valueOrDefault(lookup, "HTTP_ADDRESS", ":8083"),
+		databaseURLFile:             requiredValue(lookup, "DATABASE_URL_FILE"),
+		providerTimeout:             3 * time.Second,
+		firebaseProjectID:           requiredValue(lookup, "FIREBASE_AUTH_PROJECT_ID"),
+		firebaseAuthCredentials:     requiredValue(lookup, "FIREBASE_AUTH_SERVICE_ACCOUNT_FILE"),
+		tenantID:                    requiredValue(lookup, "TENANT_ID"),
+		allowedCountries:            splitValues(valueOrDefault(lookup, "ALLOWED_COUNTRIES", "IN")),
+		issuer:                      requiredValue(lookup, "JWT_ISSUER"),
+		audience:                    requiredValue(lookup, "JWT_AUDIENCE"),
+		keyID:                       requiredValue(lookup, "JWT_KEY_ID"),
+		privateKeyFile:              requiredValue(lookup, "JWT_PRIVATE_KEY_FILE"),
+		refreshHMACKeyFile:          requiredValue(lookup, "REFRESH_HMAC_KEY_FILE"),
+		guestHMACKeyFile:            requiredValue(lookup, "GUEST_SESSION_HMAC_KEY_FILE"),
+		accessTTL:                   10 * time.Minute,
+		sessionTTL:                  30 * 24 * time.Hour,
+		guestMaxSkew:                time.Minute,
+		guestRateWindow:             time.Minute,
+		guestRateLimit:              120,
+		shutdownTimeout:             10 * time.Second,
+		logLevel:                    valueOrDefault(lookup, "LOG_LEVEL", "info"),
+		databaseMaxConns:            50,
+		databaseMinConns:            5,
+		databaseMaxLifetime:         30 * time.Minute,
 	}
-	providerURL, err := url.Parse(requiredValue(lookup, "PROVIDER_BASE_URL"))
-	if err != nil || !providerURL.IsAbs() || providerURL.Host == "" ||
-		(providerURL.Scheme != "http" && providerURL.Scheme != "https") ||
-		providerURL.User != nil || providerURL.RawQuery != "" || providerURL.Fragment != "" {
-		return runtimeConfig{}, fmt.Errorf("PROVIDER_BASE_URL must be an absolute HTTP(S) URL without credentials, query, or fragment")
+	if (config.onboardingRewardKeyringFile == "") != (config.onboardingWalletURLFile == "") {
+		return runtimeConfig{}, errors.New("onboarding reward keyring and wallet database credential must be supplied together")
 	}
-	config.providerBaseURL = providerURL
+	if raw := requiredValue(lookup, "PROVIDER_BASE_URL"); raw != "" {
+		providerURL, err := url.Parse(raw)
+		if err != nil || !providerURL.IsAbs() || providerURL.Host == "" ||
+			(providerURL.Scheme != "http" && providerURL.Scheme != "https") ||
+			providerURL.User != nil || providerURL.RawQuery != "" || providerURL.Fragment != "" {
+			return runtimeConfig{}, fmt.Errorf("PROVIDER_BASE_URL must be an absolute HTTP(S) URL without credentials, query, or fragment")
+		}
+		config.providerBaseURL = providerURL
+	}
+	if config.firebaseProjectID != "" || config.firebaseAuthCredentials != "" {
+		if !firebaseauth.ValidProjectID(config.firebaseProjectID) || config.firebaseAuthCredentials == "" || requiredValue(lookup, "FIREBASE_AUTH_EMULATOR_HOST") != "" {
+			return runtimeConfig{}, errors.New("Firebase Auth requires a project and service account with emulator mode disabled")
+		}
+	} else if config.providerBaseURL == nil {
+		return runtimeConfig{}, errors.New("Firebase Auth or an identity provider bridge is required")
+	}
 	durationValues := map[string]*time.Duration{
 		"PROVIDER_TIMEOUT":          &config.providerTimeout,
 		"ACCESS_TTL":                &config.accessTTL,
@@ -274,7 +407,7 @@ func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error
 	if config.environment != "development" && config.environment != "staging" && config.environment != "production" {
 		return runtimeConfig{}, fmt.Errorf("APP_ENV must be development, staging, or production")
 	}
-	if config.environment != "development" && (providerURL.Scheme != "https" || !strings.HasPrefix(config.issuer, "https://")) {
+	if config.environment != "development" && ((config.providerBaseURL != nil && config.providerBaseURL.Scheme != "https") || !strings.HasPrefix(config.issuer, "https://")) {
 		return runtimeConfig{}, fmt.Errorf("provider and issuer must use HTTPS outside development")
 	}
 	for _, country := range config.allowedCountries {
@@ -285,7 +418,7 @@ func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error
 	if _, _, err := net.SplitHostPort(config.httpAddress); err != nil {
 		return runtimeConfig{}, fmt.Errorf("HTTP_ADDRESS must contain a valid host and port")
 	}
-	if config.databaseURLFile == "" || config.tenantID == "" || config.issuer == "" ||
+	if config.sessionAuthorityKeyFile == "" || config.databaseURLFile == "" || config.tenantID == "" || config.issuer == "" ||
 		config.audience == "" || config.keyID == "" || config.privateKeyFile == "" ||
 		config.refreshHMACKeyFile == "" || len(config.allowedCountries) == 0 ||
 		config.guestHMACKeyFile == "" ||

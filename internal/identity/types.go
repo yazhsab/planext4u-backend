@@ -35,7 +35,10 @@ const (
 type ConsentPurpose string
 
 const (
+	ConsentTermsOfService         ConsentPurpose = "TERMS_OF_SERVICE"
+	ConsentPrivacyPolicy          ConsentPurpose = "PRIVACY_POLICY"
 	ConsentAnalytics              ConsentPurpose = "ANALYTICS"
+	ConsentAdvertising            ConsentPurpose = "ADVERTISING"
 	ConsentMarketing              ConsentPurpose = "MARKETING"
 	ConsentLocationServiceability ConsentPurpose = "LOCATION_SERVICEABILITY"
 	ConsentLocationDelivery       ConsentPurpose = "LOCATION_DELIVERY"

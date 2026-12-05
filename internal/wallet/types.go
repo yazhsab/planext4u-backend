@@ -12,6 +12,8 @@ var (
 	ErrAlreadyReversed     = errors.New("wallet entry already reversed")
 	ErrIdempotencyConflict = errors.New("wallet idempotency conflict")
 	ErrRewardNotEligible   = errors.New("wallet reward not eligible")
+	ErrConsentExpired      = errors.New("wallet purchase consent expired")
+	ErrConsentUnavailable  = errors.New("wallet purchase consent authority unavailable")
 )
 
 type Scope struct {

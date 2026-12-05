@@ -1,6 +1,201 @@
 {
   "components": {
     "parameters": {
+      "Category": {
+        "in": "query",
+        "name": "category",
+        "required": false,
+        "schema": {
+          "maxLength": 100,
+          "type": "string"
+        }
+      },
+      "CenterLatitude": {
+        "description": "Optional geo tuple; center_latitude, center_longitude and radius_km must all be supplied. Center and listing predicates use only the same deterministic public coarse grid. No private coordinate or exact distance is exposed.",
+        "in": "query",
+        "name": "center_latitude",
+        "required": false,
+        "schema": {
+          "maximum": 90,
+          "minimum": -90,
+          "type": "number"
+        }
+      },
+      "CenterLongitude": {
+        "description": "Optional geo tuple; center_latitude, center_longitude and radius_km must all be supplied. Center and listing predicates use only the same deterministic public coarse grid. No private coordinate or exact distance is exposed.",
+        "in": "query",
+        "name": "center_longitude",
+        "required": false,
+        "schema": {
+          "maximum": 180,
+          "minimum": -180,
+          "type": "number"
+        }
+      },
+      "ClassifiedAgeMax": {
+        "in": "query",
+        "name": "age_max",
+        "required": false,
+        "schema": {
+          "maximum": 100,
+          "minimum": 18,
+          "type": "integer"
+        }
+      },
+      "ClassifiedAgeMin": {
+        "in": "query",
+        "name": "age_min",
+        "required": false,
+        "schema": {
+          "maximum": 100,
+          "minimum": 18,
+          "type": "integer"
+        }
+      },
+      "ClassifiedEmploymentType": {
+        "in": "query",
+        "name": "employment_type",
+        "required": false,
+        "schema": {
+          "enum": [
+            "FULL_TIME",
+            "PART_TIME",
+            "CONTRACT",
+            "INTERNSHIP"
+          ],
+          "type": "string"
+        }
+      },
+      "ClassifiedGender": {
+        "in": "query",
+        "name": "gender",
+        "required": false,
+        "schema": {
+          "enum": [
+            "NOT_SPECIFIED",
+            "FEMALE",
+            "MALE",
+            "NON_BINARY"
+          ],
+          "type": "string"
+        }
+      },
+      "ClassifiedGeographyId": {
+        "in": "query",
+        "name": "geography_id",
+        "required": false,
+        "schema": {
+          "description": "Exact scoped option ID from /v1/classifieds/geography. Zone IDs use ZONE:NORTH/EAST/WEST/SOUTH; NATIONAL can omit the ID.",
+          "type": "string"
+        }
+      },
+      "ClassifiedGeographyKind": {
+        "in": "query",
+        "name": "geography_kind",
+        "required": false,
+        "schema": {
+          "enum": [
+            "NATIONAL",
+            "ZONE",
+            "STATE",
+            "DISTRICT",
+            "CITY",
+            "NEIGHBORHOOD"
+          ],
+          "type": "string"
+        }
+      },
+      "ClassifiedOptionKind": {
+        "in": "query",
+        "name": "kind",
+        "required": true,
+        "schema": {
+          "enum": [
+            "NATIONAL",
+            "ZONE",
+            "STATE",
+            "DISTRICT",
+            "CITY",
+            "NEIGHBORHOOD"
+          ],
+          "type": "string"
+        }
+      },
+      "ClassifiedOptionParentId": {
+        "in": "query",
+        "name": "parent_id",
+        "required": false,
+        "schema": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "ClassifiedSalaryMaxMinor": {
+        "in": "query",
+        "name": "salary_max_minor",
+        "required": false,
+        "schema": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "ClassifiedSalaryMinMinor": {
+        "in": "query",
+        "name": "salary_min_minor",
+        "required": false,
+        "schema": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "ClassifiedSalaryPeriod": {
+        "in": "query",
+        "name": "salary_period",
+        "required": false,
+        "schema": {
+          "description": "Required when comparing salary amounts; JOBS only.",
+          "enum": [
+            "MONTHLY",
+            "ANNUAL",
+            "HOURLY"
+          ],
+          "type": "string"
+        }
+      },
+      "ClassifiedViewerAddressId": {
+        "description": "An independently verified currently eligible saved address owned by this customer. Required to include or access vendor business listings; omit to browse personal USER listings. Client GPS, distance and arbitrary coordinates cannot grant reach.",
+        "in": "query",
+        "name": "viewer_address_id",
+        "required": false,
+        "schema": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "ClassifiedWorkMode": {
+        "in": "query",
+        "name": "work_mode",
+        "required": false,
+        "schema": {
+          "enum": [
+            "ONSITE",
+            "HYBRID",
+            "REMOTE"
+          ],
+          "type": "string"
+        }
+      },
+      "Cursor": {
+        "in": "query",
+        "name": "cursor",
+        "required": false,
+        "schema": {
+          "maxLength": 512,
+          "type": "string"
+        }
+      },
       "IdempotencyKey": {
         "in": "header",
         "name": "Idempotency-Key",
@@ -19,24 +214,6 @@
           "type": "string"
         }
       },
-      "ListingID": {
-        "in": "path",
-        "name": "listing_id",
-        "required": true,
-        "schema": {
-          "maxLength": 128,
-          "type": "string"
-        }
-      },
-      "Cursor": {
-        "in": "query",
-        "name": "cursor",
-        "required": false,
-        "schema": {
-          "maxLength": 512,
-          "type": "string"
-        }
-      },
       "Limit": {
         "in": "query",
         "name": "limit",
@@ -48,12 +225,12 @@
           "type": "integer"
         }
       },
-      "Query": {
-        "in": "query",
-        "name": "q",
-        "required": false,
+      "ListingID": {
+        "in": "path",
+        "name": "listing_id",
+        "required": true,
         "schema": {
-          "maxLength": 200,
+          "maxLength": 128,
           "type": "string"
         }
       },
@@ -66,31 +243,14 @@
           "type": "string"
         }
       },
-      "Category": {
+      "MaxPrice": {
         "in": "query",
-        "name": "category",
+        "name": "max_price",
         "required": false,
         "schema": {
-          "maxLength": 100,
-          "type": "string"
-        }
-      },
-      "PropertyType": {
-        "in": "query",
-        "name": "property_type",
-        "required": false,
-        "schema": {
-          "enum": ["APARTMENT", "HOUSE", "VILLA", "LAND", "COMMERCIAL"],
-          "type": "string"
-        }
-      },
-      "Purpose": {
-        "in": "query",
-        "name": "purpose",
-        "required": false,
-        "schema": {
-          "enum": ["SALE", "RENT"],
-          "type": "string"
+          "format": "int64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "MinPrice": {
@@ -103,18 +263,103 @@
           "type": "integer"
         }
       },
-      "MaxPrice": {
+      "PropertyType": {
         "in": "query",
-        "name": "max_price",
+        "name": "property_type",
         "required": false,
         "schema": {
-          "format": "int64",
-          "minimum": 0,
-          "type": "integer"
+          "enum": [
+            "APARTMENT",
+            "HOUSE",
+            "VILLA",
+            "LAND",
+            "COMMERCIAL"
+          ],
+          "type": "string"
+        }
+      },
+      "Purpose": {
+        "in": "query",
+        "name": "purpose",
+        "required": false,
+        "schema": {
+          "enum": [
+            "SALE",
+            "RENT"
+          ],
+          "type": "string"
+        }
+      },
+      "Query": {
+        "in": "query",
+        "name": "q",
+        "required": false,
+        "schema": {
+          "maxLength": 200,
+          "type": "string"
+        }
+      },
+      "RadiusKM": {
+        "description": "Optional geo tuple; center_latitude, center_longitude and radius_km must all be supplied. Center and listing predicates use only the same deterministic public coarse grid. No private coordinate or exact distance is exposed.",
+        "in": "query",
+        "name": "radius_km",
+        "required": false,
+        "schema": {
+          "maximum": 200,
+          "minimum": 10,
+          "type": "number"
         }
       }
     },
     "schemas": {
+      "ClassifiedAreaOption": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "zone_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "ClassifiedAreaOptionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ClassifiedAreaOption"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ClassifiedContactDisclosure": {
         "additionalProperties": false,
         "properties": {
@@ -127,182 +372,84 @@
             "type": "string"
           }
         },
-        "required": ["listing_id", "contact"],
+        "required": [
+          "listing_id",
+          "contact"
+        ],
         "type": "object"
       },
-      "ClassifiedListingPage": {
+      "ClassifiedJob": {
         "additionalProperties": false,
+        "description": "Original advertised salary range in listing currency minor units, with an explicit pay period whenever salary is disclosed. Zero/zero is undisclosed. Skills are unique without case differences.",
         "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/PublicClassifiedListing"
-            },
-            "maxItems": 50,
-            "type": "array"
+          "employer": {
+            "maxLength": 120,
+            "minLength": 2,
+            "type": "string"
           },
-          "next_cursor": {
-            "maxLength": 512,
+          "employment_type": {
+            "enum": [
+              "FULL_TIME",
+              "PART_TIME",
+              "CONTRACT",
+              "INTERNSHIP"
+            ],
+            "type": "string"
+          },
+          "minimum_experience_years": {
+            "maximum": 60,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "salary_max_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "salary_min_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "salary_period": {
+            "enum": [
+              "",
+              "UNDISCLOSED",
+              "MONTHLY",
+              "ANNUAL",
+              "HOURLY"
+            ],
+            "type": "string"
+          },
+          "skills": {
+            "items": {
+              "maxLength": 60,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "work_mode": {
+            "enum": [
+              "ONSITE",
+              "HYBRID",
+              "REMOTE"
+            ],
             "type": "string"
           }
         },
-        "required": ["items"],
-        "type": "object"
-      },
-      "CreateClassifiedListingRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "category": {"minLength": 2, "maxLength": 100, "type": "string"},
-          "contact": {"minLength": 8, "maxLength": 64, "type": "string", "x-planext4u-sensitive": true},
-          "description": {"minLength": 8, "maxLength": 5000, "type": "string"},
-          "locality": {"minLength": 2, "maxLength": 200, "type": "string"},
-          "media_asset_ids": {
-            "items": {"maxLength": 128, "type": "string", "x-planext4u-sensitive": true},
-            "maxItems": 10,
-            "type": "array"
-          },
-          "price": {"$ref": "#/components/schemas/Money"},
-          "title": {"minLength": 4, "maxLength": 240, "type": "string"},
-          "whatsapp_enabled": {"type": "boolean"}
-        },
-        "required": ["category", "title", "description", "price", "locality", "media_asset_ids", "contact", "whatsapp_enabled"],
-        "type": "object"
-      },
-      "CreateHomeInquiryRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "message": {"minLength": 3, "maxLength": 1000, "type": "string"}
-        },
-        "required": ["message"],
-        "type": "object"
-      },
-      "CreateHomeListingRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "amenities": {"items": {"maxLength": 100, "type": "string"}, "maxItems": 50, "type": "array"},
-          "area_sq_ft": {"maximum": 1000000, "minimum": 100, "type": "integer"},
-          "bedrooms": {"maximum": 50, "minimum": 0, "type": "integer"},
-          "latitude": {"maximum": 90, "minimum": -90, "type": "number", "x-planext4u-sensitive": true},
-          "locality": {"minLength": 2, "maxLength": 200, "type": "string"},
-          "longitude": {"maximum": 180, "minimum": -180, "type": "number", "x-planext4u-sensitive": true},
-          "media_asset_ids": {
-            "items": {"maxLength": 128, "type": "string", "x-planext4u-sensitive": true},
-            "maxItems": 20,
-            "type": "array"
-          },
-          "price": {"$ref": "#/components/schemas/Money"},
-          "property_type": {"enum": ["APARTMENT", "HOUSE", "VILLA", "LAND", "COMMERCIAL"], "type": "string"},
-          "purpose": {"enum": ["SALE", "RENT"], "type": "string"},
-          "title": {"minLength": 4, "maxLength": 240, "type": "string"}
-        },
-        "required": ["title", "property_type", "purpose", "locality", "latitude", "longitude", "area_sq_ft", "bedrooms", "price", "amenities", "media_asset_ids"],
-        "type": "object"
-      },
-      "HomeListingPage": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {"$ref": "#/components/schemas/PublicHomeListing"},
-            "maxItems": 50,
-            "type": "array"
-          },
-          "next_cursor": {"maxLength": 512, "type": "string"}
-        },
-        "required": ["items"],
-        "type": "object"
-      },
-      "MediaPresentation": {
-        "additionalProperties": false,
-        "properties": {
-          "alt_text": {"minLength": 1, "maxLength": 240, "type": "string"},
-          "content_type": {"enum": ["image/jpeg", "image/png", "image/webp"], "type": "string"},
-          "expires_at": {"anyOf": [{"format": "date-time", "type": "string"}, {"type": "null"}]},
-          "height": {"maximum": 16384, "minimum": 1, "type": "integer"},
-          "url": {"type": "string", "x-planext4u-url-policy": "HTTPS or same-origin path"},
-          "width": {"maximum": 16384, "minimum": 1, "type": "integer"}
-        },
-        "required": ["url", "content_type", "width", "height", "alt_text", "expires_at"],
-        "type": "object"
-      },
-      "PublicClassifiedListing": {
-        "additionalProperties": false,
-        "properties": {
-          "allowed_actions": {"items": {"type": "string"}, "type": "array"},
-          "category": {"type": "string"},
-          "contact_masked": {"type": "string"},
-          "created_at": {"format": "date-time", "type": "string"},
-          "description": {"type": "string"},
-          "expires_at": {"format": "date-time", "type": "string"},
-          "featured_until": {"anyOf": [{"format": "date-time", "type": "string"}, {"type": "null"}]},
-          "id": {"type": "string"},
-          "locality": {"type": "string"},
-          "media": {"items": {"$ref": "#/components/schemas/MediaPresentation"}, "maxItems": 10, "type": "array"},
-          "plan": {"enum": ["STANDARD", "FEATURED"], "type": "string"},
-          "price": {"$ref": "#/components/schemas/Money"},
-          "revision": {"minimum": 1, "type": "integer"},
-          "title": {"type": "string"},
-          "updated_at": {"format": "date-time", "type": "string"},
-          "whatsapp_enabled": {"type": "boolean"}
-        },
-        "required": ["id", "revision", "category", "title", "description", "price", "locality", "media", "plan", "contact_masked", "whatsapp_enabled", "expires_at", "allowed_actions", "created_at", "updated_at"],
-        "type": "object"
-      },
-      "PublicHomeListing": {
-        "additionalProperties": false,
-        "properties": {
-          "allowed_actions": {"items": {"type": "string"}, "type": "array"},
-          "amenities": {"items": {"type": "string"}, "type": "array"},
-          "area_sq_ft": {"type": "integer"},
-          "bedrooms": {"type": "integer"},
-          "created_at": {"format": "date-time", "type": "string"},
-          "estimate": {"$ref": "#/components/schemas/HomeEstimate"},
-          "featured_until": {"anyOf": [{"format": "date-time", "type": "string"}, {"type": "null"}]},
-          "id": {"type": "string"},
-          "kyc_verified": {"type": "boolean"},
-          "locality": {"type": "string"},
-          "media": {"items": {"$ref": "#/components/schemas/MediaPresentation"}, "maxItems": 20, "type": "array"},
-          "plan": {"enum": ["STANDARD", "FEATURED", "PREMIUM"], "type": "string"},
-          "price": {"$ref": "#/components/schemas/Money"},
-          "property_type": {"type": "string"},
-          "purpose": {"enum": ["SALE", "RENT"], "type": "string"},
-          "revision": {"minimum": 1, "type": "integer"},
-          "title": {"type": "string"},
-          "updated_at": {"format": "date-time", "type": "string"}
-        },
-        "required": ["id", "revision", "title", "property_type", "purpose", "locality", "area_sq_ft", "bedrooms", "price", "amenities", "media", "kyc_verified", "plan", "estimate", "allowed_actions", "created_at", "updated_at"],
-        "type": "object"
-      },
-      "ReportClassifiedListingRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "details": {"maxLength": 1000, "type": "string"},
-          "reason": {"minLength": 3, "maxLength": 100, "type": "string"}
-        },
-        "required": ["reason", "details"],
-        "type": "object"
-      },
-      "RevealClassifiedContactRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "channel": {"enum": ["PHONE", "WHATSAPP"], "type": "string"},
-          "consent": {"const": true, "type": "boolean"}
-        },
-        "required": ["channel", "consent"],
-        "type": "object"
-      },
-      "ScheduleHomeVisitRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "scheduled_at": {"format": "date-time", "type": "string"}
-        },
-        "required": ["scheduled_at"],
-        "type": "object"
-      },
-      "UpdateListingPlanRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "plan": {"enum": ["STANDARD", "FEATURED", "PREMIUM"], "type": "string"}
-        },
-        "required": ["plan"],
+        "required": [
+          "employer",
+          "employment_type",
+          "minimum_experience_years",
+          "salary_max_minor",
+          "salary_min_minor",
+          "salary_period",
+          "skills",
+          "work_mode"
+        ],
         "type": "object"
       },
       "ClassifiedListing": {
@@ -346,11 +493,41 @@
               }
             ]
           },
+          "geography_status": {
+            "enum": [
+              "REGISTERED",
+              "UNREGISTERED",
+              "UNAVAILABLE"
+            ],
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
+          "job": {
+            "$ref": "#/components/schemas/ClassifiedJob",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClassifiedJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "locality": {
             "type": "string"
+          },
+          "matrimony": {
+            "$ref": "#/components/schemas/ClassifiedMatrimony",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClassifiedMatrimony"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "media_asset_ids": {
             "items": {
@@ -373,6 +550,25 @@
           "price": {
             "$ref": "#/components/schemas/Money"
           },
+          "publisher_kind": {
+            "description": "Server-derived publication account classification; caller cannot set it.",
+            "enum": [
+              "USER",
+              "VENDOR"
+            ],
+            "type": "string"
+          },
+          "registered_location": {
+            "$ref": "#/components/schemas/ClassifiedLocation",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClassifiedLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "report_count": {
             "type": "integer"
           },
@@ -384,7 +580,8 @@
               "PUBLISHED",
               "PENDING_REVIEW",
               "EXPIRED",
-              "REMOVED"
+              "REMOVED",
+              "WITHDRAWN"
             ],
             "type": "string"
           },
@@ -393,6 +590,10 @@
           },
           "updated_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "vendor_tier": {
+            "description": "Only returned when independently verified vendor discovery is enabled.",
             "type": "string"
           },
           "whatsapp_enabled": {
@@ -421,11 +622,692 @@
         ],
         "type": "object"
       },
-      "HomeEstimate": {
+      "ClassifiedListingPage": {
         "additionalProperties": false,
         "properties": {
-          "amount": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PublicClassifiedListing"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ClassifiedLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_revision": {
+            "type": "integer"
+          },
+          "city_id": {
+            "type": "string"
+          },
+          "city_name": {
+            "type": "string"
+          },
+          "city_revision": {
+            "type": "integer"
+          },
+          "country_id": {
+            "type": "string"
+          },
+          "country_name": {
+            "type": "string"
+          },
+          "district_active": {
+            "type": "boolean"
+          },
+          "district_id": {
+            "type": "string"
+          },
+          "district_name": {
+            "type": "string"
+          },
+          "district_revision": {
+            "type": "integer"
+          },
+          "neighborhood_id": {
+            "type": "string"
+          },
+          "neighborhood_name": {
+            "type": "string"
+          },
+          "neighborhood_revision": {
+            "type": "integer"
+          },
+          "state_id": {
+            "type": "string"
+          },
+          "state_name": {
+            "type": "string"
+          },
+          "state_revision": {
+            "type": "integer"
+          },
+          "zone_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city_id",
+          "city_name",
+          "city_revision",
+          "country_id",
+          "country_name",
+          "district_active",
+          "state_id",
+          "state_name",
+          "state_revision"
+        ],
+        "type": "object"
+      },
+      "ClassifiedMatrimony": {
+        "additionalProperties": false,
+        "description": "Publisher explicitly confirms adult status and permission to publish these public profile details. Contact disclosure requires separate consent and remains encrypted/masked otherwise.",
+        "properties": {
+          "age_years": {
+            "maximum": 100,
+            "minimum": 18,
+            "type": "integer",
+            "x-planext4u-sensitive": true
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 2,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "education": {
+            "maxLength": 160,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "gender": {
+            "enum": [
+              "NOT_SPECIFIED",
+              "FEMALE",
+              "MALE",
+              "NON_BINARY"
+            ],
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "occupation": {
+            "maxLength": 160,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "profile_consent": {
+            "const": true,
+            "type": "boolean"
+          },
+          "profile_for": {
+            "enum": [
+              "SELF",
+              "FAMILY"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "age_years",
+          "display_name",
+          "education",
+          "gender",
+          "occupation",
+          "profile_consent",
+          "profile_for"
+        ],
+        "type": "object"
+      },
+      "ClassifiedViewerLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "address_id": {
+            "type": "string"
+          },
+          "city_id": {
+            "type": "string"
+          },
+          "city_name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "locality": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address_id",
+          "city_id",
+          "city_name",
+          "label",
+          "locality"
+        ],
+        "type": "object"
+      },
+      "ClassifiedViewerLocationPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ClassifiedViewerLocation"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "CreateClassifiedListingRequest": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "category": {
+                  "const": "JOBS"
+                }
+              },
+              "required": [
+                "category"
+              ]
+            },
+            "then": {
+              "required": [
+                "job"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "category": {
+                  "const": "MATRIMONY"
+                }
+              },
+              "required": [
+                "category"
+              ]
+            },
+            "then": {
+              "required": [
+                "matrimony"
+              ]
+            }
+          }
+        ],
+        "description": "Registered geography comes from canonical country/state/city and explicit district/neighborhood authority; locality text never establishes a boundary. Jobs and Matrimony require their dedicated typed profile. Other categories cannot attach those profiles.",
+        "properties": {
+          "category": {
+            "maxLength": 100,
+            "minLength": 2,
+            "type": "string"
+          },
+          "city_id": {
+            "description": "Canonical registered city; required for new production listings with geographic discovery enabled. Edits may retain an existing registered city.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "contact": {
+            "description": "Phone digits with optional formatting. WhatsApp requires an explicit +international country code. External URLs, query strings and dialer commands are rejected.",
+            "maxLength": 32,
+            "minLength": 8,
+            "pattern": "^\\+?[0-9 ().\\-]{8,32}$",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "description": {
+            "maxLength": 5000,
+            "minLength": 8,
+            "type": "string"
+          },
+          "job": {
+            "$ref": "#/components/schemas/ClassifiedJob"
+          },
+          "locality": {
+            "maxLength": 200,
+            "minLength": 2,
+            "type": "string"
+          },
+          "matrimony": {
+            "$ref": "#/components/schemas/ClassifiedMatrimony"
+          },
+          "media_asset_ids": {
+            "items": {
+              "maxLength": 128,
+              "type": "string",
+              "x-planext4u-sensitive": true
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "neighborhood_id": {
+            "description": "Optional active neighborhood registered under this exact city. Empty clears the neighborhood while retaining city registration.",
+            "type": "string"
+          },
+          "price": {
             "$ref": "#/components/schemas/Money"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 4,
+            "type": "string"
+          },
+          "whatsapp_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "category",
+          "title",
+          "description",
+          "price",
+          "locality",
+          "media_asset_ids",
+          "contact",
+          "whatsapp_enabled"
+        ],
+        "type": "object"
+      },
+      "CreateHomeInquiryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "maxLength": 1000,
+            "minLength": 3,
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "CreateHomeListingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "amenities": {
+            "items": {
+              "maxLength": 100,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "area_sq_ft": {
+            "maximum": 1000000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "bedrooms": {
+            "maximum": 50,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "latitude": {
+            "maximum": 90,
+            "minimum": -90,
+            "type": "number",
+            "x-planext4u-sensitive": true
+          },
+          "locality": {
+            "maxLength": 200,
+            "minLength": 2,
+            "type": "string"
+          },
+          "longitude": {
+            "maximum": 180,
+            "minimum": -180,
+            "type": "number",
+            "x-planext4u-sensitive": true
+          },
+          "media_asset_ids": {
+            "items": {
+              "maxLength": 128,
+              "type": "string",
+              "x-planext4u-sensitive": true
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "property_type": {
+            "enum": [
+              "APARTMENT",
+              "HOUSE",
+              "VILLA",
+              "LAND",
+              "COMMERCIAL"
+            ],
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "SALE",
+              "RENT"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 4,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "property_type",
+          "purpose",
+          "locality",
+          "latitude",
+          "longitude",
+          "area_sq_ft",
+          "bedrooms",
+          "price",
+          "amenities",
+          "media_asset_ids"
+        ],
+        "type": "object"
+      },
+      "EditClassifiedListingRequest": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "category": {
+                  "const": "JOBS"
+                }
+              },
+              "required": [
+                "category"
+              ]
+            },
+            "then": {
+              "required": [
+                "job"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "category": {
+                  "const": "MATRIMONY"
+                }
+              },
+              "required": [
+                "category"
+              ]
+            },
+            "then": {
+              "required": [
+                "matrimony"
+              ]
+            }
+          }
+        ],
+        "description": "Registered geography comes from canonical country/state/city and explicit district/neighborhood authority; locality text never establishes a boundary. Jobs and Matrimony require their dedicated typed profile. Other categories cannot attach those profiles.",
+        "properties": {
+          "category": {
+            "maxLength": 100,
+            "minLength": 2,
+            "type": "string"
+          },
+          "city_id": {
+            "description": "Canonical registered city; required for new production listings with geographic discovery enabled. Edits may retain an existing registered city.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "contact": {
+            "description": "Empty or omitted preserves encrypted contact. Otherwise use phone digits with optional formatting; WhatsApp requires +international country code.",
+            "maxLength": 32,
+            "pattern": "^$|^\\+?[0-9 ().\\-]{8,32}$",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 5000,
+            "minLength": 8,
+            "type": "string"
+          },
+          "job": {
+            "$ref": "#/components/schemas/ClassifiedJob"
+          },
+          "locality": {
+            "maxLength": 200,
+            "minLength": 2,
+            "type": "string"
+          },
+          "matrimony": {
+            "$ref": "#/components/schemas/ClassifiedMatrimony"
+          },
+          "media_asset_ids": {
+            "items": {
+              "maxLength": 128,
+              "type": "string",
+              "x-planext4u-sensitive": true
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "neighborhood_id": {
+            "description": "Optional active neighborhood registered under this exact city. Empty clears the neighborhood while retaining city registration.",
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 4,
+            "type": "string"
+          },
+          "whatsapp_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "category",
+          "title",
+          "description",
+          "price",
+          "locality",
+          "media_asset_ids",
+          "whatsapp_enabled"
+        ],
+        "type": "object"
+      },
+      "EditHomeListingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "amenities": {
+            "items": {
+              "maxLength": 100,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "area_sq_ft": {
+            "maximum": 1000000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "bedrooms": {
+            "maximum": 50,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "latitude": {
+            "maximum": 90,
+            "minimum": -90,
+            "type": "number",
+            "x-planext4u-sensitive": true
+          },
+          "locality": {
+            "maxLength": 200,
+            "minLength": 2,
+            "type": "string"
+          },
+          "longitude": {
+            "maximum": 180,
+            "minimum": -180,
+            "type": "number",
+            "x-planext4u-sensitive": true
+          },
+          "media_asset_ids": {
+            "items": {
+              "maxLength": 128,
+              "type": "string",
+              "x-planext4u-sensitive": true
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "property_type": {
+            "enum": [
+              "APARTMENT",
+              "HOUSE",
+              "VILLA",
+              "LAND",
+              "COMMERCIAL"
+            ],
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "SALE",
+              "RENT"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 4,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "property_type",
+          "purpose",
+          "locality",
+          "latitude",
+          "longitude",
+          "area_sq_ft",
+          "bedrooms",
+          "price",
+          "amenities",
+          "media_asset_ids"
+        ],
+        "type": "object"
+      },
+      "HomeApproximateLocation": {
+        "additionalProperties": false,
+        "description": "Deterministic coarse grid cell center; never the private property coordinates. Precision is a conservative area bound, not a surveyed address.",
+        "properties": {
+          "center_latitude": {
+            "maximum": 90,
+            "minimum": -90,
+            "type": "number"
+          },
+          "center_longitude": {
+            "maximum": 180,
+            "minimum": -180,
+            "type": "number"
+          },
+          "precision_meters": {
+            "enum": [
+              8000
+            ],
+            "type": "integer"
+          }
+        },
+        "required": [
+          "center_latitude",
+          "center_longitude",
+          "precision_meters"
+        ],
+        "type": "object"
+      },
+      "HomeEstimate": {
+        "additionalProperties": false,
+        "description": "Production market estimates require scoped provider evidence, independent of seller asking price, at least five comparable samples, ordered positive range and at most 24-hour recency/TTL. UNAVAILABLE omits price fields; SYNTHETIC is fixture-only and never a production market claim.",
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "type": "string"
+          },
+          "availability": {
+            "enum": [
+              "AVAILABLE",
+              "UNAVAILABLE",
+              "SYNTHETIC"
+            ],
+            "type": "string"
+          },
+          "confidence": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "type": "string"
           },
           "factors": {
             "additionalProperties": {
@@ -437,8 +1319,48 @@
             "format": "date-time",
             "type": "string"
           },
+          "lower_bound": {
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "price_per_area": {
-            "$ref": "#/components/schemas/Money"
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_count": {
+            "minimum": 5,
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "type": "string"
+          },
+          "upper_bound": {
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "version": {
             "type": "string"
@@ -449,7 +1371,30 @@
           "amount",
           "price_per_area",
           "factors",
-          "generated_at"
+          "generated_at",
+          "availability",
+          "source"
+        ],
+        "type": "object"
+      },
+      "HomeInquiryPage": {
+        "additionalProperties": false,
+        "description": "Authenticated owner/party-only page. Cursor is bound to tenant, country, identity and resource kind.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Inquiry"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -468,6 +1413,17 @@
             },
             "type": "array"
           },
+          "approximate_location": {
+            "$ref": "#/components/schemas/HomeApproximateLocation",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomeApproximateLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "area_sq_ft": {
             "type": "integer"
           },
@@ -479,7 +1435,16 @@
             "type": "string"
           },
           "estimate": {
-            "$ref": "#/components/schemas/HomeEstimate"
+            "$ref": "#/components/schemas/HomeEstimate",
+            "description": "Legacy money shape when supported by real evidence; null when unavailable. Use valuation for explicit availability.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HomeEstimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "featured_until": {
             "anyOf": [
@@ -559,6 +1524,9 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "valuation": {
+            "$ref": "#/components/schemas/HomeValuation"
           }
         },
         "required": [
@@ -586,11 +1554,271 @@
         ],
         "type": "object"
       },
+      "HomeListingPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PublicHomeListing"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "search_area": {
+            "$ref": "#/components/schemas/HomeSearchArea"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "HomeSearchArea": {
+        "additionalProperties": false,
+        "properties": {
+          "center_latitude": {
+            "maximum": 90,
+            "minimum": -90,
+            "type": "number"
+          },
+          "center_longitude": {
+            "maximum": 180,
+            "minimum": -180,
+            "type": "number"
+          },
+          "precision_meters": {
+            "enum": [
+              8000
+            ],
+            "type": "integer"
+          },
+          "radius_km": {
+            "maximum": 200,
+            "minimum": 10,
+            "type": "number"
+          }
+        },
+        "required": [
+          "center_latitude",
+          "center_longitude",
+          "precision_meters",
+          "radius_km"
+        ],
+        "type": "object"
+      },
+      "HomeValuation": {
+        "additionalProperties": false,
+        "description": "Production market estimates require scoped provider evidence, independent of seller asking price, at least five comparable samples, ordered positive range and at most 24-hour recency/TTL. UNAVAILABLE omits price fields; SYNTHETIC is fixture-only and never a production market claim.",
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "type": "string"
+          },
+          "availability": {
+            "enum": [
+              "AVAILABLE",
+              "UNAVAILABLE",
+              "SYNTHETIC"
+            ],
+            "type": "string"
+          },
+          "confidence": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "type": "string"
+          },
+          "factors": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lower_bound": {
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_per_area": {
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_count": {
+            "minimum": 5,
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "type": "string"
+          },
+          "upper_bound": {
+            "$ref": "#/components/schemas/Money",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "availability",
+          "source",
+          "factors",
+          "generated_at"
+        ],
+        "type": "object"
+      },
+      "HomeVisitPage": {
+        "additionalProperties": false,
+        "description": "Authenticated owner/party-only page. Cursor is bound to tenant, country, identity and resource kind.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Visit"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "HostedMarketplaceSession": {
+        "additionalProperties": false,
+        "description": "Authenticated owner-only hosted session. Continue URLs are transient capabilities. A browser return is not verification or payment evidence; refresh the provider. Listing plans require captured purchase and unexpired resource-bound entitlement.",
+        "properties": {
+          "catalog_version": {
+            "type": "string"
+          },
+          "continue_url": {
+            "format": "uri",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "CREATING",
+              "PENDING",
+              "VERIFIED",
+              "REJECTED",
+              "EXPIRED",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "verified_until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "expires_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "Inquiry": {
         "additionalProperties": false,
         "properties": {
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "buyer_id": {
-            "type": "string"
+            "type": "string",
+            "x-planext4u-sensitive": true
           },
           "created_at": {
             "format": "date-time",
@@ -602,10 +1830,26 @@
           "listing_id": {
             "type": "string"
           },
+          "listing_title": {
+            "type": "string"
+          },
           "message": {
             "type": "string"
           },
+          "response": {
+            "maxLength": 2000,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -615,7 +1859,185 @@
           "id",
           "listing_id",
           "message",
+          "status",
+          "revision",
+          "listing_title",
+          "updated_at",
+          "allowed_actions"
+        ],
+        "type": "object"
+      },
+      "MarketplaceActivityTransition": {
+        "additionalProperties": false,
+        "properties": {
+          "response": {
+            "maxLength": 2000,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "status": {
+            "enum": [
+              "ANSWERED",
+              "CLOSED",
+              "CONFIRMED",
+              "DECLINED",
+              "CANCELLED",
+              "COMPLETED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
           "status"
+        ],
+        "type": "object"
+      },
+      "MarketplaceMediaResolveRequest": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "MarketplacePrivateImage": {
+        "additionalProperties": false,
+        "description": "No-store, short-lived domain-authorized private image. Re-resolve after expiry; do not persist URL.",
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "content_type": {
+            "enum": [
+              "image/jpeg",
+              "image/png",
+              "image/webp"
+            ],
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "format": "uri",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          }
+        },
+        "required": [
+          "asset_id",
+          "url",
+          "content_type",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "MediaPresentation": {
+        "additionalProperties": false,
+        "description": "Public listing-bound image descriptor. Empty URL/MIME and zero dimensions mean resolution is required; do not invent metadata.",
+        "oneOf": [
+          {
+            "properties": {
+              "content_type": {
+                "const": ""
+              },
+              "height": {
+                "const": 0
+              },
+              "url": {
+                "const": ""
+              },
+              "width": {
+                "const": 0
+              }
+            },
+            "required": [
+              "asset_id",
+              "resolve_path"
+            ]
+          },
+          {
+            "not": {
+              "required": [
+                "resolve_path"
+              ]
+            },
+            "properties": {
+              "content_type": {
+                "enum": [
+                  "image/jpeg",
+                  "image/png",
+                  "image/webp"
+                ]
+              },
+              "height": {
+                "minimum": 1
+              },
+              "url": {
+                "pattern": "^https://",
+                "type": "string"
+              },
+              "width": {
+                "minimum": 1
+              }
+            }
+          }
+        ],
+        "properties": {
+          "alt_text": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "asset_id": {
+            "description": "Opaque identifier only; not an object-store read capability.",
+            "type": "string"
+          },
+          "content_type": {
+            "enum": [
+              "image/jpeg",
+              "image/png",
+              "image/webp",
+              ""
+            ],
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "height": {
+            "maximum": 16384,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolve_path": {
+            "pattern": "^/v1/(homes|classifieds)/listings/[^/]+/media/[^/]+:resolve$",
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "x-planext4u-url-policy": "HTTPS or same-origin path"
+          },
+          "width": {
+            "maximum": 16384,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "url",
+          "content_type",
+          "width",
+          "height",
+          "alt_text",
+          "expires_at"
         ],
         "type": "object"
       },
@@ -637,9 +2059,426 @@
         ],
         "type": "object"
       },
+      "OwnedClassifiedPage": {
+        "additionalProperties": false,
+        "description": "Authenticated owner/party-only page. Cursor is bound to tenant, country, identity and resource kind.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ClassifiedListing"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "OwnedHomePage": {
+        "additionalProperties": false,
+        "description": "Authenticated owner/party-only page. Cursor is bound to tenant, country, identity and resource kind.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HomeListing"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "search_area": {
+            "$ref": "#/components/schemas/HomeSearchArea"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "PublicClassifiedListing": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "category": {
+            "type": "string"
+          },
+          "contact_masked": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "featured_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "geography_status": {
+            "enum": [
+              "REGISTERED",
+              "UNREGISTERED",
+              "UNAVAILABLE"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "job": {
+            "$ref": "#/components/schemas/ClassifiedJob"
+          },
+          "locality": {
+            "type": "string"
+          },
+          "matrimony": {
+            "$ref": "#/components/schemas/ClassifiedMatrimony"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/components/schemas/MediaPresentation"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "plan": {
+            "enum": [
+              "STANDARD",
+              "FEATURED"
+            ],
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "publisher_kind": {
+            "description": "Server-derived publication account classification; caller cannot set it.",
+            "enum": [
+              "USER",
+              "VENDOR"
+            ],
+            "type": "string"
+          },
+          "registered_location": {
+            "$ref": "#/components/schemas/ClassifiedLocation"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "vendor_tier": {
+            "description": "Only returned when independently verified vendor discovery is enabled.",
+            "type": "string"
+          },
+          "whatsapp_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "category",
+          "title",
+          "description",
+          "price",
+          "locality",
+          "media",
+          "plan",
+          "contact_masked",
+          "whatsapp_enabled",
+          "expires_at",
+          "allowed_actions",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "PublicHomeListing": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "amenities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "approximate_location": {
+            "$ref": "#/components/schemas/HomeApproximateLocation"
+          },
+          "area_sq_ft": {
+            "type": "integer"
+          },
+          "bedrooms": {
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "estimate": {
+            "description": "Legacy money shape when supported by real evidence; null when unavailable. Use valuation for explicit availability.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HomeEstimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "featured_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kyc_verified": {
+            "type": "boolean"
+          },
+          "locality": {
+            "type": "string"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/components/schemas/MediaPresentation"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "plan": {
+            "enum": [
+              "STANDARD",
+              "FEATURED",
+              "PREMIUM"
+            ],
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "property_type": {
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "SALE",
+              "RENT"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "valuation": {
+            "$ref": "#/components/schemas/HomeValuation"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "title",
+          "property_type",
+          "purpose",
+          "locality",
+          "area_sq_ft",
+          "bedrooms",
+          "price",
+          "amenities",
+          "media",
+          "kyc_verified",
+          "plan",
+          "estimate",
+          "allowed_actions",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "RefreshHostedMarketplaceRequest": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "ReportClassifiedListingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "details": {
+            "maxLength": 1000,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 100,
+            "minLength": 3,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "details"
+        ],
+        "type": "object"
+      },
+      "RevealClassifiedContactRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "enum": [
+              "PHONE",
+              "WHATSAPP"
+            ],
+            "type": "string"
+          },
+          "consent": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "channel",
+          "consent"
+        ],
+        "type": "object"
+      },
+      "ScheduleHomeVisitRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "scheduled_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scheduled_at"
+        ],
+        "type": "object"
+      },
+      "StartListingPlanRequest": {
+        "additionalProperties": false,
+        "description": "Catalog price/currency come only from the protected provider. CLASSIFIED permits FEATURED only. The canonical authenticated listing owner is used, never a client owner or amount.",
+        "properties": {
+          "listing_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "listing_kind": {
+            "enum": [
+              "HOME",
+              "CLASSIFIED"
+            ],
+            "type": "string"
+          },
+          "plan": {
+            "enum": [
+              "FEATURED",
+              "PREMIUM"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "listing_kind",
+          "listing_id",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "StartOwnerVerificationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "legal_name": {
+            "maxLength": 120,
+            "minLength": 2,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          }
+        },
+        "required": [
+          "legal_name"
+        ],
+        "type": "object"
+      },
+      "UpdateListingPlanRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "enum": [
+              "STANDARD",
+              "FEATURED",
+              "PREMIUM"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
       "Visit": {
         "additionalProperties": false,
         "properties": {
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -650,6 +2489,13 @@
           "listing_id": {
             "type": "string"
           },
+          "listing_title": {
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "scheduled_at": {
             "format": "date-time",
             "type": "string"
@@ -657,8 +2503,13 @@
           "status": {
             "type": "string"
           },
-          "visitor_id": {
+          "updated_at": {
+            "format": "date-time",
             "type": "string"
+          },
+          "visitor_id": {
+            "type": "string",
+            "x-planext4u-sensitive": true
           }
         },
         "required": [
@@ -667,8 +2518,17 @@
           "listing_id",
           "scheduled_at",
           "status",
-          "visitor_id"
+          "visitor_id",
+          "revision",
+          "listing_title",
+          "updated_at",
+          "allowed_actions"
         ],
+        "type": "object"
+      },
+      "WithdrawListingRequest": {
+        "additionalProperties": false,
+        "properties": {},
         "type": "object"
       }
     },
@@ -686,24 +2546,115 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/v1/classifieds/listings": {
+    "/v1/classifieds/geography": {
       "get": {
-        "operationId": "browseClassifieds",
+        "operationId": "listClassifiedGeographyOptions",
         "parameters": [
-          {"$ref": "#/components/parameters/Query"},
-          {"$ref": "#/components/parameters/Category"},
-          {"$ref": "#/components/parameters/Locality"},
-          {"$ref": "#/components/parameters/Cursor"},
-          {"$ref": "#/components/parameters/Limit"}
+          {
+            "$ref": "#/components/parameters/ClassifiedOptionKind"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedOptionParentId"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          }
         ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {"$ref": "#/components/schemas/ClassifiedListingPage"}
+                "schema": {
+                  "$ref": "#/components/schemas/ClassifiedAreaOptionPage"
+                }
+              }
+            },
+            "description": "Current active canonical geographic options"
+          },
+          "422": {
+            "description": "Invalid scoped kind, parent or pagination filter."
+          },
+          "503": {
+            "description": "Registered geographic authority unavailable."
+          }
+        },
+        "summary": "Page current registered geographic options in the authenticated country",
+        "x-planext4u-guest-readable": true
+      }
+    },
+    "/v1/classifieds/listings": {
+      "get": {
+        "description": "Current publication and source authority are checked for every request. Personal USER listings use their registered boundary without a viewer address. Business listings additionally require a current verified ONLINE vendor/application, unexpired independently governed reach and this customer’s selected verified saved address; known IDs do not bypass reach. Existing typed jobs/matrimony and exact registered-origin filters still apply. Pagination cursors are opaque and bind actor, filter and current address evidence; restart paging when selection changes.",
+        "operationId": "browseClassifieds",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Query"
+          },
+          {
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Locality"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedGeographyKind"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedGeographyId"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedEmploymentType"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedWorkMode"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedSalaryMinMinor"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedSalaryMaxMinor"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedSalaryPeriod"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedAgeMin"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedAgeMax"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedGender"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedViewerAddressId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassifiedListingPage"
+                }
               }
             },
             "description": "Country-scoped published listings"
+          },
+          "422": {
+            "description": "Invalid or incompatible profile filters, or unavailable/inactive scoped geographic option."
+          },
+          "503": {
+            "description": "Registered geographic discovery is not configured or current authority unavailable."
           }
         },
         "x-planext4u-guest-readable": true
@@ -717,7 +2668,11 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/CreateClassifiedListingRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateClassifiedListingRequest"
+              }
+            }
           },
           "required": true
         },
@@ -737,10 +2692,14 @@
     },
     "/v1/classifieds/listings/{listing_id}": {
       "get": {
+        "description": "Current publication and source authority are checked for every request. Personal USER listings use their registered boundary without a viewer address. Business listings additionally require a current verified ONLINE vendor/application, unexpired independently governed reach and this customer’s selected verified saved address; known IDs do not bypass reach. Private source coordinates, address lines and evidence remain server-only.",
         "operationId": "getClassifiedListing",
         "parameters": [
           {
             "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedViewerAddressId"
           }
         ],
         "responses": {
@@ -760,15 +2719,23 @@
     },
     "/v1/classifieds/listings/{listing_id}/contact": {
       "post": {
+        "description": "Current publication and source authority are checked for every request. Personal USER listings use their registered boundary without a viewer address. Business listings additionally require a current verified ONLINE vendor/application, unexpired independently governed reach and this customer’s selected verified saved address; known IDs do not bypass reach. Private source coordinates, address lines and evidence remain server-only.",
         "operationId": "revealClassifiedContact",
         "parameters": [
           {
             "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedViewerAddressId"
           }
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/RevealClassifiedContactRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevealClassifiedContactRequest"
+              }
+            }
           },
           "required": true
         },
@@ -787,8 +2754,92 @@
         "x-planext4u-explicit-consent-required": true
       }
     },
+    "/v1/classifieds/listings/{listing_id}/edit": {
+      "post": {
+        "operationId": "editClassifiedListing",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditClassifiedListingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassifiedListing"
+                }
+              }
+            },
+            "description": "Current owned listing; safe command replay returns the latest authorized state."
+          }
+        }
+      }
+    },
+    "/v1/classifieds/listings/{listing_id}/media/{asset_id}:resolve": {
+      "post": {
+        "description": "Current publication and source authority are checked for every request. Personal USER listings use their registered boundary without a viewer address. Business listings additionally require a current verified ONLINE vendor/application, unexpired independently governed reach and this customer’s selected verified saved address; known IDs do not bypass reach. Private source coordinates, address lines and evidence remain server-only.",
+        "operationId": "resolveClassifiedListingMedia",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedViewerAddressId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketplaceMediaResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketplacePrivateImage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/v1/classifieds/listings/{listing_id}/reports": {
       "post": {
+        "description": "Validates current listing audience before any moderation mutation or response. Business reports require the selected verified viewer address. Replays recheck authority and return the current scoped listing; the address is bound to the command when supplied.",
         "operationId": "reportClassifiedListing",
         "parameters": [
           {
@@ -796,11 +2847,18 @@
           },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/ClassifiedViewerAddressId"
           }
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/ReportClassifiedListingRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportClassifiedListingRequest"
+              }
+            }
           },
           "required": true
         },
@@ -857,7 +2915,11 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/UpdateListingPlanRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateListingPlanRequest"
+              }
+            }
           },
           "required": true
         },
@@ -871,6 +2933,70 @@
               }
             },
             "description": "Updated listing plan"
+          }
+        }
+      }
+    },
+    "/v1/classifieds/listings/{listing_id}/withdraw": {
+      "post": {
+        "operationId": "withdrawClassifiedListing",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawListingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassifiedListing"
+                }
+              }
+            },
+            "description": "Current owned listing; safe command replay returns the latest authorized state."
+          }
+        }
+      }
+    },
+    "/v1/classifieds/owned": {
+      "get": {
+        "description": "Only the authenticated customer’s owned listings or actual inquiry/visit parties are returned. Guests, unrelated users and other scopes cannot read these records.",
+        "operationId": "listOwnedClassifieds",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedClassifiedPage"
+                }
+              }
+            },
+            "description": "OK"
           }
         }
       }
@@ -904,30 +3030,174 @@
         "x-planext4u-mfa-required": true
       }
     },
-    "/v1/homes/listings": {
+    "/v1/classifieds/viewer-locations": {
       "get": {
-        "operationId": "searchHomes",
+        "description": "Returns only owned address IDs, labels/localities and canonical city labels. No address lines, coordinates, geocoding evidence or authority fingerprints. Reads do not request GPS, grant consent or create an attestation. Cursor is encrypted and customer/country/tenant scoped.",
+        "operationId": "listClassifiedViewerLocations",
         "parameters": [
-          {"$ref": "#/components/parameters/Query"},
-          {"$ref": "#/components/parameters/Locality"},
-          {"$ref": "#/components/parameters/PropertyType"},
-          {"$ref": "#/components/parameters/Purpose"},
-          {"$ref": "#/components/parameters/MinPrice"},
-          {"$ref": "#/components/parameters/MaxPrice"},
-          {"$ref": "#/components/parameters/Cursor"},
-          {"$ref": "#/components/parameters/Limit"}
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          }
         ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {"$ref": "#/components/schemas/HomeListingPage"}
+                "schema": {
+                  "$ref": "#/components/schemas/ClassifiedViewerLocationPage"
+                }
+              }
+            },
+            "description": "Current eligible saved areas; items may be empty"
+          },
+          "403": {
+            "description": "Authenticated CUSTOMER authority required"
+          },
+          "422": {
+            "description": "Invalid scoped pagination"
+          },
+          "503": {
+            "description": "Current geographic source authority or business discovery is unavailable"
+          }
+        },
+        "summary": "Page the current customer’s eligible saved areas for business discovery",
+        "x-planext4u-roles": [
+          "CUSTOMER"
+        ]
+      }
+    },
+    "/v1/homes/inquiries": {
+      "get": {
+        "description": "Only the authenticated customer’s owned listings or actual inquiry/visit parties are returned. Guests, unrelated users and other scopes cannot read these records.",
+        "operationId": "listHomeInquiries",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeInquiryPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/homes/inquiries/{inquiry_id}/transition": {
+      "post": {
+        "operationId": "transitionHomeInquiry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "inquiry_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketplaceActivityTransition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Inquiry"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/homes/listings": {
+      "get": {
+        "operationId": "searchHomes",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Query"
+          },
+          {
+            "$ref": "#/components/parameters/Locality"
+          },
+          {
+            "$ref": "#/components/parameters/PropertyType"
+          },
+          {
+            "$ref": "#/components/parameters/Purpose"
+          },
+          {
+            "$ref": "#/components/parameters/MinPrice"
+          },
+          {
+            "$ref": "#/components/parameters/MaxPrice"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/CenterLatitude"
+          },
+          {
+            "$ref": "#/components/parameters/CenterLongitude"
+          },
+          {
+            "$ref": "#/components/parameters/RadiusKM"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeListingPage"
+                }
               }
             },
             "description": "Country-scoped active home listings"
           }
         },
-        "x-planext4u-guest-readable": true
+        "x-planext4u-guest-readable": true,
+        "x-planext4u-location-privacy": {
+          "filter_uses": "PUBLIC_CELL_CENTER_ONLY",
+          "grid": "PUBLIC_HOME_GRID_V1",
+          "precision_meters": 8000,
+          "radius_max_km": 200,
+          "radius_min_km": 10,
+          "sort_uses_private_distance": false
+        }
       },
       "post": {
         "operationId": "createHomeListing",
@@ -938,7 +3208,11 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/CreateHomeListingRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHomeListingRequest"
+              }
+            }
           },
           "required": true
         },
@@ -979,6 +3253,44 @@
         "x-planext4u-guest-readable": true
       }
     },
+    "/v1/homes/listings/{listing_id}/edit": {
+      "post": {
+        "operationId": "editHomeListing",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditHomeListingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeListing"
+                }
+              }
+            },
+            "description": "Current owned listing; safe command replay returns the latest authorized state."
+          }
+        }
+      }
+    },
     "/v1/homes/listings/{listing_id}/estimate": {
       "get": {
         "operationId": "getHomeEstimate",
@@ -996,7 +3308,10 @@
                 }
               }
             },
-            "description": "Versioned indicative valuation"
+            "description": "Current provider estimate with the legacy required money fields"
+          },
+          "503": {
+            "description": "Current market evidence unavailable; no asking-price fallback."
           }
         },
         "x-planext4u-guest-readable": true
@@ -1015,7 +3330,11 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/CreateHomeInquiryRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHomeInquiryRequest"
+              }
+            }
           },
           "required": true
         },
@@ -1029,6 +3348,48 @@
               }
             },
             "description": "Created inquiry"
+          }
+        }
+      }
+    },
+    "/v1/homes/listings/{listing_id}/media/{asset_id}:resolve": {
+      "post": {
+        "description": "Rechecks current publication/expiry/KYC, listing binding, canonical owner, purpose and READY private asset state; issues a URL for at most sixty seconds. No-store.",
+        "operationId": "resolveHomeListingMedia",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketplaceMediaResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketplacePrivateImage"
+                }
+              }
+            },
+            "description": "OK"
           }
         }
       }
@@ -1076,7 +3437,11 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/UpdateListingPlanRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateListingPlanRequest"
+              }
+            }
           },
           "required": true
         },
@@ -1094,6 +3459,29 @@
         }
       }
     },
+    "/v1/homes/listings/{listing_id}/valuation": {
+      "get": {
+        "operationId": "getHomeValuation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListingID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeValuation"
+                }
+              }
+            },
+            "description": "Provider market valuation or explicit unavailable state."
+          }
+        },
+        "x-planext4u-guest-readable": true
+      }
+    },
     "/v1/homes/listings/{listing_id}/visits": {
       "post": {
         "operationId": "scheduleHomeVisit",
@@ -1107,7 +3495,11 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/ScheduleHomeVisitRequest"}}
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleHomeVisitRequest"
+              }
+            }
           },
           "required": true
         },
@@ -1121,6 +3513,350 @@
               }
             },
             "description": "Requested visit"
+          }
+        }
+      }
+    },
+    "/v1/homes/listings/{listing_id}/withdraw": {
+      "post": {
+        "operationId": "withdrawHomeListing",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListingID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawListingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeListing"
+                }
+              }
+            },
+            "description": "Current owned listing; safe command replay returns the latest authorized state."
+          }
+        }
+      }
+    },
+    "/v1/homes/owned": {
+      "get": {
+        "description": "Only the authenticated customer’s owned listings or actual inquiry/visit parties are returned. Guests, unrelated users and other scopes cannot read these records.",
+        "operationId": "listOwnedHomes",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedHomePage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/homes/owner-verifications": {
+      "post": {
+        "operationId": "startHomeOwnerVerification",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartOwnerVerificationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedMarketplaceSession"
+                }
+              }
+            },
+            "description": "Current authoritative hosted session"
+          }
+        }
+      }
+    },
+    "/v1/homes/owner-verifications/current": {
+      "get": {
+        "operationId": "getCurrentHomeOwnerVerification",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedMarketplaceSession"
+                }
+              }
+            },
+            "description": "Current authoritative hosted session"
+          }
+        }
+      }
+    },
+    "/v1/homes/owner-verifications/{session_id}/refresh": {
+      "post": {
+        "operationId": "refreshHomeOwnerVerification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshHostedMarketplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedMarketplaceSession"
+                }
+              }
+            },
+            "description": "Current authoritative hosted session"
+          }
+        }
+      }
+    },
+    "/v1/homes/visits": {
+      "get": {
+        "description": "Only the authenticated customer’s owned listings or actual inquiry/visit parties are returned. Guests, unrelated users and other scopes cannot read these records.",
+        "operationId": "listHomeVisits",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeVisitPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/homes/visits/{visit_id}/transition": {
+      "post": {
+        "operationId": "transitionHomeVisit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "visit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketplaceActivityTransition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Visit"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/marketplace/plan-sessions": {
+      "post": {
+        "operationId": "startListingPlanPurchase",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartListingPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedMarketplaceSession"
+                }
+              }
+            },
+            "description": "Current authoritative hosted session"
+          }
+        }
+      }
+    },
+    "/v1/marketplace/plan-sessions/current": {
+      "get": {
+        "operationId": "getCurrentListingPlanPurchase",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "listing_kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "HOME",
+                "CLASSIFIED"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "listing_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "plan",
+            "required": true,
+            "schema": {
+              "enum": [
+                "FEATURED",
+                "PREMIUM"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedMarketplaceSession"
+                }
+              }
+            },
+            "description": "Current authoritative hosted session"
+          }
+        }
+      }
+    },
+    "/v1/marketplace/plan-sessions/{session_id}/refresh": {
+      "post": {
+        "operationId": "refreshListingPlanPurchase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshHostedMarketplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedMarketplaceSession"
+                }
+              }
+            },
+            "description": "Current authoritative hosted session"
           }
         }
       }

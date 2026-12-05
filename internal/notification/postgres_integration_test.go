@@ -5,11 +5,14 @@ package notification
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/migrations"
 )
 
 func TestPostgresNotificationQueueReceiptsPreferencesAndEncryptedDevices(t *testing.T) {
@@ -17,42 +20,36 @@ func TestPostgresNotificationQueueReceiptsPreferencesAndEncryptedDevices(t *test
 	if databaseURL == "" {
 		t.Skip("NOTIFICATION_DATABASE_TEST_URL is not set")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	target, err := url.Parse(databaseURL)
+	if err != nil || (target.Hostname() != "127.0.0.1" && target.Hostname() != "localhost") ||
+		!strings.HasPrefix(target.Path, "/p4u_authority_") {
+		t.Fatal("notification test requires an owned disposable authority database")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	for _, schema := range []string{"notification", "messaging"} {
-		if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS `+schema+` CASCADE`); err != nil {
-			t.Fatal(err)
-		}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cleanupCancel()
-		_, _ = pool.Exec(cleanupContext, `DROP SCHEMA IF EXISTS notification CASCADE`)
-		_, _ = pool.Exec(cleanupContext, `DROP SCHEMA IF EXISTS messaging CASCADE`)
-	})
-	for _, path := range []string{
-		"../../migrations/platform/000001_service_roles.up.sql",
-		"../../migrations/messaging/000001_messaging.up.sql",
-		"../../migrations/messaging/000002_notification_outbox_writer.up.sql",
-		"../../migrations/messaging/000003_notification_schema_usage.up.sql",
-		"../../migrations/notification/000001_notification.up.sql",
-		"../../migrations/notification/000002_push_devices.up.sql",
-		"../../migrations/notification/000003_delivery_data.up.sql",
-		"../../migrations/notification/000004_notification_persistence.up.sql",
-		"../../migrations/notification/000005_delivery_retry_leases.up.sql",
-	} {
-		migration, readErr := os.ReadFile(path)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if _, applyErr := pool.Exec(ctx, string(migration)); applyErr != nil {
-			t.Fatalf("apply %s: %v", path, applyErr)
-		}
+	all, err := migrations.Discover("../../migrations")
+	if err != nil {
+		conn.Release()
+		t.Fatal(err)
+	}
+	runner, err := migrations.NewRunner(conn.Conn())
+	if err != nil {
+		conn.Release()
+		t.Fatal(err)
+	}
+	err = runner.Up(ctx, all, "all")
+	conn.Release()
+	if err != nil {
+		t.Fatal(err)
 	}
 	key := bytes.Repeat([]byte{0x64}, 32)
 	tokenCipher, err := NewAESGCMTokenCipher(map[int][]byte{1: key}, 1)

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yazhsab/planext4u-backend/internal/bankverification"
+	"github.com/yazhsab/planext4u-backend/internal/media"
 	"io"
 	"net/http"
 	"strconv"
@@ -41,6 +43,7 @@ func NewHandler(service ApplicationService) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/vendor/applications", handler.register)
 	mux.HandleFunc("GET /v1/vendor/application", handler.application)
+	mux.HandleFunc("PUT /v1/vendor/application/profile", handler.updateProfile)
 	mux.HandleFunc("POST /v1/vendor/application/documents", handler.documents)
 	mux.HandleFunc("POST /v1/vendor/application/field-visit", handler.scheduleVisit)
 	mux.HandleFunc("POST /v1/vendor/application/zones", handler.zones)
@@ -58,6 +61,11 @@ func NewHandler(service ApplicationService) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/vendor/work", handler.work)
 	mux.HandleFunc("POST /v1/vendor/work/{work_id}/transition", handler.workTransition)
 	mux.HandleFunc("POST /v1/vendor/promotions", handler.promotion)
+	mux.HandleFunc("GET /v1/vendor/promotions", handler.listPromotions)
+	mux.HandleFunc("GET /v1/vendor/promotions/{promotion_id}", handler.getPromotion)
+	mux.HandleFunc("GET /v1/vendor/promotions/{promotion_id}/boost-quote", handler.quoteBoostPlacement)
+	mux.HandleFunc("GET /v1/vendor/promotions/{promotion_id}/boost-placements", handler.discoverBoostPlacements)
+	mux.HandleFunc("POST /v1/vendor/promotions/{promotion_id}/submit", handler.submitPromotion)
 	return mux, nil
 }
 
@@ -89,6 +97,30 @@ func (handler *Handler) application(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	writeApplication(writer, http.StatusOK, value, false)
+}
+
+func (handler *Handler) updateProfile(writer http.ResponseWriter, request *http.Request) {
+	actor, revision, ok := supplyMutation(writer, request)
+	if !ok {
+		return
+	}
+	var input RegisterRequest
+	if !decodeSupplyJSON(writer, request, &input) {
+		return
+	}
+	service, supported := handler.service.(interface {
+		UpdateApplicationProfile(Actor, string, int64, RegisterRequest) (Application, bool, error)
+	})
+	if !supported {
+		handler.problem(writer, request, ErrInvalidTransition)
+		return
+	}
+	value, replay, err := service.UpdateApplicationProfile(actor, request.Header.Get("Idempotency-Key"), revision, input)
+	if err != nil {
+		handler.problem(writer, request, err)
+		return
+	}
+	writeApplication(writer, http.StatusOK, value, replay)
 }
 
 func (handler *Handler) documents(writer http.ResponseWriter, request *http.Request) {
@@ -378,12 +410,24 @@ func (handler *Handler) promotion(writer http.ResponseWriter, request *http.Requ
 		handler.problem(writer, request, err)
 		return
 	}
-	writeSupplyReplay(writer, http.StatusCreated, value, replay)
+	writePromotion(writer, http.StatusCreated, value, replay)
 }
 
 func (handler *Handler) problem(writer http.ResponseWriter, request *http.Request, err error) {
 	status, code, detail := http.StatusInternalServerError, "SUPPLY_INTERNAL", "The supply request could not be completed."
 	switch {
+	case errors.Is(err, bankverification.ErrUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "BANK_VERIFICATION_UNAVAILABLE", "Bank verification is temporarily unavailable."
+	case errors.Is(err, bankverification.ErrUnverified), errors.Is(err, bankverification.ErrNotFound):
+		status, code, detail = http.StatusUnprocessableEntity, "BANK_ACCOUNT_NOT_VERIFIED", "A provider-verified bank account matching the onboarding name is required."
+
+	case errors.Is(err, media.ErrDependency):
+		status, code, detail = http.StatusServiceUnavailable, "PRIVATE_MEDIA_UNAVAILABLE", "Private media verification is temporarily unavailable."
+	case errors.Is(err, media.ErrNotFound) || errors.Is(err, media.ErrConflict) || errors.Is(err, media.ErrInvalidRequest):
+		status, code, detail = http.StatusUnprocessableEntity, "PRIVATE_MEDIA_REFERENCE_INVALID", "A ready, owned media asset of the required purpose is required."
+
+	case errors.Is(err, ErrPromotionAuthorityUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "SUPPLY_PROMOTION_AUTHORITY_UNAVAILABLE", "Promotion draft authority is temporarily unavailable."
 	case errors.Is(err, ErrInvalidRequest):
 		status, code, detail = http.StatusUnprocessableEntity, "SUPPLY_REQUEST_INVALID", "The supply request is invalid."
 	case errors.Is(err, ErrNotFound):
@@ -415,10 +459,11 @@ func supplyMutation(writer http.ResponseWriter, request *http.Request) (Actor, i
 
 func supplyActor(writer http.ResponseWriter, request *http.Request) (Actor, bool) {
 	actor := Actor{
-		TenantID: strings.TrimSpace(request.Header.Get("X-Planext4u-Tenant")),
-		Country:  strings.TrimSpace(request.Header.Get("X-Planext4u-Country")),
-		Subject:  strings.TrimSpace(request.Header.Get("X-Planext4u-Subject")),
-		Roles:    strings.Split(request.Header.Get("X-Planext4u-Roles"), ","),
+		TenantID:    strings.TrimSpace(request.Header.Get("X-Planext4u-Tenant")),
+		Country:     strings.TrimSpace(request.Header.Get("X-Planext4u-Country")),
+		Subject:     strings.TrimSpace(request.Header.Get("X-Planext4u-Subject")),
+		Roles:       strings.Split(request.Header.Get("X-Planext4u-Roles"), ","),
+		MFAVerified: strings.EqualFold(request.Header.Get("X-Planext4u-MFA"), "verified"),
 	}
 	if !validActor(actor) {
 		writeSupplyProblem(writer, request, http.StatusForbidden, "SUPPLY_SCOPE_REQUIRED", "The authenticated supply scope is incomplete.")

@@ -1,0 +1,10 @@
+SET ROLE planext4u_wallet_owner;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM wallet.registration_welcome_guards) OR EXISTS(SELECT 1 FROM wallet.registration_reward_batches) OR EXISTS(SELECT 1 FROM wallet.registration_referral_guards WHERE origin_kind='ONBOARDING') THEN RAISE EXCEPTION 'posted registration rewards require roll-forward recovery';END IF;END $$;
+DROP VIEW wallet.registration_referral_attribution;
+DROP TRIGGER registration_referral_activation ON wallet.referral_applications;
+DROP FUNCTION wallet.guard_registration_referral_activation();
+DROP TABLE wallet.registration_reward_claims;
+DROP TABLE wallet.registration_welcome_guards;
+DROP TABLE wallet.registration_reward_batches;
+DROP TABLE wallet.registration_referral_guards;
+RESET ROLE;

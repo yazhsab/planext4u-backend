@@ -50,7 +50,7 @@ func TestBEP5008ClassifiedConsentExpiryRepostReportsAndPlans(t *testing.T) {
 	clock := func() time.Time { return now }
 	service := localTestService(t, clock)
 	seller, buyer := localActor("customer-owner-001"), localActor("customer-buyer-001")
-	created, replay, err := service.CreateClassified(seller, "classified-create-001", ClassifiedRequest{Category: "electronics", Title: "Well kept laptop", Description: "Two years old and fully working", Price: Money{AmountMinor: 4500000, Currency: "INR"}, Locality: "Adyar", Contact: "919876543210", WhatsAppEnabled: true, MediaAssetIDs: []string{"asset-classified-001"}})
+	created, replay, err := service.CreateClassified(seller, "classified-create-001", ClassifiedRequest{Category: "electronics", Title: "Well kept laptop", Description: "Two years old and fully working", Price: Money{AmountMinor: 4500000, Currency: "INR"}, Locality: "Adyar", Contact: "+919876543210", WhatsAppEnabled: true, MediaAssetIDs: []string{"asset-classified-001"}})
 	if err != nil || replay || created.ContactMasked == "919876543210" {
 		t.Fatalf("created=%#v replay=%v err=%v", created, replay, err)
 	}
@@ -58,7 +58,7 @@ func TestBEP5008ClassifiedConsentExpiryRepostReportsAndPlans(t *testing.T) {
 		t.Fatalf("consent error=%v", err)
 	}
 	revealed, err := service.RevealContact(buyer, created.ID, ContactRequest{Channel: "WHATSAPP", Consent: true})
-	if err != nil || revealed.ContactRevealed != "919876543210" {
+	if err != nil || revealed.ContactRevealed != "+919876543210" {
 		t.Fatalf("revealed=%#v err=%v", revealed, err)
 	}
 	for index := 0; index < 3; index++ {
@@ -142,8 +142,8 @@ func TestPublicBrowseIsGuestReadableCursorBoundedAndRedacted(t *testing.T) {
 			t.Errorf("public home exposes %s", sensitive)
 		}
 	}
-	if media := home["media"].([]any); len(media) != 0 {
-		t.Fatalf("unresolved public home media=%#v", media)
+	if values := home["media"].([]any); len(values) != 1 || values[0].(map[string]any)["url"] != "" || values[0].(map[string]any)["resolve_path"] != "/v1/homes/listings/"+home["id"].(string)+"/media/asset-home-private-001:resolve" {
+		t.Fatalf("public home descriptor=%#v", values)
 	}
 	if actions := home["allowed_actions"].([]any); len(actions) != 0 {
 		t.Fatalf("guest home actions=%#v", actions)

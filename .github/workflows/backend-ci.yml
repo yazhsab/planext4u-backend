@@ -31,6 +31,9 @@ jobs:
       - name: Install locked dependencies
         working-directory: admin-web
         run: npm ci
+      - name: Reject high severity administrator dependency advisories
+        working-directory: admin-web
+        run: npm audit --audit-level=high
       - name: Install Chromium test runtime
         working-directory: admin-web
         run: npx playwright install --with-deps chromium
@@ -74,10 +77,22 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: 1.25.14
+          go-version: 1.27.3
           cache: true
+      - name: Install codecs for actual private media processing tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
       - name: Verify source, contracts, migrations and race safety
+        env:
+          MEDIA_CODEC_TEST_REQUIRED: "1"
+          MEDIA_FFMPEG_PATH: /usr/bin/ffmpeg
+          MEDIA_FFPROBE_PATH: /usr/bin/ffprobe
         run: make verify
+      - name: Verify placement recovery, shipment cash, refunds and owner authority in isolated databases
+        env:
+          AUTHORITY_DATABASE_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/planext4u_test?sslmode=disable
+        run: make test-authority-integration
       - name: Verify identity rotation, consent, tenancy and coverage against PostgreSQL
         env:
           IDENTITY_DATABASE_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/planext4u_test?sslmode=disable
@@ -162,7 +177,7 @@ jobs:
         env:
           CUSTOMER_WEB_DATABASE_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/planext4u_test?sslmode=disable
         run: make test-customer-web-integration
-      - name: Verify secure media lifecycle persistence against PostgreSQL
+      - name: Verify real S3 conditional writes and secure media persistence
         env:
           MEDIA_DATABASE_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/planext4u_test?sslmode=disable
         run: make test-media-integration
@@ -198,7 +213,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: 1.25.14
+          go-version: 1.27.3
           cache: true
       - uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
         with:
@@ -238,7 +253,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: 1.25.14
+          go-version: 1.27.3
           cache: true
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
@@ -256,9 +271,13 @@ jobs:
           hide-progress: true
 
   container:
-    name: Container scan and SBOM
+    name: Container scan and SBOM (${{ matrix.service }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [platform, media]
     permissions:
       contents: read
     steps:
@@ -272,16 +291,17 @@ jobs:
           context: .
           load: true
           push: false
-          tags: planext4u-backend:ci
+          tags: planext4u-${{ matrix.service }}:ci
           build-args: |
             VERSION=ci
             COMMIT=${{ github.sha }}
+            SERVICE_COMMAND=${{ matrix.service }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Scan release container
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: planext4u-backend:ci
+          image-ref: planext4u-${{ matrix.service }}:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
@@ -289,14 +309,14 @@ jobs:
       - name: Generate SPDX SBOM
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
-          image: planext4u-backend:ci
+          image: planext4u-${{ matrix.service }}:ci
           format: spdx-json
-          output-file: sbom.spdx.json
+          output-file: sbom.${{ matrix.service }}.spdx.json
           upload-artifact: false
       - name: Upload SBOM evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: backend-sbom-${{ github.sha }}
-          path: sbom.spdx.json
+          name: backend-sbom-${{ matrix.service }}-${{ github.sha }}
+          path: sbom.${{ matrix.service }}.spdx.json
           if-no-files-found: error
           retention-days: 30

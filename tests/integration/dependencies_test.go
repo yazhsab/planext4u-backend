@@ -13,7 +13,7 @@ import (
 )
 
 func TestPlatformDependenciesStartInIsolation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
 	tests := []struct {
@@ -23,6 +23,7 @@ func TestPlatformDependenciesStartInIsolation(t *testing.T) {
 		environment map[string]string
 		command     []string
 		waitingFor  wait.Strategy
+		dockerfile  *testcontainers.FromDockerfile
 	}{
 		{
 			name:  "postgres",
@@ -52,7 +53,14 @@ func TestPlatformDependenciesStartInIsolation(t *testing.T) {
 		},
 		{
 			name:  "object-store",
-			image: "minio/minio:RELEASE.2025-09-07T16-13-09Z",
+			image: "planext4u-local/minio:release.2025-10-15t17-29-55z",
+			dockerfile: &testcontainers.FromDockerfile{
+				Context:    "../../deploy/local/minio",
+				Dockerfile: "Dockerfile",
+				Repo:       "planext4u-local/minio",
+				Tag:        "release.2025-10-15t17-29-55z",
+				KeepImage:  true,
+			},
 			ports: []string{"9000/tcp"},
 			environment: map[string]string{
 				"MINIO_ROOT_USER":     "planext4u-test",
@@ -69,14 +77,18 @@ func TestPlatformDependenciesStartInIsolation(t *testing.T) {
 	for _, test := range tests {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
-			container, err := testcontainers.Run(
-				ctx,
-				test.image,
+			options := []testcontainers.ContainerCustomizer{
 				testcontainers.WithExposedPorts(test.ports...),
 				testcontainers.WithEnv(test.environment),
 				testcontainers.WithCmd(test.command...),
 				testcontainers.WithWaitStrategy(test.waitingFor),
-			)
+			}
+			image := test.image
+			if test.dockerfile != nil {
+				image = "" // The pinned Dockerfile Repo/Tag names the built image.
+				options = append(options, testcontainers.WithDockerfile(*test.dockerfile))
+			}
+			container, err := testcontainers.Run(ctx, image, options...)
 			if container != nil {
 				testcontainers.CleanupContainer(t, container)
 			}

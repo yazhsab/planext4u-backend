@@ -66,7 +66,7 @@ func TestPostgresIdentityLifecycleAndConcurrentReuse(t *testing.T) {
 	if err := repository.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}
-	clock := &testClock{value: time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)}
+	clock := &testClock{value: time.Now().UTC()}
 	hasher, err := NewHMACRefreshHasher([]byte("integration-key-0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
@@ -118,18 +118,24 @@ func TestPostgresIdentityLifecycleAndConcurrentReuse(t *testing.T) {
 	}
 	wait.Wait()
 	close(results)
-	var successCount, reuseCount int
+	var successCount, reuseCount, supersededCount int
 	for result := range results {
 		if result == nil {
 			successCount++
 		} else if errors.Is(result, ErrRefreshReuse) {
 			reuseCount++
+		} else if errors.Is(result, ErrSessionInvalid) {
+			supersededCount++
 		} else {
 			t.Fatalf("unexpected refresh result: %v", result)
 		}
 	}
-	if successCount != 1 || reuseCount != 1 {
-		t.Fatalf("refresh outcomes = success %d reuse %d", successCount, reuseCount)
+	if successCount+supersededCount != 1 || reuseCount != 1 {
+		t.Fatalf("refresh outcomes = success %d superseded %d reuse %d", successCount, supersededCount, reuseCount)
+	}
+	var activeFamily int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM identity.refresh_tokens WHERE session_id=$1 AND status='ACTIVE'`, authentication.Session.ID).Scan(&activeFamily); err != nil || activeFamily != 0 {
+		t.Fatal("reused family retains active refresh authority", activeFamily, err)
 	}
 	if _, err := service.Refresh(ctx, winnerToken); !errors.Is(err, ErrRefreshInvalid) {
 		t.Fatalf("winner family token remained active: %v", err)

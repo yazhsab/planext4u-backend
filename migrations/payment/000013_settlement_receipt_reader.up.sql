@@ -1,0 +1,4 @@
+SET ROLE planext4u_payment_owner;
+GRANT USAGE ON SCHEMA payment TO planext4u_fulfillment_runtime;
+GRANT SELECT ON payment.franchise_payment_receipts,payment.cash_wallet_funding_facts,payment.hosted_initialization_authority TO planext4u_fulfillment_runtime;
+RESET ROLE;

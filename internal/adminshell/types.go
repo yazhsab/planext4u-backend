@@ -1,15 +1,24 @@
 package adminshell
 
-import "time"
+import (
+	"github.com/yazhsab/planext4u-backend/internal/adminpolicy"
+	"time"
+)
 
 type Role string
 
 const (
-	RoleSuperAdmin   Role = "SUPER_ADMIN"
-	RoleCountryAdmin Role = "COUNTRY_ADMIN"
-	RoleContentAdmin Role = "CONTENT_ADMIN"
-	RoleSupportAdmin Role = "SUPPORT_ADMIN"
-	RoleAuditor      Role = "AUDITOR"
+	RoleSuperAdmin       Role = "SUPER_ADMIN"
+	RoleCountryAdmin     Role = "COUNTRY_ADMIN"
+	RoleContentAdmin     Role = "CONTENT_ADMIN"
+	RoleSupportAdmin     Role = "SUPPORT_ADMIN"
+	RoleAuditor          Role = "AUDITOR"
+	RolePlatformAdmin    Role = "PLATFORM_ADMIN"
+	RoleTenantAdmin      Role = "TENANT_ADMIN"
+	RoleProgramAdmin     Role = "PROGRAM_ADMIN"
+	RolePromotionManager Role = "PROMOTION_MANAGER"
+	RoleParticipantAdmin Role = "PARTICIPANT_ADMIN"
+	RoleViewer           Role = "VIEWER"
 )
 
 const (
@@ -53,15 +62,18 @@ type NavigationItem struct {
 }
 
 type SessionView struct {
-	SubjectID        string           `json:"subject_id"`
-	DisplayName      string           `json:"display_name"`
-	Roles            []Role           `json:"roles"`
-	Capabilities     []string         `json:"capabilities"`
-	AllowedCountries []string         `json:"allowed_countries"`
-	SelectedCountry  string           `json:"selected_country"`
-	Assurance        Assurance        `json:"assurance"`
-	Navigation       []NavigationItem `json:"navigation"`
-	CSRFToken        string           `json:"csrf_token"`
+	Permissions          []adminpolicy.Permission `json:"permissions,omitempty"`
+	PolicyRevision       int64                    `json:"policy_revision,omitempty"`
+	GlobalPolicyRevision int64                    `json:"global_policy_revision,omitempty"`
+	SubjectID            string                   `json:"subject_id"`
+	DisplayName          string                   `json:"display_name"`
+	Roles                []Role                   `json:"roles"`
+	Capabilities         []string                 `json:"capabilities"`
+	AllowedCountries     []string                 `json:"allowed_countries"`
+	SelectedCountry      string                   `json:"selected_country"`
+	Assurance            Assurance                `json:"assurance"`
+	Navigation           []NavigationItem         `json:"navigation"`
+	CSRFToken            string                   `json:"csrf_token"`
 }
 
 type GovernanceMetric struct {

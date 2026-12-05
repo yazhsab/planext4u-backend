@@ -160,8 +160,11 @@ func (checkoutPaymentProvider) Refund(_ context.Context, input payment.ProviderR
 }
 
 func newCheckoutFixture(t *testing.T, mode WalletMode) checkoutFixture {
+	return newCheckoutFixtureWithClock(t, mode, func() time.Time { return time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC) })
+}
+
+func newCheckoutFixtureWithClock(t *testing.T, mode WalletMode, clock func() time.Time) checkoutFixture {
 	t.Helper()
-	clock := func() time.Time { return time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC) }
 	scope := Scope{TenantID: "tenant-synthetic-001", Country: "IN", CustomerID: "customer-synthetic-001"}
 	provider := &checkoutProvider{price: 10000}
 	cart, _ := commerce.NewService(provider, clock)

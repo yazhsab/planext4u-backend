@@ -1,8 +1,8 @@
 module github.com/yazhsab/planext4u-backend/tests/integration
 
-go 1.25.0
+go 1.27.0
 
-toolchain go1.25.14
+toolchain go1.27.3
 
 require github.com/testcontainers/testcontainers-go v0.43.0
 

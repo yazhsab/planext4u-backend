@@ -41,6 +41,9 @@ func NewHandlerWithInternalOrderNotifications(service *Service, secret []byte, t
 	mux := http.NewServeMux()
 	handler.registerRoutes(mux)
 	mux.HandleFunc("POST /internal/v1/order-notifications", handler.orderNotification)
+	if err := registerQCommerceNotifications(mux, service, handler.internalSecret, 1); err != nil {
+		return nil, err
+	}
 	return mux, nil
 }
 

@@ -58,6 +58,22 @@ func (adapter *S3Adapter) Present(ctx context.Context, key, contentType string, 
 	return request.URL, nil
 }
 
+// PresentPrivate signs a short-lived audio GET only after a verified domain grant.
+func (adapter *S3Adapter) PresentPrivate(ctx context.Context, key, contentType string, expiresAt time.Time) (string, error) {
+	if !validObjectKey(key) || (contentType != "audio/mp4" && contentType != "audio/aac" && contentType != "audio/m4a" && contentType != "audio/x-m4a" && contentType != "image/jpeg" && contentType != "image/png" && contentType != "image/webp" && contentType != "video/mp4") {
+		return "", ErrInvalidRequest
+	}
+	expires := expiresAt.UTC().Sub(adapter.clock().UTC())
+	if expires < time.Second || expires > time.Minute {
+		return "", ErrInvalidRequest
+	}
+	request, err := adapter.presigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(adapter.bucket), Key: aws.String(key), ResponseContentType: aws.String(contentType), ResponseCacheControl: aws.String("private, no-store"), ResponseContentDisposition: aws.String("inline")}, func(options *s3.PresignOptions) { options.Expires = expires })
+	if err != nil {
+		return "", ErrDependency
+	}
+	return request.URL, nil
+}
+
 func NewS3Adapter(client *s3.Client, bucket string, clock func() time.Time) (*S3Adapter, error) {
 	if client == nil || !validBucket(bucket) || clock == nil {
 		return nil, ErrInvalidRequest
@@ -84,6 +100,7 @@ func (adapter *S3Adapter) PresignPut(ctx context.Context, key string, metadata O
 		ContentType:    aws.String(metadata.ContentType),
 		ContentLength:  aws.Int64(metadata.SizeBytes),
 		ChecksumSHA256: aws.String(checksum),
+		IfNoneMatch:    aws.String("*"),
 		Metadata:       map[string]string{"sha256": strings.ToLower(metadata.SHA256)},
 	}, func(options *s3.PresignOptions) { options.Expires = expires })
 	if err != nil {
@@ -91,6 +108,7 @@ func (adapter *S3Adapter) PresignPut(ctx context.Context, key string, metadata O
 	}
 	return request.URL, map[string]string{
 		"content-type":          metadata.ContentType,
+		"if-none-match":         "*",
 		"x-amz-checksum-sha256": checksum,
 		"x-amz-meta-sha256":     strings.ToLower(metadata.SHA256),
 	}, nil
@@ -107,12 +125,18 @@ func (adapter *S3Adapter) Inspect(ctx context.Context, key string) (ObjectMetada
 		return ObjectMetadata{}, fmt.Errorf("inspect media object: %w", err)
 	}
 	checksum := strings.ToLower(strings.TrimSpace(result.Metadata["sha256"]))
-	if checksum == "" && result.ChecksumSHA256 != nil {
+	if result.ChecksumSHA256 != nil {
 		decoded, decodeErr := base64.StdEncoding.DecodeString(aws.ToString(result.ChecksumSHA256))
-		if decodeErr == nil {
-			checksum = hex.EncodeToString(decoded)
+		if decodeErr != nil || len(decoded) != 32 {
+			return ObjectMetadata{}, errors.New("media object checksum is invalid")
 		}
+		actualChecksum := hex.EncodeToString(decoded)
+		if checksum != "" && checksum != actualChecksum {
+			return ObjectMetadata{}, errors.New("media object checksum does not match metadata")
+		}
+		checksum = actualChecksum
 	}
+
 	metadata := ObjectMetadata{
 		ContentType: strings.TrimSpace(aws.ToString(result.ContentType)),
 		SizeBytes:   aws.ToInt64(result.ContentLength),
@@ -153,7 +177,7 @@ func validObjectKey(value string) bool {
 }
 
 func validMetadataForS3(value ObjectMetadata) bool {
-	return value.SizeBytes > 0 && value.SizeBytes <= 50<<20 && value.ContentType != "" &&
+	return value.SizeBytes > 0 && value.SizeBytes <= 100<<20 && value.ContentType != "" &&
 		len(value.ContentType) <= 128 && regexpSHA256.MatchString(value.SHA256)
 }
 

@@ -3,6 +3,7 @@ package localverticals
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -67,17 +68,18 @@ func classifiedFeatured(value ClassifiedListing, now time.Time) bool {
 }
 
 func publicHome(value HomeListing) PublicHomeListing {
+	location := approximateHomeLocation(value.Latitude, value.Longitude)
 	return PublicHomeListing{
-		ID: value.ID, Revision: value.Revision, Title: value.Title, PropertyType: value.PropertyType,
+		ApproximateLocation: &location, ID: value.ID, Revision: value.Revision, Title: value.Title, PropertyType: value.PropertyType,
 		Purpose: value.Purpose, Locality: value.Locality, AreaSqFt: value.AreaSqFt, Bedrooms: value.Bedrooms,
-		Price: value.Price, Amenities: append([]string{}, value.Amenities...), Media: []MediaPresentation{},
+		Price: value.Price, Amenities: append([]string{}, value.Amenities...), Media: listingMediaDescriptors("homes", value.ID, value.Title, value.MediaAssetIDs),
 		KYCVerified: value.KYCVerified, Plan: value.Plan, FeaturedUntil: value.FeaturedUntil, Estimate: value.Estimate,
 		AllowedActions: append([]string{}, value.AllowedActions...), CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
 	}
 }
 
 func publicHomes(page HomePage) PublicHomePage {
-	result := PublicHomePage{Items: make([]PublicHomeListing, len(page.Items)), NextCursor: page.NextCursor}
+	result := PublicHomePage{SearchArea: page.SearchArea, Items: make([]PublicHomeListing, len(page.Items)), NextCursor: page.NextCursor}
 	for index, value := range page.Items {
 		result.Items[index] = publicHome(value)
 	}
@@ -86,8 +88,10 @@ func publicHomes(page HomePage) PublicHomePage {
 
 func publicClassified(value ClassifiedListing) PublicClassifiedListing {
 	return PublicClassifiedListing{
+		PublisherKind: value.PublisherKind, VendorTier: value.VendorTier,
+		Location: value.Location, GeographyStatus: value.GeographyStatus, Job: value.Job, Matrimony: value.Matrimony,
 		ID: value.ID, Revision: value.Revision, Category: value.Category, Title: value.Title,
-		Description: value.Description, Price: value.Price, Locality: value.Locality, Media: []MediaPresentation{},
+		Description: value.Description, Price: value.Price, Locality: value.Locality, Media: listingMediaDescriptors("classifieds", value.ID, value.Title, value.MediaAssetIDs),
 		Plan: value.Plan, ContactMasked: value.ContactMasked, WhatsAppEnabled: value.WhatsAppEnabled,
 		ExpiresAt: value.ExpiresAt, FeaturedUntil: value.FeaturedUntil,
 		AllowedActions: append([]string{}, value.AllowedActions...), CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
@@ -98,6 +102,14 @@ func publicClassifieds(page ClassifiedPage) PublicClassifiedPage {
 	result := PublicClassifiedPage{Items: make([]PublicClassifiedListing, len(page.Items)), NextCursor: page.NextCursor}
 	for index, value := range page.Items {
 		result.Items[index] = publicClassified(value)
+	}
+	return result
+}
+
+func listingMediaDescriptors(kind, id, title string, assets []string) []MediaPresentation {
+	result := []MediaPresentation{}
+	for _, asset := range assets {
+		result = append(result, MediaPresentation{AssetID: asset, ResolvePath: fmt.Sprintf("/v1/%s/listings/%s/media/%s:resolve", kind, id, asset), AltText: title})
 	}
 	return result
 }

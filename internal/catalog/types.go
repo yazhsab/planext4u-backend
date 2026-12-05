@@ -100,22 +100,24 @@ type Item struct {
 }
 
 type Page[T any] struct {
-	Items            []T              `json:"items"`
-	NextCursor       string           `json:"next_cursor,omitempty"`
-	HasMore          bool             `json:"has_more"`
-	ProjectionStatus ProjectionStatus `json:"projection_status"`
-	GeneratedAt      time.Time        `json:"generated_at"`
+	DiscoveryLocationRequired bool             `json:"discovery_location_required,omitempty"`
+	Items                     []T              `json:"items"`
+	NextCursor                string           `json:"next_cursor,omitempty"`
+	HasMore                   bool             `json:"has_more"`
+	ProjectionStatus          ProjectionStatus `json:"projection_status"`
+	GeneratedAt               time.Time        `json:"generated_at"`
 }
 
 type Home struct {
-	Categories         []Category                   `json:"categories"`
-	FeaturedItems      []Item                       `json:"featured_items"`
-	Recommendations    []Item                       `json:"recommendations"`
-	Leaderboard        []SellerLeader               `json:"leaderboard"`
-	HelpShortcuts      []HelpShortcut               `json:"help_shortcuts"`
-	ServiceCollections map[string]ServiceCollection `json:"service_collections"`
-	ProjectionStatus   ProjectionStatus             `json:"projection_status"`
-	GeneratedAt        time.Time                    `json:"generated_at"`
+	DiscoveryLocationRequired bool                         `json:"discovery_location_required,omitempty"`
+	Categories                []Category                   `json:"categories"`
+	FeaturedItems             []Item                       `json:"featured_items"`
+	Recommendations           []Item                       `json:"recommendations"`
+	Leaderboard               []SellerLeader               `json:"leaderboard"`
+	HelpShortcuts             []HelpShortcut               `json:"help_shortcuts"`
+	ServiceCollections        map[string]ServiceCollection `json:"service_collections"`
+	ProjectionStatus          ProjectionStatus             `json:"projection_status"`
+	GeneratedAt               time.Time                    `json:"generated_at"`
 }
 
 type SellerLeader struct {
@@ -186,6 +188,7 @@ type GeocodeCandidate struct {
 	PostalCode string  `json:"postal_code"`
 	Latitude   float64 `json:"latitude"`
 	Longitude  float64 `json:"longitude"`
+	Source     string  `json:"source,omitempty"`
 }
 
 type Suggestion struct {

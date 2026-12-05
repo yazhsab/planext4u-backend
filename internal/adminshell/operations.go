@@ -1,6 +1,8 @@
 package adminshell
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -34,16 +36,28 @@ func (handler *Handler) submitOperation(writer http.ResponseWriter, request *htt
 		Action   string          `json:"action"`
 		TargetID string          `json:"target_id"`
 		Reason   string          `json:"reason"`
-		Payload  map[string]any  `json:"payload"`
+		Payload  json.RawMessage `json:"payload"`
 	}
 	if !decodeJSON(request, &input) {
 		writeProblem(writer, request, http.StatusUnprocessableEntity, "ADMIN_OPERATION_INVALID", "Check the operation details and try again.")
 		return
 	}
-	change, err := handler.operations.Submit(operationPrincipal(session.Principal, capabilities), adminops.Command{
+	command := adminops.Command{
 		Domain: input.Domain, Action: input.Action, TargetID: input.TargetID, Reason: input.Reason,
-		Payload: input.Payload, CorrelationID: request.Header.Get("X-Correlation-ID"),
-	})
+		CorrelationID: request.Header.Get("X-Correlation-ID"),
+	}
+	if len(input.Payload) != 0 {
+		decoder := json.NewDecoder(bytes.NewReader(input.Payload))
+		if command.HasExactPayloadNumbers() {
+			decoder.UseNumber()
+		}
+		if decoder.Decode(&command.Payload) != nil {
+			writeProblem(writer, request, http.StatusUnprocessableEntity, "ADMIN_OPERATION_INVALID", "Check the operation details and try again.")
+			return
+		}
+	}
+	bindOperationAudit(request, command)
+	change, err := handler.operations.Submit(operationPrincipal(session.Principal, capabilities), command)
 	if err != nil {
 		handler.writeOperationError(writer, request, err)
 		return
@@ -117,12 +131,15 @@ func operationPrincipal(principal Principal, capabilities map[string]bool) admin
 	return adminops.Principal{
 		TenantID: principal.TenantID, Country: principal.SelectedCountry, SubjectID: principal.SubjectID,
 		Capabilities: capabilities, AuthMethods: append([]string(nil), principal.AuthMethods...),
+		Roles:           roleStrings(principal.Roles),
 		AuthenticatedAt: principal.AuthenticatedAt,
 	}
 }
 
 func (handler *Handler) writeOperationError(writer http.ResponseWriter, request *http.Request, err error) {
 	switch {
+	case errors.Is(err, adminops.ErrAuthorizationUnavailable):
+		writeProblem(writer, request, http.StatusServiceUnavailable, "ADMIN_AUTHORIZATION_UNAVAILABLE", "Administrative access could not be verified. Try again.")
 	case errors.Is(err, adminops.ErrForbidden):
 		writeProblem(writer, request, http.StatusForbidden, "ADMIN_OPERATION_FORBIDDEN", "This administrator cannot perform the requested operation.")
 	case errors.Is(err, adminops.ErrFreshMFARequired):
@@ -135,6 +152,22 @@ func (handler *Handler) writeOperationError(writer http.ResponseWriter, request 
 		writeProblem(writer, request, http.StatusConflict, "ADMIN_CHANGE_STALE", "The change was updated by another administrator. Refresh and try again.")
 	case errors.Is(err, adminops.ErrInvalidState):
 		writeProblem(writer, request, http.StatusConflict, "ADMIN_CHANGE_STATE_INVALID", "The change is no longer awaiting approval.")
+	case errors.Is(err, adminops.ErrErasureExecutionBlocked):
+		writeProblem(writer, request, http.StatusConflict, "ERASURE_EXECUTION_BLOCKED", "Current policy, retention, account deletion status or a hold blocks this erasure, or a receipt already exists.")
+	case errors.Is(err, adminops.ErrVendorBankPendingPayout):
+		writeProblem(writer, request, http.StatusConflict, "VENDOR_BANK_PAYOUT_PENDING", "An existing payout must be resolved before the vendor bank destination can change.")
+	case errors.Is(err, adminops.ErrCarrierApprovalEvidence):
+		writeProblem(writer, request, http.StatusConflict, "CARRIER_CONSIGNMENT_EVIDENCE_REQUIRED", "The current verified evidence must match the reviewed consignment before approval.")
+	case errors.Is(err, adminops.ErrVendorBankFreshEvidence):
+		writeProblem(writer, request, http.StatusConflict, "VENDOR_BANK_REPLACEMENT_REFRESH_REQUIRED", "Ask the vendor to refresh the verification for this exact proposal before approval.")
+	case errors.Is(err, adminops.ErrAdCashEvidence):
+		writeProblem(writer, request, http.StatusConflict, "ADVERTISING_CASH_EVIDENCE_MISMATCH", "The publisher and bank evidence did not match the cash reconciliation requirements.")
+	case errors.Is(err, adminops.ErrAdGeographyEvidence):
+		writeProblem(writer, request, http.StatusConflict, "ADVERTISING_GEOGRAPHY_EVIDENCE_MISMATCH", "The verified postal allocation must match the original credit and every current settled debit.")
+	case errors.Is(err, adminops.ErrAdGeographyConflict):
+		writeProblem(writer, request, http.StatusConflict, "ADVERTISING_GEOGRAPHY_STALE", "The allocation revision or evidence changed. Refresh its history before creating another proposal.")
+	case errors.Is(err, adminops.ErrAdCashConflict):
+		writeProblem(writer, request, http.StatusConflict, "ADVERTISING_CASH_ALREADY_RECONCILED", "This evidence cannot be recorded again. Review the existing receipts and proposal.")
 	case errors.Is(err, adminops.ErrExecutionFailed):
 		writeProblem(writer, request, http.StatusServiceUnavailable, "ADMIN_DOMAIN_EXECUTION_FAILED", "The owning service did not apply the operation. It remains safe to retry.")
 	default:

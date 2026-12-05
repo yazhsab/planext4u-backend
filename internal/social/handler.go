@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yazhsab/planext4u-backend/internal/media"
 	"io"
 	"net/http"
 	"strconv"
@@ -24,6 +25,10 @@ type Application interface {
 	CreateComment(Actor, string, string, CreateCommentRequest) (Comment, bool, error)
 	Follow(Actor, string, string) (Follow, bool, error)
 	AcceptFollow(Actor, string, string) (Follow, bool, error)
+	AcceptFollowRequest(Actor, string, string, string) (Follow, bool, error)
+	Collections(Actor, string, int) (CollectionPage, error)
+	CollectionContent(Actor, string, string, int) (CollectionContentPage, error)
+	FollowRequests(Actor, string, int) (FollowRequestPage, error)
 	SetRelationship(Actor, string, string, string) (Profile, bool, error)
 	ReportPost(Actor, string, string, ReportRequest) (Report, bool, error)
 	ModerationQueue(Actor) ([]Report, error)
@@ -57,6 +62,10 @@ func NewHandler(service Application) (http.Handler, error) {
 	}
 	handler := &Handler{service: service}
 	mux := http.NewServeMux()
+	handler.registerAvatarReads(mux)
+	handler.registerOwnerProfiles(mux)
+	handler.registerRecipientDiscovery(mux)
+	handler.registerCreatorTelemetry(mux)
 	mux.HandleFunc("GET /v1/social/feed", handler.feed)
 	mux.HandleFunc("POST /v1/social/posts", handler.createPost)
 	mux.HandleFunc("GET /v1/social/posts/{post_id}", handler.post)
@@ -72,22 +81,32 @@ func NewHandler(service Application) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/social/profiles/{profile_id}/follow", handler.follow)
 	mux.HandleFunc("PUT /v1/social/profiles/{profile_id}/relationship", handler.relationship)
 	mux.HandleFunc("POST /v1/social/follow-requests/{follower_id}/accept", handler.acceptFollow)
+	mux.HandleFunc("GET /v1/social/follow-requests", handler.followRequests)
 	mux.HandleFunc("POST /v1/social/media", handler.createMedia)
 	mux.HandleFunc("POST /v1/social/media/{media_id}/appeals", handler.appealMedia)
 	mux.HandleFunc("GET /v1/social/ephemeral", handler.ephemeral)
 	mux.HandleFunc("POST /v1/social/ephemeral", handler.createEphemeral)
 	mux.HandleFunc("PUT /v1/social/ephemeral/{content_id}/highlight", handler.highlight)
 	mux.HandleFunc("POST /v1/social/collections", handler.createCollection)
+	mux.HandleFunc("GET /v1/social/collections", handler.collections)
+	mux.HandleFunc("GET /v1/social/collections/{collection_id}", handler.collectionContent)
 	mux.HandleFunc("PUT /v1/social/collections/{collection_id}/posts", handler.collectionPost)
 	mux.HandleFunc("GET /v1/social/conversations", handler.conversations)
 	mux.HandleFunc("POST /v1/social/conversations", handler.openConversation)
 	mux.HandleFunc("POST /v1/social/conversations/{conversation_id}/accept", handler.acceptConversation)
 	mux.HandleFunc("GET /v1/social/conversations/{conversation_id}/messages", handler.messages)
+	mux.HandleFunc("POST /v1/social/conversations/{conversation_id}/messages/{message_id}/voice:resolve", handler.resolveVoiceMessage)
+	mux.HandleFunc("POST /v1/social/posts/{post_id}/media/{asset_id}/resolve", handler.resolvePostVisual)
+	mux.HandleFunc("POST /v1/social/ephemeral/{content_id}/media/resolve", handler.resolveEphemeralVisual)
 	mux.HandleFunc("POST /v1/social/conversations/{conversation_id}/messages", handler.sendMessage)
 	mux.HandleFunc("PUT /v1/social/presence", handler.setPresence)
 	mux.HandleFunc("GET /v1/social/presence/{profile_id}", handler.presence)
 	mux.HandleFunc("POST /v1/social/conversations/{conversation_id}/calls", handler.createCall)
 	mux.HandleFunc("POST /v1/social/calls/{call_id}/signals", handler.signalCall)
+	mux.HandleFunc("GET /v1/social/calls/incoming", handler.incomingCalls)
+	mux.HandleFunc("GET /v1/social/calls/{call_id}", handler.getCall)
+	mux.HandleFunc("GET /v1/social/calls/{call_id}/signals", handler.callSignals)
+	mux.HandleFunc("GET /v1/social/calls/{call_id}/ice-config", handler.callICEConfig)
 	mux.HandleFunc("GET /v1/moderation/reports", handler.moderationQueue)
 	mux.HandleFunc("POST /v1/moderation/reports/{report_id}/decision", handler.moderate)
 	mux.HandleFunc("POST /v1/moderation/media/{media_id}/process", handler.processMedia)
@@ -292,7 +311,18 @@ func (handler *Handler) acceptFollow(writer http.ResponseWriter, request *http.R
 	if !ok {
 		return
 	}
-	value, replay, err := handler.service.AcceptFollow(actor, request.Header.Get("Idempotency-Key"), request.PathValue("follower_id"))
+	var value Follow
+	var replay bool
+	var err error
+	if raw := request.Header.Get("If-Match"); raw != "" {
+		if len(raw) < 3 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+			handler.problem(writer, request, ErrInvalidRequest)
+			return
+		}
+		value, replay, err = handler.service.AcceptFollowRequest(actor, request.Header.Get("Idempotency-Key"), request.PathValue("follower_id"), raw[1:len(raw)-1])
+	} else {
+		value, replay, err = handler.service.AcceptFollow(actor, request.Header.Get("Idempotency-Key"), request.PathValue("follower_id"))
+	}
 	if err != nil {
 		handler.problem(writer, request, err)
 		return
@@ -367,6 +397,17 @@ func (handler *Handler) moderate(writer http.ResponseWriter, request *http.Reque
 func (handler *Handler) problem(writer http.ResponseWriter, request *http.Request, err error) {
 	status, code, detail := http.StatusInternalServerError, "SOCIAL_INTERNAL", "The social request could not be completed."
 	switch {
+	case errors.Is(err, ErrRewardsUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "SOCIAL_REWARDS_UNAVAILABLE", "Creator rewards are currently unavailable."
+	case errors.Is(err, ErrRecipientDiscoveryUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "SOCIAL_RECIPIENTS_UNAVAILABLE", "Recipient search is temporarily unavailable. Try again later."
+	case errors.Is(err, ErrCallRelayUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "CALL_RELAY_UNAVAILABLE", "Secure calling is temporarily unavailable."
+	case errors.Is(err, media.ErrDependency):
+		status, code, detail = http.StatusServiceUnavailable, "PRIVATE_MEDIA_UNAVAILABLE", "Private media verification is temporarily unavailable."
+	case errors.Is(err, media.ErrNotFound) || errors.Is(err, media.ErrConflict) || errors.Is(err, media.ErrInvalidRequest):
+		status, code, detail = http.StatusUnprocessableEntity, "PRIVATE_MEDIA_REFERENCE_INVALID", "A ready, owned media asset of the required purpose is required."
+
 	case errors.Is(err, ErrInvalidRequest):
 		status, code, detail = http.StatusUnprocessableEntity, "SOCIAL_REQUEST_INVALID", "The social request is invalid."
 	case errors.Is(err, ErrNotFound):
@@ -411,7 +452,7 @@ func socialListLimit(request *http.Request) int {
 func socialActor(writer http.ResponseWriter, request *http.Request) (Actor, bool) {
 	actor := Actor{
 		TenantID: strings.TrimSpace(request.Header.Get("X-Planext4u-Tenant")), Country: strings.TrimSpace(request.Header.Get("X-Planext4u-Country")),
-		Subject: strings.TrimSpace(request.Header.Get("X-Planext4u-Subject")), DeviceReference: strings.TrimSpace(request.Header.Get("X-Planext4u-Device")), Roles: strings.Split(request.Header.Get("X-Planext4u-Roles"), ","),
+		SessionID: strings.TrimSpace(request.Header.Get("X-Planext4u-Session")), Subject: strings.TrimSpace(request.Header.Get("X-Planext4u-Subject")), DeviceReference: strings.TrimSpace(request.Header.Get("X-Planext4u-Device")), Roles: strings.Split(request.Header.Get("X-Planext4u-Roles"), ","),
 		MFAVerified: strings.EqualFold(request.Header.Get("X-Planext4u-MFA"), "verified"),
 	}
 	if !validActor(actor) {

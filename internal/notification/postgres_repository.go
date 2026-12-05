@@ -15,8 +15,9 @@ import (
 )
 
 type PostgresRepository struct {
-	pool   *pgxpool.Pool
-	cipher TokenCipher
+	pool          *pgxpool.Pool
+	cipher        TokenCipher
+	segmentedPush bool
 }
 
 func NewPostgresRepository(pool *pgxpool.Pool, tokenCipher TokenCipher) (*PostgresRepository, error) {
@@ -30,15 +31,26 @@ func (repository *PostgresRepository) Ready(ctx context.Context) error {
 	var ready bool
 	if err := repository.pool.QueryRow(ctx, `
 		SELECT to_regclass('notification.preferences') IS NOT NULL
+		   AND has_function_privilege(current_user,'notification.preference_erased(uuid,text)','EXECUTE')
 		   AND to_regclass('notification.consents') IS NOT NULL
 		   AND to_regclass('notification.templates') IS NOT NULL
+		   AND has_table_privilege(current_user,to_regclass('notification.order_email_publications'),'SELECT')
 		   AND to_regclass('notification.deliveries') IS NOT NULL
+           AND has_table_privilege(current_user,to_regclass('notification.segmented_push'),'SELECT')
+           AND has_table_privilege(current_user,to_regclass('notification.segmented_push_targets'),'SELECT')
+           AND has_column_privilege(current_user,to_regclass('notification.segmented_push_targets'),'delivery_id','UPDATE')
+           AND has_function_privilege(current_user,to_regprocedure('notification.mark_segmented_push_dispatch(uuid,uuid,uuid,uuid)'),'EXECUTE')
 		   AND to_regclass('notification.provider_receipts') IS NOT NULL
+		   AND to_regclass('notification.resend_receipts') IS NOT NULL
+		   AND has_table_privilege(current_user,to_regclass('notification.resend_receipts'),'SELECT')
+		   AND has_table_privilege(current_user,to_regclass('notification.resend_receipts'),'INSERT')
 		   AND to_regclass('notification.push_device') IS NOT NULL
 		   AND to_regclass('messaging.outbox') IS NOT NULL
 		   AND EXISTS (
 		       SELECT 1 FROM information_schema.columns
-		       WHERE table_schema = 'notification' AND table_name = 'deliveries' AND column_name = 'claim_until'
+		       WHERE table_schema = 'notification' AND table_name = 'deliveries'
+		         AND column_name IN ('claim_until', 'claim_token', 'email_dispatched_at', 'resend_reference', 'resend_sender_sha256','segmented_push_dispatched_at')
+		       HAVING count(*) = 6
 		   )`).Scan(&ready); err != nil {
 		return fmt.Errorf("check notification schema readiness: %w", err)
 	}
@@ -53,7 +65,8 @@ func (repository *PostgresRepository) Preference(ctx context.Context, tenantID, 
 	err := repository.pool.QueryRow(ctx, `
 		SELECT tenant_id::text, subject_id, purpose, channel, enabled, version, updated_at
 		FROM notification.preferences
-		WHERE tenant_id = $1 AND subject_id = $2 AND purpose = $3 AND channel = $4`,
+		WHERE tenant_id = $1 AND subject_id = $2 AND purpose = $3 AND channel = $4
+		  AND NOT notification.preference_erased(tenant_id, subject_id)`,
 		tenantID, subjectID, purpose, channel).Scan(&value.TenantID, &value.SubjectID, &value.Purpose, &value.Channel, &value.Enabled, &value.Version, &value.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Preference{}, false, nil
@@ -72,7 +85,7 @@ func (repository *PostgresRepository) SavePreference(ctx context.Context, value 
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, value.TenantID, value.SubjectID, value.Purpose,
 			value.Channel, value.Enabled, value.Version, value.UpdatedAt)
 		if err != nil {
-			if notificationConflict(err) {
+			if notificationConflict(err) || preferenceErasureConflict(err) {
 				return ErrConflict
 			}
 			return fmt.Errorf("insert notification preference: %w", err)
@@ -86,6 +99,9 @@ func (repository *PostgresRepository) SavePreference(ctx context.Context, value 
 		value.TenantID, value.SubjectID, value.Purpose, value.Channel, value.Enabled,
 		value.Version, value.UpdatedAt, expectedVersion)
 	if err != nil {
+		if preferenceErasureConflict(err) {
+			return ErrConflict
+		}
 		return fmt.Errorf("update notification preference: %w", err)
 	}
 	if result.RowsAffected() != 1 {
@@ -94,6 +110,17 @@ func (repository *PostgresRepository) SavePreference(ctx context.Context, value 
 	return nil
 }
 
+func (repository *PostgresRepository) MarketingConsent(ctx context.Context, tenantID, country, subjectID string) (bool, error) {
+	admission, _ := ctx.Value(admissionContextKey{}).(recipientAdmission)
+	lookup, _ := ctx.Value(marketingConsentContextKey{}).(marketingConsentLookup)
+	if lookup == nil || admission.tenant != tenantID || admission.country != country || admission.subject != subjectID {
+		return false, ErrAuthorityUnavailable
+	}
+	return lookup(ctx)
+}
+
+// Consent reads retained historical notification data. Live dispatch obtains
+// its consent from Identity through MarketingConsent.
 func (repository *PostgresRepository) Consent(ctx context.Context, tenantID, subjectID string, purpose Purpose) (Consent, bool, error) {
 	var value Consent
 	err := repository.pool.QueryRow(ctx, `
@@ -182,7 +209,7 @@ func (repository *PostgresRepository) Queue(ctx context.Context, delivery Delive
 			 status, suppression_reason, provider_message_id, last_error_code,
 			 idempotency_key, created_at, updated_at, data, attempts, next_attempt_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-		        $15, $16, $17, $18, $19, $20::jsonb, 0, $18)`, delivery.ID, delivery.TenantID, delivery.Country,
+		        $15, $16, $17, $18, $19, $20::jsonb, 0, clock_timestamp())`, delivery.ID, delivery.TenantID, delivery.Country,
 		delivery.SubjectID, delivery.RecipientRef, delivery.Channel, delivery.Purpose, delivery.TemplateKey,
 		delivery.TemplateVersion, delivery.Locale, delivery.RenderedSubject, delivery.RenderedBody, delivery.Status,
 		nullableNotificationString(delivery.SuppressionReason), nullableNotificationString(delivery.ProviderMessageID),
@@ -212,6 +239,18 @@ func (repository *PostgresRepository) Queue(ctx context.Context, delivery Delive
 			return Delivery{}, false, fmt.Errorf("insert notification outbox event: %w", err)
 		}
 	}
+	if check := queueAdmission(ctx); check != nil {
+		reason, checkErr := check(ctx)
+		if checkErr != nil {
+			return Delivery{}, false, ErrAuthorityUnavailable
+		}
+		if reason != "" && delivery.Status == DeliveryQueued {
+			delivery.Status, delivery.SuppressionReason = DeliverySuppressed, reason
+			if _, err = transaction.Exec(ctx, `UPDATE notification.deliveries SET status='SUPPRESSED',suppression_reason=$2 WHERE id=$1`, delivery.ID, reason); err != nil {
+				return Delivery{}, false, err
+			}
+		}
+	}
 	if err := transaction.Commit(ctx); err != nil {
 		return Delivery{}, false, fmt.Errorf("commit notification queue: %w", err)
 	}
@@ -235,9 +274,11 @@ func (repository *PostgresRepository) QueuedDeliveryIDs(ctx context.Context, lim
 	}
 	if _, err := repository.pool.Exec(ctx, `
 		UPDATE notification.deliveries
-		SET status = CASE WHEN attempts >= 19 THEN 'FAILED' ELSE 'QUEUED' END,
+		SET status = CASE WHEN (email_dispatched_at IS NOT NULL OR segmented_push_dispatched_at IS NOT NULL) OR attempts >= 19 THEN 'FAILED' ELSE 'QUEUED' END,
 		    attempts = LEAST(attempts + 1, 20),
-		    last_error_code = 'DELIVERY_LEASE_EXPIRED', claim_until = NULL,
+		    last_error_code = CASE WHEN email_dispatched_at IS NOT NULL OR segmented_push_dispatched_at IS NOT NULL
+		        THEN 'PROVIDER_RESULT_UNKNOWN' ELSE 'DELIVERY_LEASE_EXPIRED' END,
+		    claim_until = NULL, claim_token = NULL,
 		    next_attempt_at = now() + (LEAST((1::bigint << LEAST(attempts, 8)), 300) * interval '1 second'),
 		    updated_at = now()
 		WHERE status = 'SENDING' AND claim_until <= now()`); err != nil {
@@ -246,9 +287,12 @@ func (repository *PostgresRepository) QueuedDeliveryIDs(ctx context.Context, lim
 	rows, err := repository.pool.Query(ctx, `
 		SELECT tenant_id::text, id::text
 		FROM notification.deliveries
-		WHERE status = 'QUEUED' AND next_attempt_at <= now()
+		WHERE status = 'QUEUED' AND attempts < 20 AND next_attempt_at <= now()
+          AND ($2 OR template_key NOT LIKE 'segmented-push-%')
+          AND (template_key NOT LIKE 'segmented-push-%' OR EXISTS (
+                SELECT 1 FROM notification.segmented_push_targets t WHERE t.tenant_id=deliveries.tenant_id AND t.delivery_id=deliveries.id))
 		ORDER BY created_at, id
-		LIMIT $1`, limit)
+		LIMIT $1`, limit, repository.segmentedPush)
 	if err != nil {
 		return nil, fmt.Errorf("list queued notification deliveries: %w", err)
 	}
@@ -266,12 +310,18 @@ func (repository *PostgresRepository) QueuedDeliveryIDs(ctx context.Context, lim
 
 func (repository *PostgresRepository) ClaimDelivery(ctx context.Context, tenantID, id string, claimedAt time.Time) (Delivery, bool, error) {
 	value, err := scanPostgresDelivery(repository.pool.QueryRow(ctx, `
-		UPDATE notification.deliveries SET status = 'SENDING', updated_at = $3::timestamptz, claim_until = $3::timestamptz + interval '1 minute'
-		WHERE tenant_id = $1 AND id = $2 AND status = 'QUEUED'
+		UPDATE notification.deliveries
+		SET status = 'SENDING', updated_at = $3::timestamptz,
+		    claim_until = clock_timestamp() + interval '1 minute', claim_token = gen_random_uuid()
+		WHERE tenant_id = $1 AND id = $2 AND status = 'QUEUED' AND attempts < 20
+		    AND ((channel <> 'EMAIL' AND template_key NOT LIKE 'segmented-push-%') OR next_attempt_at <= clock_timestamp())
+            AND ($4 OR template_key NOT LIKE 'segmented-push-%')
+            AND (template_key NOT LIKE 'segmented-push-%' OR EXISTS (
+                SELECT 1 FROM notification.segmented_push_targets t WHERE t.tenant_id=deliveries.tenant_id AND t.delivery_id=deliveries.id))
 		RETURNING id::text, tenant_id::text, country, subject_id, recipient_ref, channel,
 		          purpose, template_key, template_version, locale, rendered_subject,
 		          rendered_body, data, status, suppression_reason, provider_message_id,
-		          last_error_code, created_at, updated_at`, tenantID, id, claimedAt.UTC()))
+		          last_error_code, created_at, updated_at, claim_token::text`, tenantID, id, claimedAt.UTC(), repository.segmentedPush))
 	if errors.Is(err, pgx.ErrNoRows) {
 		current, currentErr := repository.Delivery(ctx, tenantID, id)
 		if currentErr != nil {
@@ -285,23 +335,54 @@ func (repository *PostgresRepository) ClaimDelivery(ctx context.Context, tenantI
 	return value, true, nil
 }
 
+func (repository *PostgresRepository) MarkEmailDispatch(ctx context.Context, value Delivery) error {
+	if !uuidPattern.MatchString(value.claimToken) {
+		return ErrConflict
+	}
+	result, err := repository.pool.Exec(ctx, `
+		UPDATE notification.deliveries
+		SET email_dispatched_at = clock_timestamp(), resend_reference = NULL, resend_sender_sha256 = NULL
+		WHERE tenant_id = $1 AND id = $2 AND claim_token = $3::uuid
+		    AND country = $4 AND subject_id = $5 AND channel = 'EMAIL' AND status = 'SENDING'
+		    AND email_dispatched_at IS NULL AND claim_until > clock_timestamp()`,
+		value.TenantID, value.ID, value.claimToken, value.Country, value.SubjectID)
+	if err != nil {
+		return fmt.Errorf("record email dispatch checkpoint: %w", err)
+	}
+	if result.RowsAffected() != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 func (repository *PostgresRepository) UpdateDelivery(ctx context.Context, value Delivery) error {
+	if !uuidPattern.MatchString(value.claimToken) {
+		return ErrConflict
+	}
 	data, err := json.Marshal(value.Data)
 	if err != nil {
 		return ErrInvalidRequest
 	}
 	result, err := repository.pool.Exec(ctx, `
 		UPDATE notification.deliveries
-		SET status = $3, suppression_reason = $4, provider_message_id = $5,
-		    last_error_code = $6, updated_at = $7, data = $8::jsonb,
+		SET status = CASE
+            WHEN $3 = 'QUEUED' AND (segmented_push_dispatched_at IS NOT NULL AND COALESCE($6,'') NOT IN ('RATE_LIMITED','PROVIDER_AUTH_FAILED') OR attempts >= 19)
+            THEN 'FAILED' ELSE $3 END,
+		    suppression_reason = $4, provider_message_id = $5,
+		    last_error_code = CASE
+            WHEN $3='QUEUED' AND segmented_push_dispatched_at IS NOT NULL AND COALESCE($6,'') NOT IN ('RATE_LIMITED','PROVIDER_AUTH_FAILED')
+            THEN 'PROVIDER_RESULT_UNKNOWN' ELSE $6 END, updated_at = $7, data = $8::jsonb,
 		    attempts = CASE WHEN $3 = 'QUEUED' THEN LEAST(attempts + 1, 20) ELSE attempts END,
 		    next_attempt_at = CASE WHEN $3 = 'QUEUED'
-		        THEN $7::timestamptz + (LEAST((1::bigint << LEAST(attempts, 8)), 300) * interval '1 second')
+		        THEN clock_timestamp() + (LEAST((1::bigint << LEAST(attempts, 8)), 300) * interval '1 second')
 		        ELSE next_attempt_at END,
-		    claim_until = NULL
-		WHERE tenant_id = $1 AND id = $2 AND status = 'SENDING'`, value.TenantID, value.ID, value.Status,
+		    claim_until = NULL, claim_token = NULL,
+		    email_dispatched_at = CASE WHEN $3 = 'QUEUED' THEN NULL ELSE email_dispatched_at END,
+            segmented_push_dispatched_at = CASE WHEN $3='QUEUED' AND $6 IN ('RATE_LIMITED','PROVIDER_AUTH_FAILED')
+                THEN NULL ELSE segmented_push_dispatched_at END
+		WHERE tenant_id = $1 AND id = $2 AND status = 'SENDING' AND claim_token = $9::uuid`, value.TenantID, value.ID, value.Status,
 		nullableNotificationString(value.SuppressionReason), nullableNotificationString(value.ProviderMessageID),
-		nullableNotificationString(value.LastErrorCode), value.UpdatedAt, string(data))
+		nullableNotificationString(value.LastErrorCode), value.UpdatedAt, string(data), value.claimToken)
 	if err != nil {
 		return fmt.Errorf("update notification delivery: %w", err)
 	}
@@ -318,12 +399,17 @@ func (repository *PostgresRepository) RecordReceipt(ctx context.Context, tenantI
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 	var status DeliveryStatus
+	var resendScoped bool
 	if err := transaction.QueryRow(ctx, `
-		SELECT status FROM notification.deliveries WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
-		tenantID, deliveryID).Scan(&status); errors.Is(err, pgx.ErrNoRows) {
+		SELECT status, resend_reference IS NOT NULL
+		FROM notification.deliveries WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+		tenantID, deliveryID).Scan(&status, &resendScoped); errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrNotFound
 	} else if err != nil {
 		return false, fmt.Errorf("lock notification delivery: %w", err)
+	}
+	if resendScoped {
+		return false, ErrConflict
 	}
 	if status == DeliveryDelivered || status == DeliveryFailed || status == DeliverySuppressed {
 		return false, nil
@@ -341,7 +427,8 @@ func (repository *PostgresRepository) RecordReceipt(ctx context.Context, tenantI
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE notification.deliveries
-		SET status = $3, provider_message_id = $4, last_error_code = $5, updated_at = $6
+		SET status = $3, provider_message_id = $4, last_error_code = $5, updated_at = $6,
+		    claim_until = NULL, claim_token = NULL
 		WHERE tenant_id = $1 AND id = $2`, tenantID, deliveryID, receipt.Status,
 		receipt.ProviderMessageID, nullableNotificationString(receipt.ErrorCode), receipt.OccurredAt.UTC()); err != nil {
 		return false, fmt.Errorf("apply notification receipt: %w", err)
@@ -427,7 +514,7 @@ type notificationRow interface {
 
 const deliverySelect = `SELECT id::text, tenant_id::text, country, subject_id, recipient_ref, channel,
 	purpose, template_key, template_version, locale, rendered_subject, rendered_body,
-	data, status, suppression_reason, provider_message_id, last_error_code, created_at, updated_at
+	data, status, suppression_reason, provider_message_id, last_error_code, created_at, updated_at, claim_token::text
 	FROM notification.deliveries`
 
 func deliveryByIdempotency(ctx context.Context, querier interface {
@@ -439,15 +526,18 @@ func deliveryByIdempotency(ctx context.Context, querier interface {
 func scanPostgresDelivery(row notificationRow) (Delivery, error) {
 	var value Delivery
 	var data []byte
-	var suppression, providerID, lastError *string
+	var suppression, providerID, lastError, claimToken *string
 	if err := row.Scan(&value.ID, &value.TenantID, &value.Country, &value.SubjectID, &value.RecipientRef,
 		&value.Channel, &value.Purpose, &value.TemplateKey, &value.TemplateVersion, &value.Locale,
 		&value.RenderedSubject, &value.RenderedBody, &data, &value.Status, &suppression,
-		&providerID, &lastError, &value.CreatedAt, &value.UpdatedAt); err != nil {
+		&providerID, &lastError, &value.CreatedAt, &value.UpdatedAt, &claimToken); err != nil {
 		return Delivery{}, err
 	}
 	if err := json.Unmarshal(data, &value.Data); err != nil {
 		return Delivery{}, errors.New("stored notification data is invalid")
+	}
+	if claimToken != nil {
+		value.claimToken = *claimToken
 	}
 	if suppression != nil {
 		value.SuppressionReason = *suppression
@@ -491,6 +581,11 @@ func nullableNotificationString(value string) any {
 func notificationConflict(err error) bool {
 	var postgresError *pgconn.PgError
 	return errors.As(err, &postgresError) && postgresError.Code == "23505"
+}
+
+func preferenceErasureConflict(err error) bool {
+	var postgresError *pgconn.PgError
+	return errors.As(err, &postgresError) && postgresError.Code == "P4E01"
 }
 
 func validNotificationUUID(value string) bool {

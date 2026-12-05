@@ -498,8 +498,8 @@ func TestSocialCommandsDeclareTypedBodiesOrIntentionalBodylessSemantics(t *testi
 			}
 		}
 	}
-	if typed != 20 || bodyless != len(expectedBodyless) {
-		t.Fatalf("social command coverage typed=%d bodyless=%d, want 20/%d", typed, bodyless, len(expectedBodyless))
+	if typed != 29 || bodyless != len(expectedBodyless) {
+		t.Fatalf("social command coverage typed=%d bodyless=%d, want 29/%d", typed, bodyless, len(expectedBodyless))
 	}
 }
 
@@ -552,13 +552,13 @@ func TestSocialListsAreBoundedAndProfilesAreDiscoverable(t *testing.T) {
 	}
 }
 
-func TestSupplyCommandsDeclareTypedBodies(t *testing.T) {
+func TestSupplyCommandsDeclareTypedBodiesOrIntentionalBodylessSemantics(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
 	readJSON(t, "api/openapi/supply.openapi.json", &document)
 	paths := document["paths"].(map[string]any)
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
-	typed := 0
+	typed, bodyless := 0, 0
 	for path, rawMethods := range paths {
 		methods := rawMethods.(map[string]any)
 		for _, method := range []string{"post", "put", "patch"} {
@@ -569,6 +569,10 @@ func TestSupplyCommandsDeclareTypedBodies(t *testing.T) {
 			operation := rawOperation.(map[string]any)
 			operationID := operation["operationId"].(string)
 			requestBody, hasBody := operation["requestBody"].(map[string]any)
+			if operationID == "submitVendorPromotionReview" && operation["x-planext4u-bodyless-command"] == true && !hasBody {
+				bodyless++
+				continue
+			}
 			if !hasBody || operation["x-planext4u-bodyless-command"] == true {
 				t.Errorf("%s %s %s must declare a typed request body", method, path, operationID)
 				continue
@@ -577,8 +581,8 @@ func TestSupplyCommandsDeclareTypedBodies(t *testing.T) {
 			assertComponentRequestBody(t, method, path, requestBody, schemas)
 		}
 	}
-	if typed != 15 {
-		t.Fatalf("supply command coverage typed=%d, want 15", typed)
+	if typed != 22 || bodyless != 1 {
+		t.Fatalf("supply command coverage typed=%d bodyless=%d, want 22 and 1", typed, bodyless)
 	}
 }
 
@@ -589,9 +593,10 @@ func TestRiderCommandsDeclareTypedBodiesOrIntentionalBodylessSemantics(t *testin
 	paths := document["paths"].(map[string]any)
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
 	expectedBodyless := map[string]bool{
-		"acceptRiderOffer": true,
-		"endRiderDuty":     true,
-		"markRiderPickup":  true,
+		"acceptRiderOffer":    true,
+		"endRiderDuty":        true,
+		"endRiderDutySession": true,
+		"markRiderPickup":     true,
 	}
 	typed, bodyless := 0, 0
 	for path, rawMethods := range paths {
@@ -621,8 +626,8 @@ func TestRiderCommandsDeclareTypedBodiesOrIntentionalBodylessSemantics(t *testin
 		typed++
 		assertComponentRequestBody(t, "post", path, requestBody, schemas)
 	}
-	if typed != 7 || bodyless != len(expectedBodyless) {
-		t.Fatalf("rider command coverage typed=%d bodyless=%d, want 7/%d", typed, bodyless, len(expectedBodyless))
+	if typed != 11 || bodyless != len(expectedBodyless) {
+		t.Fatalf("rider command coverage typed=%d bodyless=%d, want 11/%d", typed, bodyless, len(expectedBodyless))
 	}
 }
 
@@ -695,8 +700,8 @@ func TestLocalVerticalContractUsesBoundedSafeReadsAndTypedCommands(t *testing.T)
 			t.Errorf("POST %s has invalid request schema %q", path, ref)
 		}
 	}
-	if typed != 8 || bodyless != len(expectedBodyless) {
-		t.Fatalf("local command coverage typed=%d bodyless=%d, want 8/%d", typed, bodyless, len(expectedBodyless))
+	if typed != 20 || bodyless != len(expectedBodyless) {
+		t.Fatalf("local command coverage typed=%d bodyless=%d, want 20/%d", typed, bodyless, len(expectedBodyless))
 	}
 
 	for _, schemaName := range []string{"PublicHomeListing", "PublicClassifiedListing"} {
@@ -712,8 +717,16 @@ func TestLocalVerticalContractUsesBoundedSafeReadsAndTypedCommands(t *testing.T)
 		}
 	}
 	mediaProperties := schemas["MediaPresentation"].(map[string]any)["properties"].(map[string]any)
-	if _, exposed := mediaProperties["asset_id"]; exposed {
-		t.Fatal("public local-vertical media exposes opaque asset identifiers")
+	if _, identified := mediaProperties["asset_id"]; !identified {
+		t.Fatal("listing media has no opaque identity for domain-authorized refresh")
+	}
+	if _, scoped := mediaProperties["resolve_path"]; !scoped {
+		t.Fatal("listing media refresh lacks a scoped resolver path")
+	}
+	for _, secret := range []string{"object_key", "owner_id", "storage_key", "grant", "upload_url"} {
+		if _, exposed := mediaProperties[secret]; exposed {
+			t.Fatalf("listing media exposes private capability %s", secret)
+		}
 	}
 
 	reads := []struct {

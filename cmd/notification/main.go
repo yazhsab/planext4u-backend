@@ -11,13 +11,16 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/carrierruntime"
 	"github.com/yazhsab/planext4u-backend/internal/notification"
+	"github.com/yazhsab/planext4u-backend/internal/participants"
 	platformconfig "github.com/yazhsab/planext4u-backend/internal/platform/config"
 	"github.com/yazhsab/planext4u-backend/internal/platform/logging"
 	"github.com/yazhsab/planext4u-backend/internal/platform/server"
@@ -36,9 +39,12 @@ type runtimeConfig struct {
 	deviceTokenKeyFile       string
 	deviceTokenKeyVersion    int
 	firebaseCredentialsFile  string
+	email                    emailRuntime
+	resendWebhookSecretFile  string
 	providerTimeout          time.Duration
 	pollInterval             time.Duration
 	batchSize                int
+	segmentedPushEnabled     bool
 	orderNotificationKeyFile string
 	orderTemplateVersion     int64
 }
@@ -93,7 +99,11 @@ func run() int {
 		logger.Error("check notification repository", "error", "notification schema is unavailable")
 		return 1
 	}
+	if runtime.segmentedPushEnabled {
+		repository.EnableSegmentedPush()
+	}
 	providers := map[notification.Channel]notification.Provider{}
+	pushProject := ""
 	if runtime.firebaseCredentialsFile != "" {
 		credentials, readErr := readRegularFile(runtime.firebaseCredentialsFile, 64*1024)
 		if readErr != nil {
@@ -106,18 +116,40 @@ func run() int {
 			logger.Error("configure Firebase token source", "error", "Firebase credentials are invalid")
 			return 2
 		}
-		provider, providerErr := notification.NewFCMProvider(tokenSource.ProjectID(), repository, tokenSource, providerClient)
+		pushProject = tokenSource.ProjectID()
+		provider, providerErr := notification.NewFCMProvider(pushProject, repository, tokenSource, providerClient)
 		if providerErr != nil {
 			logger.Error("configure Firebase provider", "error", providerErr)
 			return 2
 		}
 		providers[notification.ChannelPush] = provider
 	}
+	if runtime.email.from != "" {
+		provider, err := configureEmail(startupContext, pool, runtime.email, pushProject, runtime.providerTimeout)
+		if err != nil {
+			logger.Error("configure transactional email", "error", err)
+			return 2
+		}
+		providers[notification.ChannelEmail] = provider
+	}
 	service, err := notification.NewService(repository, providers, time.Now)
 	if err != nil {
 		logger.Error("configure notification service", "error", err)
 		return 2
 	}
+	participantAuthority, err := participants.NewService(pool, time.Now)
+	if err != nil || participantAuthority.Ready(startupContext) != nil {
+		logger.Error("check notification participant authority", "error", "participant authority schema is unavailable")
+		return 1
+	}
+	service.SetParticipantGuard(participantAuthority)
+	contactabilityReady, closeContactability, err := configureNotificationContactability(startupContext, poolConfig, service, os.LookupEnv)
+	if err != nil {
+		logger.Error("check notification contactability", "error", "current recipient authority is unavailable")
+		return 2
+	}
+	defer closeContactability()
+
 	var application http.Handler
 	if runtime.orderNotificationKeyFile != "" {
 		internalKey, readErr := readRegularFile(runtime.orderNotificationKeyFile, 4096)
@@ -133,6 +165,29 @@ func run() int {
 		logger.Error("configure notification handler", "error", err)
 		return 2
 	}
+	if runtime.resendWebhookSecretFile != "" {
+		value, err := carrierruntime.ReadPrivateFile(runtime.resendWebhookSecretFile, 256)
+		if err != nil {
+			logger.Error("load Resend webhook signing secret", "error", "signing secret is unavailable")
+			return 2
+		}
+		webhook, err := notification.NewResendWebhookHandler(repository, strings.TrimSpace(string(value)), time.Now)
+		clear(value)
+		if err != nil {
+			logger.Error("configure Resend webhook", "error", "signing secret is invalid")
+			return 2
+		}
+		mux := http.NewServeMux()
+		mux.Handle("POST "+notification.ResendWebhookPath, webhook)
+		mux.Handle("/", application)
+		application = mux
+	}
+	exportSources, err := configureAccountExportSources(startupContext, pool, os.LookupEnv)
+	if err != nil {
+		logger.Error("configure account export sources", "error", "source authentication, owner schema or configuration unavailable")
+		return 2
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(providers) > 0 {
@@ -158,7 +213,20 @@ func run() int {
 		}
 	}()
 	httpServer := server.New(runtime.service, logger, version,
-		server.WithTelemetry(observability), server.WithApplication(application, notificationRoute), server.WithReadiness(repository.Ready))
+		server.WithTelemetry(observability), server.WithApplication(exportSources.Wrap(application), exportSources.Route(notificationRoute)), server.WithReadiness(exportSources.Readiness(func(ctx context.Context) error {
+			if err := repository.Ready(ctx); err != nil {
+				return err
+			}
+			if err := participantAuthority.Ready(ctx); err != nil {
+				return err
+			}
+			if runtime.email.provider != "" {
+				if err := emailRecipientReady(ctx, pool); err != nil {
+					return err
+				}
+			}
+			return contactabilityReady(ctx)
+		})))
 	logger.Info("notification service starting", "environment", runtime.service.Environment, "address", runtime.service.HTTPAddress)
 	if err := httpServer.Serve(ctx); err != nil {
 		logger.Error("notification service stopped unexpectedly", "error", err)
@@ -181,6 +249,22 @@ func processLoop(ctx context.Context, logger *slog.Logger, repository *notificat
 					logger.Error("process notification delivery", "delivery_id", value.ID, "error", err)
 				}
 			}
+		}
+		if runtime.segmentedPushEnabled {
+			batchContext, stopBatch := context.WithTimeout(ctx, runtime.pollInterval)
+			for count := 0; count < min(runtime.batchSize, 10); count++ {
+				found, err := repository.QueueNextSegmentedPush(batchContext, service)
+				if err != nil {
+					if batchContext.Err() == nil {
+						logger.Error("queue segmented push batch", "error", "notification queue unavailable")
+					}
+					break
+				}
+				if !found {
+					break
+				}
+			}
+			stopBatch()
 		}
 		select {
 		case <-ctx.Done():
@@ -217,6 +301,17 @@ func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error
 		firebaseCredentialsFile: requiredValue(lookup, "FIREBASE_SERVICE_ACCOUNT_FILE"), providerTimeout: 15 * time.Second,
 		pollInterval: time.Second, batchSize: 50, databaseMaxConns: 50, databaseMinConns: 5, databaseMaxLifetime: 30 * time.Minute,
 		orderNotificationKeyFile: requiredValue(lookup, "ORDER_NOTIFICATION_HMAC_KEY_FILE"), orderTemplateVersion: 1,
+		resendWebhookSecretFile: requiredValue(lookup, "RESEND_WEBHOOK_SECRET_FILE"),
+	}
+	switch requiredValue(lookup, "SEGMENTED_PUSH_ENABLED") {
+	case "", "false":
+	case "true":
+		if result.firebaseCredentialsFile == "" || requiredValue(lookup, "NOTIFICATION_CONTACTABILITY_ENABLED") != "true" {
+			return runtimeConfig{}, errors.New("segmented push needs Firebase and recipient authority")
+		}
+		result.segmentedPushEnabled = true
+	default:
+		return runtimeConfig{}, errors.New("invalid segmented push setting")
 	}
 	for key, destination := range map[string]*time.Duration{
 		"PROVIDER_TIMEOUT": &result.providerTimeout, "POLL_INTERVAL": &result.pollInterval,
@@ -261,15 +356,22 @@ func loadRuntimeConfig(lookup func(string) (string, bool)) (runtimeConfig, error
 	if (result.databaseURLFile == "") == (result.databaseURL == "") || result.deviceTokenKeyFile == "" ||
 		result.deviceTokenKeyVersion < 1 || result.deviceTokenKeyVersion > 1_000_000 ||
 		result.providerTimeout < time.Second || result.providerTimeout > time.Minute || result.pollInterval < 100*time.Millisecond || result.pollInterval > time.Minute ||
-		result.batchSize < 1 || result.batchSize > 100 || result.orderTemplateVersion < 1 || result.databaseMaxConns < 1 || result.databaseMaxConns > 500 ||
+		result.batchSize < 1 || result.batchSize > 100 || result.orderTemplateVersion < 1 || result.databaseMaxConns < 2 || result.databaseMaxConns > 500 ||
 		result.databaseMinConns < 0 || result.databaseMinConns > result.databaseMaxConns || result.databaseMaxLifetime < time.Minute || result.databaseMaxLifetime > 24*time.Hour {
 		return runtimeConfig{}, errors.New("required notification service settings are missing or outside their safe range")
+	}
+	if result.resendWebhookSecretFile != "" && !filepath.IsAbs(result.resendWebhookSecretFile) {
+		return runtimeConfig{}, errors.New("RESEND_WEBHOOK_SECRET_FILE must be an absolute private file path")
 	}
 	if base.Environment != platformconfig.EnvironmentDevelopment && result.firebaseCredentialsFile == "" {
 		return runtimeConfig{}, errors.New("Firebase credentials are required outside development")
 	}
 	if base.Environment != platformconfig.EnvironmentDevelopment && result.orderNotificationKeyFile == "" {
 		return runtimeConfig{}, errors.New("order notification authentication key is required outside development")
+	}
+	result.email, err = loadEmailRuntime(lookup)
+	if err != nil || (result.email.from != "" && result.providerTimeout >= 30*time.Second) {
+		return runtimeConfig{}, errors.New("invalid transactional email configuration")
 	}
 	return result, nil
 }
@@ -337,7 +439,7 @@ func requiredValue(lookup func(string) (string, bool), key string) string {
 }
 
 func notificationRoute(request *http.Request) string {
-	if request.URL.Path == "/v1/notifications/devices/current" {
+	if request.URL.Path == "/v1/notifications/devices/current" || request.URL.Path == notification.ResendWebhookPath {
 		return request.URL.Path
 	}
 	parts := strings.Split(strings.Trim(request.URL.Path, "/"), "/")

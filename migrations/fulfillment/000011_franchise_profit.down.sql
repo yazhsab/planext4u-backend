@@ -1,0 +1,5 @@
+SET ROLE planext4u_fulfillment_owner;
+DROP TABLE fulfillment.franchise_commands,fulfillment.franchise_profit_entries,fulfillment.franchise_source_claims,
+ fulfillment.franchise_batches,fulfillment.franchise_costs,fulfillment.franchise_licenses,
+ fulfillment.franchise_centers,fulfillment.franchise_rules;
+RESET ROLE;

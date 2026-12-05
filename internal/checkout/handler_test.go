@@ -13,6 +13,25 @@ import (
 	"github.com/yazhsab/planext4u-backend/internal/payment"
 )
 
+func TestPlacementRecoveryResponsesPreserveRetryMeaning(t *testing.T) {
+	t.Parallel()
+	handler := &Handler{}
+	for _, test := range []struct {
+		err         error
+		status      int
+		code, retry string
+	}{
+		{ErrPlacementPending, http.StatusServiceUnavailable, "CHECKOUT_PLACEMENT_PENDING", "5"},
+		{ErrPlacementCancelled, http.StatusConflict, "CHECKOUT_PLACEMENT_CANCELLED", ""},
+	} {
+		response := httptest.NewRecorder()
+		handler.writeError(response, httptest.NewRequest(http.MethodPost, "/v1/checkout/orders", nil), test.err)
+		if response.Code != test.status || response.Header().Get("Retry-After") != test.retry || !strings.Contains(response.Body.String(), test.code) {
+			t.Errorf("placement response: status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+		}
+	}
+}
+
 func TestPhase3CustomerTransactionAPI(t *testing.T) {
 	t.Parallel()
 	fixture := newCheckoutFixture(t, WalletHybrid)

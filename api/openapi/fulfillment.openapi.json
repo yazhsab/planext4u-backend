@@ -1,6 +1,15 @@
 {
   "components": {
     "parameters": {
+      "DutyID": {
+        "in": "path",
+        "name": "duty_id",
+        "required": true,
+        "schema": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
       "IdempotencyKey": {
         "in": "header",
         "name": "Idempotency-Key",
@@ -173,6 +182,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "shipment_id": {
+            "type": "string"
           }
         },
         "required": [
@@ -185,12 +197,109 @@
         ],
         "type": "object"
       },
+      "CreateDispatchTaskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cod_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "counterparty_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "customer_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "delivery_otp": {
+            "pattern": "^[0-9]{6}$",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "distance_meters": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "dropoff": {
+            "$ref": "#/components/schemas/Stop"
+          },
+          "earning": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "order_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "order_type": {
+            "enum": [
+              "PRODUCT",
+              "FOOD"
+            ],
+            "type": "string"
+          },
+          "pickup": {
+            "$ref": "#/components/schemas/Stop"
+          },
+          "region_id": {
+            "type": "string"
+          },
+          "shipment_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "territory_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "zone_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "order_id",
+          "order_type",
+          "region_id",
+          "territory_id",
+          "zone_id",
+          "pickup",
+          "dropoff",
+          "distance_meters",
+          "earning",
+          "delivery_otp",
+          "customer_id",
+          "counterparty_id"
+        ],
+        "type": "object"
+      },
+      "DeliveryCompletionRecovery": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": ["CONFIRMED", "OPEN", "CHANGED"],
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/DeliveryTask"
+          }
+        },
+        "required": ["state"],
+        "type": "object"
+      },
       "DeliveryCompletionRequest": {
         "additionalProperties": false,
         "properties": {
           "blurred_photo_asset_id": {
             "type": "string",
             "x-planext4u-sensitive": true
+          },
+          "cash_collected": {
+            "description": "Required true only when the assigned immutable COD amount is positive.",
+            "type": "boolean"
           },
           "otp": {
             "type": "string",
@@ -241,6 +350,19 @@
           "assigned_rider_id": {
             "type": "string"
           },
+          "cash_collected": {
+            "type": "boolean"
+          },
+          "cod_amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "delivered_at": {
             "anyOf": [
               {
@@ -260,6 +382,9 @@
           },
           "earning": {
             "$ref": "#/components/schemas/Money"
+          },
+          "facility_id": {
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -311,6 +436,9 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "shipment_id": {
+            "type": "string"
           },
           "status": {
             "$ref": "#/components/schemas/DeliveryStatus",
@@ -432,6 +560,98 @@
         ],
         "type": "object"
       },
+      "FranchiseBankEligibility": {
+        "additionalProperties": false,
+        "properties": {
+          "bank_verification_available": {
+            "type": "boolean"
+          },
+          "eligible": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "eligible",
+          "bank_verification_available"
+        ],
+        "type": "object"
+      },
+      "HostedBankAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "holder_name": {
+            "maxLength": 120,
+            "minLength": 2,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "ifsc": {
+            "pattern": "^[A-Z]{4}0[A-Z0-9]{6}$",
+            "type": "string"
+          },
+          "last4": {
+            "pattern": "^[0-9]{4}$",
+            "type": "string"
+          },
+          "reference": {
+            "pattern": "^bankref_[a-f0-9]{32}$",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          }
+        },
+        "required": [
+          "reference",
+          "holder_name",
+          "last4",
+          "ifsc"
+        ],
+        "type": "object"
+      },
+      "HostedBankSession": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/HostedBankAccount"
+          },
+          "continue_url": {
+            "format": "uri",
+            "pattern": "^https://",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "expected_holder_name": {
+            "maxLength": 120,
+            "minLength": 2,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "CREATING",
+              "PENDING",
+              "VERIFIED",
+              "REJECTED",
+              "EXPIRED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "expected_holder_name",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "LedgerEntry": {
         "additionalProperties": false,
         "properties": {
@@ -464,6 +684,21 @@
           "net": {
             "$ref": "#/components/schemas/Money"
           },
+          "payout_eligible": {
+            "type": "boolean"
+          },
+          "payout_state": {
+            "enum": [
+              "AVAILABLE",
+              "COOLING",
+              "RESERVED",
+              "PAID",
+              "ACCOUNT_NOT_VERIFIED",
+              "UNAVAILABLE",
+              "REQUIRES_REVIEW"
+            ],
+            "type": "string"
+          },
           "reference_id": {
             "type": "string"
           },
@@ -482,7 +717,8 @@
           "net",
           "calculation_version",
           "available_at",
-          "created_at"
+          "created_at",
+          "payout_eligible"
         ],
         "type": "object"
       },
@@ -579,6 +815,44 @@
         ],
         "type": "object"
       },
+      "OfflineCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "maxLength": 128,
+            "minLength": 16,
+            "type": "string"
+          },
+          "device_sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "LOCATION",
+              "PICKUP"
+            ],
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "device_sequence",
+          "kind"
+        ],
+        "type": "object"
+      },
       "OfflineResult": {
         "additionalProperties": false,
         "properties": {
@@ -611,11 +885,30 @@
           "account_id": {
             "type": "string"
           },
+          "account_name": {
+            "type": "string"
+          },
           "amount": {
             "$ref": "#/components/schemas/Money"
           },
+          "application_role": {
+            "enum": [
+              "VENDOR",
+              "RIDER"
+            ],
+            "type": "string"
+          },
           "attempt_count": {
             "type": "integer"
+          },
+          "bank_reference": {
+            "type": "string"
+          },
+          "can_cancel": {
+            "type": "boolean"
+          },
+          "can_retry": {
+            "type": "boolean"
           },
           "created_at": {
             "format": "date-time",
@@ -637,10 +930,16 @@
             "type": "string",
             "x-planext4u-sensitive": true
           },
+          "requires_reconciliation": {
+            "type": "boolean"
+          },
           "revision": {
             "type": "integer"
           },
           "second_approver_id": {
+            "type": "string"
+          },
+          "settlement_reference": {
             "type": "string"
           },
           "status": {
@@ -650,6 +949,11 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "verified_paid_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -661,7 +965,11 @@
           "entry_ids",
           "attempt_count",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "verified_paid_minor",
+          "requires_reconciliation",
+          "can_cancel",
+          "can_retry"
         ],
         "type": "object"
       },
@@ -671,7 +979,13 @@
           "FIRST_APPROVED",
           "APPROVED",
           "FAILED",
-          "PAID"
+          "PAID",
+          "QUEUED",
+          "DISPATCHING",
+          "UNKNOWN",
+          "PENDING",
+          "CANCELLED",
+          "REQUIRES_REVIEW"
         ],
         "type": "string"
       },
@@ -703,6 +1017,11 @@
           "currency": {
             "type": "string"
           },
+          "funding_shortfall_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
           "ledger_net_minor": {
             "type": "integer"
           },
@@ -712,7 +1031,20 @@
           "pending_minor": {
             "type": "integer"
           },
+          "requires_reconciliation": {
+            "type": "boolean"
+          },
+          "unverified_legacy_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
           "variance_minor": {
+            "type": "integer"
+          },
+          "verified_paid_minor": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -723,8 +1055,34 @@
           "ledger_net_minor",
           "paid_minor",
           "pending_minor",
-          "variance_minor"
+          "variance_minor",
+          "verified_paid_minor",
+          "unverified_legacy_minor",
+          "funding_shortfall_minor",
+          "requires_reconciliation"
         ],
+        "type": "object"
+      },
+      "RecoverRiderOfflineCommandsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/OfflineCommand"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "commands"
+        ],
+        "type": "object"
+      },
+      "RefreshHostedBankRequest": {
+        "additionalProperties": false,
+        "properties": {},
         "type": "object"
       },
       "RegionalDashboard": {
@@ -779,6 +1137,91 @@
           "region_id",
           "territories",
           "unassigned_tasks"
+        ],
+        "type": "object"
+      },
+      "RegisterRiderDocumentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "kind": {
+            "pattern": "^[A-Z_]{2,40}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "RegisterRiderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "bank_reference": {
+            "pattern": "^bankref_[A-Za-z0-9_-]{8,100}$",
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/RegisterRiderDocumentRequest"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "full_name": {
+            "minLength": 2,
+            "type": "string"
+          },
+          "phone_masked": {
+            "description": "Optional masked display metadata; authoritative contact belongs to identity service.",
+            "pattern": "^\\*{2,8}[0-9]{4}$",
+            "type": "string"
+          },
+          "vehicle_number": {
+            "minLength": 4,
+            "type": "string"
+          },
+          "vehicle_type": {
+            "pattern": "^[A-Z_]{3,24}$",
+            "type": "string"
+          },
+          "zones": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "bank_reference",
+          "documents",
+          "full_name",
+          "vehicle_number",
+          "vehicle_type",
+          "zones"
+        ],
+        "type": "object"
+      },
+      "ReviewRiderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "type": "boolean"
+          },
+          "reason": {
+            "minLength": 8,
+            "type": "string"
+          }
+        },
+        "required": [
+          "approved",
+          "reason"
         ],
         "type": "object"
       },
@@ -875,6 +1318,11 @@
           "phone_masked": {
             "type": "string"
           },
+          "review_reason": {
+            "maxLength": 500,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
           "revision": {
             "type": "integer"
           },
@@ -928,6 +1376,90 @@
           "SUSPENDED"
         ],
         "type": "string"
+      },
+      "ShipmentTracking": {
+        "additionalProperties": false,
+        "properties": {
+          "delivery_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "location": {
+            "additionalProperties": false,
+            "properties": {
+              "accuracy_m": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "captured_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "point": {
+                "$ref": "#/components/schemas/Point"
+              }
+            },
+            "required": [
+              "point",
+              "accuracy_m",
+              "captured_at"
+            ],
+            "type": "object"
+          },
+          "order_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "rider_id": {
+            "type": "string",
+            "x-planext4u-sensitive": true
+          },
+          "shipment_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "shipment_id",
+          "status",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "StartHostedBankRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "holder_name": {
+            "maxLength": 120,
+            "minLength": 2,
+            "type": "string",
+            "x-planext4u-sensitive": true
+          }
+        },
+        "required": [
+          "holder_name"
+        ],
+        "type": "object"
+      },
+      "StartRiderDutyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "zone_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone_id"
+        ],
+        "type": "object"
       },
       "Stop": {
         "additionalProperties": false,
@@ -985,158 +1517,6 @@
           "postal_codes",
           "radius_km",
           "region_id"
-        ],
-        "type": "object"
-      },
-      "OfflineCommand": {
-        "additionalProperties": false,
-        "properties": {
-          "command_id": {
-            "maxLength": 128,
-            "minLength": 16,
-            "type": "string"
-          },
-          "device_sequence": {
-            "minimum": 1,
-            "type": "integer"
-          },
-          "kind": {
-            "enum": [
-              "LOCATION",
-              "PICKUP"
-            ],
-            "type": "string"
-          },
-          "payload": {
-            "additionalProperties": true,
-            "type": "object"
-          },
-          "revision": {
-            "minimum": 1,
-            "type": "integer"
-          },
-          "task_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "command_id",
-          "device_sequence",
-          "kind"
-        ],
-        "type": "object"
-      },
-      "RecoverRiderOfflineCommandsRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "commands": {
-            "items": {
-              "$ref": "#/components/schemas/OfflineCommand"
-            },
-            "maxItems": 100,
-            "minItems": 1,
-            "type": "array"
-          }
-        },
-        "required": [
-          "commands"
-        ],
-        "type": "object"
-      },
-      "RegisterRiderDocumentRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "asset_id": {
-            "type": "string",
-            "x-planext4u-sensitive": true
-          },
-          "kind": {
-            "pattern": "^[A-Z_]{2,40}$",
-            "type": "string"
-          }
-        },
-        "required": [
-          "asset_id",
-          "kind"
-        ],
-        "type": "object"
-      },
-      "RegisterRiderRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "bank_reference": {
-            "pattern": "^bankref_[A-Za-z0-9_-]{8,100}$",
-            "type": "string",
-            "x-planext4u-sensitive": true
-          },
-          "documents": {
-            "items": {
-              "$ref": "#/components/schemas/RegisterRiderDocumentRequest"
-            },
-            "minItems": 2,
-            "type": "array"
-          },
-          "full_name": {
-            "minLength": 3,
-            "type": "string"
-          },
-          "phone_masked": {
-            "pattern": "^\\*{2,8}[0-9]{4}$",
-            "type": "string"
-          },
-          "vehicle_number": {
-            "minLength": 5,
-            "type": "string"
-          },
-          "vehicle_type": {
-            "pattern": "^[A-Z_]{3,24}$",
-            "type": "string"
-          },
-          "zones": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "type": "array"
-          }
-        },
-        "required": [
-          "bank_reference",
-          "documents",
-          "full_name",
-          "phone_masked",
-          "vehicle_number",
-          "vehicle_type",
-          "zones"
-        ],
-        "type": "object"
-      },
-      "ReviewRiderRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "approved": {
-            "type": "boolean"
-          },
-          "reason": {
-            "minLength": 8,
-            "type": "string"
-          }
-        },
-        "required": [
-          "approved",
-          "reason"
-        ],
-        "type": "object"
-      },
-      "StartRiderDutyRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "zone_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "zone_id"
         ],
         "type": "object"
       },
@@ -1213,6 +1593,16 @@
     "/v1/dispatch/tasks": {
       "post": {
         "operationId": "createDispatchTask",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDispatchTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "201": {
             "content": {
@@ -1257,6 +1647,114 @@
               }
             },
             "description": "Reassigned"
+          }
+        }
+      }
+    },
+    "/v1/franchise/bank-verifications": {
+      "post": {
+        "operationId": "startFranchiseBankVerification",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartHostedBankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            },
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider."
+          }
+        }
+      }
+    },
+    "/v1/franchise/bank-verifications/current": {
+      "get": {
+        "operationId": "getCurrentFranchiseBankVerification",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            },
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider."
+          }
+        }
+      }
+    },
+    "/v1/franchise/bank-verifications/{session_id}/refresh": {
+      "post": {
+        "operationId": "refreshFranchiseBankVerification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshHostedBankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            },
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider."
+          }
+        }
+      }
+    },
+    "/v1/franchise/eligibility": {
+      "get": {
+        "operationId": "getFranchiseBankEligibility",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FranchiseBankEligibility"
+                }
+              }
+            },
+            "description": "Current authenticated holder licence eligibility; no beneficiary token or bank account data."
           }
         }
       }
@@ -1450,6 +1948,88 @@
         }
       }
     },
+    "/v1/orders/{order_id}/shipments/{shipment_id}/conversation": {
+      "get": {
+        "operationId": "getShipmentChat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "shipment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "description": "Current authorized shipment conversation"
+          },
+          "404": {
+            "description": "No authorized active shipment delivery"
+          }
+        },
+        "summary": "Read the exact authorized merchant shipment conversation"
+      }
+    },
+    "/v1/orders/{order_id}/shipments/{shipment_id}/tracking": {
+      "get": {
+        "operationId": "getShipmentTracking",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "shipment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipmentTracking"
+                }
+              }
+            },
+            "description": "Current authorized shipment tracking"
+          },
+          "404": {
+            "description": "No authorized active shipment delivery"
+          }
+        },
+        "summary": "Read the exact authorized merchant shipment tracking"
+      }
+    },
     "/v1/payouts": {
       "get": {
         "operationId": "listPayouts",
@@ -1479,7 +2059,46 @@
         }
       },
       "post": {
+        "description": "Reserve cooled, source-backed credits for the verified hosted destination of the selected application. The client cannot choose amounts, beneficiary tokens or transfer outcomes.",
         "operationId": "requestPayout",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "application_role": {
+                    "enum": [
+                      "VENDOR",
+                      "RIDER"
+                    ],
+                    "type": "string"
+                  },
+                  "entry_ids": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "entry_ids"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "201": {
             "content": {
@@ -1490,12 +2109,20 @@
               }
             },
             "description": "Payout"
+          },
+          "409": {
+            "description": "Credit unavailable, bank/source authority requires review, or claimed by another request."
+          },
+          "503": {
+            "description": "Payout provider is not configured or source authority unavailable."
           }
         }
       }
     },
     "/v1/payouts/{payout_id}/approve": {
       "post": {
+        "deprecated": true,
+        "description": "Legacy compatibility route. Production requires independent fresh-MFA administrative approval through the governed settlement workflow.",
         "operationId": "approvePayout",
         "responses": {
           "200": {
@@ -1507,23 +2134,62 @@
               }
             },
             "description": "Approved"
+          },
+          "409": {
+            "description": "PAYOUT_PROVIDER_AUTHORITY_REQUIRED: use governed settlement approval."
           }
         }
       }
     },
     "/v1/payouts/{payout_id}/execute": {
       "post": {
+        "deprecated": true,
+        "description": "Retired. An operator success flag or reference can never establish paid cash. Only the durable worker accepts authenticated correlated provider receipts.",
         "operationId": "executePayout",
+        "responses": {
+          "410": {
+            "description": "PAYOUT_PROVIDER_AUTHORITY_REQUIRED: operator payout execution is retired."
+          }
+        }
+      }
+    },
+    "/v1/rider/application/resubmission": {
+      "post": {
+        "operationId": "resubmitRiderApplication",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^\"[1-9][0-9]*\"$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRiderRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Payout"
+                  "$ref": "#/components/schemas/RiderProfile"
                 }
               }
             },
-            "description": "Executed"
+            "description": "Registered"
           }
         }
       }
@@ -1598,6 +2264,184 @@
         }
       }
     },
+    "/v1/rider/bank-verifications": {
+      "post": {
+        "operationId": "startRiderBankVerification",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartHostedBankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            },
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider."
+          }
+        }
+      }
+    },
+    "/v1/rider/bank-verifications/current": {
+      "get": {
+        "operationId": "getCurrentRiderBankVerification",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            },
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider."
+          }
+        }
+      }
+    },
+    "/v1/rider/bank-verifications/{session_id}/refresh": {
+      "post": {
+        "operationId": "refreshRiderBankVerification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshHostedBankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedBankSession"
+                }
+              }
+            },
+            "description": "Owner-scoped hosted bank verification session. Raw bank details are entered only at the provider."
+          }
+        }
+      }
+    },
+    "/v1/rider/duties/{duty_id}/end": {
+      "post": {
+        "description": "Ends the identified active duty for the authenticated rider. An exact idempotent retry returns the original result even after another duty begins.",
+        "operationId": "endRiderDutySession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DutyID"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutySession"
+                }
+              }
+            },
+            "description": "Duty ended"
+          },
+          "404": {
+            "description": "The authenticated rider has no active duty"
+          },
+          "409": {
+            "description": "Duty, revision, or idempotency key conflict"
+          },
+          "422": {
+            "description": "Invalid duty identifier or command headers"
+          }
+        },
+        "x-planext4u-bodyless-command": true
+      }
+    },
+    "/v1/rider/duties/{duty_id}/location": {
+      "post": {
+        "description": "Records a location for the identified active duty of the authenticated rider. The capture must occur during that duty.",
+        "operationId": "updateRiderDutyLocation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DutyID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRiderLocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiderLocation"
+                }
+              }
+            },
+            "description": "Location updated"
+          },
+          "404": {
+            "description": "The authenticated rider has no active duty"
+          },
+          "409": {
+            "description": "Duty or idempotency key conflict"
+          },
+          "410": {
+            "description": "Location capture is stale or out of order"
+          },
+          "422": {
+            "description": "Invalid duty identifier or location command"
+          }
+        }
+      }
+    },
     "/v1/rider/duty": {
       "get": {
         "operationId": "getRiderDuty",
@@ -1617,6 +2461,7 @@
     },
     "/v1/rider/duty/end": {
       "post": {
+        "description": "Legacy route. When exact duty is required, only an exact historical idempotent retry can succeed. Use the duty-specific end route for new commands.",
         "operationId": "endRiderDuty",
         "parameters": [
           {
@@ -1675,6 +2520,7 @@
     },
     "/v1/rider/location": {
       "post": {
+        "description": "Legacy route. When exact duty is required, only an exact historical idempotent retry can succeed. Use the duty-specific location route for new commands.",
         "operationId": "updateRiderLocation",
         "parameters": [
           {
@@ -1865,6 +2711,18 @@
     "/v1/rider/tasks": {
       "get": {
         "operationId": "listRiderTasks",
+        "parameters": [
+          {
+            "description": "Limit to one task assigned to the authenticated rider in the current tenant and country. Use a canonical lowercase nonzero UUID.",
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1886,7 +2744,13 @@
                 }
               }
             },
-            "description": "Tasks"
+            "description": "Tasks. With task_id, items contains at most one assigned task and is empty if the task is missing or outside the rider's scope."
+          },
+          "403": {
+            "description": "Filtering by task_id requires the rider role."
+          },
+          "422": {
+            "description": "The task_id filter is malformed or was supplied more than once."
           }
         }
       }
@@ -1921,6 +2785,43 @@
       }
     },
     "/v1/rider/tasks/{task_id}/completion": {
+      "get": {
+        "operationId": "recoverRiderDeliveryCompletion",
+        "description": "Check the exact original proof-of-delivery command without submitting evidence. OPEN permits a new explicit submission with the original command key and revision. CHANGED supplies no private task details.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskID"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "in": "header",
+            "name": "Completion-Command-Key",
+            "required": true,
+            "schema": {
+              "minLength": 16,
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryCompletionRecovery"
+                }
+              }
+            },
+            "description": "Scoped state of the original completion"
+          },
+          "403": {"description": "Rider role required"},
+          "409": {"description": "Command key is bound to a different revision"},
+          "422": {"description": "Invalid task, command key or revision"}
+        }
+      },
       "post": {
         "operationId": "completeRiderDelivery",
         "parameters": [
@@ -1990,6 +2891,21 @@
     "/v1/settlements/ledger": {
       "get": {
         "operationId": "listSettlementLedger",
+        "parameters": [
+          {
+            "description": "Select the active application bank scope; required when the session holds both roles.",
+            "in": "query",
+            "name": "application_role",
+            "required": false,
+            "schema": {
+              "enum": [
+                "VENDOR",
+                "RIDER"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

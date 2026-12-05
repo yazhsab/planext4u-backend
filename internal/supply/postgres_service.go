@@ -14,6 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/bankverification"
+	"github.com/yazhsab/planext4u-backend/internal/media"
+	"github.com/yazhsab/planext4u-backend/internal/participantguard"
 )
 
 const supplyOperationTimeout = 20 * time.Second
@@ -22,8 +25,12 @@ const supplyOperationTimeout = 20 * time.Second
 // plane. Every revision and idempotency response is committed with the domain
 // mutation that produced it.
 type PostgresService struct {
-	pool  *pgxpool.Pool
-	clock func() time.Time
+	promotionNewActivity bool
+	workSummary          func(context.Context, Actor) (int, Money, error)
+	mediaValidator       media.ReferenceValidator
+	bankAuthority        bankverification.Authority
+	pool                 *pgxpool.Pool
+	clock                func() time.Time
 }
 
 func NewPostgresService(pool *pgxpool.Pool, clock func() time.Time) (*PostgresService, error) {
@@ -34,6 +41,37 @@ func NewPostgresService(pool *pgxpool.Pool, clock func() time.Time) (*PostgresSe
 }
 
 func (service *PostgresService) Now() time.Time { return service.clock().UTC() }
+
+func (service *PostgresService) SetWorkSummary(summary func(context.Context, Actor) (int, Money, error)) {
+	service.workSummary = summary
+}
+
+// EnablePromotionNewActivity pairs new drafts with current account lifecycle.
+func (service *PostgresService) EnablePromotionNewActivity(ctx context.Context) error {
+	if err := participantguard.NewActivityReady(ctx, service.pool); err != nil {
+		return err
+	}
+	service.promotionNewActivity = true
+	return nil
+}
+
+func (service *PostgresService) promotionActivity(ctx context.Context, tx pgx.Tx, actor Actor) error {
+	if !service.promotionNewActivity {
+		return nil
+	}
+	return requirePromotionActivity(ctx, tx, actor)
+}
+
+func requirePromotionActivity(ctx context.Context, tx pgx.Tx, actor Actor) error {
+	err := participantguard.CheckNewActivity(ctx, tx, actor.TenantID, actor.Country, actor.Subject)
+	if errors.Is(err, participantguard.ErrDenied) {
+		return ErrForbidden
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPromotionAuthorityUnavailable, err)
+	}
+	return nil
+}
 
 func (service *PostgresService) Ready(ctx context.Context) error {
 	var ready bool
@@ -108,6 +146,26 @@ func (service *PostgresService) Application(actor Actor) (Application, error) {
 	return roleApplication(actor, value), nil
 }
 
+// UpdateApplicationProfile restarts all verification when an applicant corrects legal details.
+func (service *PostgresService) UpdateApplicationProfile(actor Actor, key string, revision int64, request RegisterRequest) (Application, bool, error) {
+	if !hasRole(actor, "VENDOR") || !validRegister(request) {
+		return Application{}, false, ErrInvalidRequest
+	}
+	return service.mutateApplication(actor, actor.Subject, key, revision, "profile-correction", request, func(value *Application) error {
+		if value.Status == StatusApproved {
+			return ErrInvalidTransition
+		}
+		value.BusinessName = strings.TrimSpace(request.BusinessName)
+		value.BusinessType = strings.TrimSpace(request.BusinessType)
+		value.ContactName = strings.TrimSpace(request.ContactName)
+		value.Status = StatusRegistered
+		value.Documents, value.Bank, value.Visit, value.Zones = nil, nil, nil, nil
+		value.Verified = false
+		value.Timeline = append(value.Timeline, TimelineEvent{Status: StatusRegistered, Actor: actor.Subject, Reason: "Applicant corrected business identity; verification restarted.", CreatedAt: service.Now()})
+		return nil
+	})
+}
+
 func (service *PostgresService) SubmitDocuments(actor Actor, key string, revision int64, request DocumentsRequest) (Application, bool, error) {
 	if len(request.Documents) < 2 || len(request.Documents) > 10 {
 		return Application{}, false, ErrInvalidRequest
@@ -118,8 +176,21 @@ func (service *PostgresService) SubmitDocuments(actor Actor, key string, revisio
 		}
 	}
 	return service.mutateApplication(actor, actor.Subject, key, revision, "documents", request, func(value *Application) error {
-		if !hasRole(actor, "VENDOR") || value.Status != StatusRegistered {
+		if !hasRole(actor, "VENDOR") || (value.Status != StatusRegistered && value.Status != StatusRejected) {
 			return ErrInvalidTransition
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), supplyOperationTimeout)
+		defer cancel()
+		for _, document := range request.Documents {
+			if err := media.ValidatePrivateReference(ctx, service.mediaValidator, actor.TenantID, actor.Country, actor.Subject, document.AssetID, media.PurposeIdentityDocument); err != nil {
+				return err
+			}
+		}
+		if value.Status == StatusRejected {
+			value.Bank = nil
+			value.Visit = nil
+			value.Zones = nil
+			value.Verified = false
 		}
 		value.Documents = cloneDocuments(request.Documents)
 		for index := range value.Documents {
@@ -155,6 +226,17 @@ func (service *PostgresService) TransitionForVendor(actor Actor, key, vendorID s
 			}
 		}
 		if request.Status == StatusApproved {
+			if !actor.MFAVerified {
+				return ErrForbidden
+			}
+			if value.Bank == nil {
+				return ErrConflict
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), supplyOperationTimeout)
+			defer cancel()
+			if _, err := bankverification.Resolve(ctx, service.bankAuthority, bankverification.Scope{TenantID: actor.TenantID, Country: actor.Country, Subject: vendorID, Role: "VENDOR"}, value.Bank.Reference, value.ContactName); err != nil {
+				return err
+			}
 			if value.Bank == nil || value.Bank.Status != "VERIFIED" || len(value.Zones) == 0 || value.Visit == nil || value.Visit.CheckedInAt == nil {
 				return ErrConflict
 			}
@@ -220,28 +302,39 @@ func (service *PostgresService) SetZones(actor Actor, key string, revision int64
 }
 
 func (service *PostgresService) SubmitBank(actor Actor, key string, revision int64, bank BankAccount) (Application, bool, error) {
-	if !hasRole(actor, "VENDOR") || !regexp.MustCompile(`^bankref_[A-Za-z0-9_-]{8,100}$`).MatchString(bank.Reference) || !regexp.MustCompile(`^[0-9]{4}$`).MatchString(bank.Last4) || !regexp.MustCompile(`^[A-Z]{4}0[A-Z0-9]{6}$`).MatchString(bank.IFSC) || len(strings.TrimSpace(bank.HolderName)) < 3 {
+	if !hasRole(actor, "VENDOR") || !regexp.MustCompile(`^bankref_[A-Za-z0-9_-]{8,100}$`).MatchString(bank.Reference) {
 		return Application{}, false, ErrInvalidRequest
 	}
 	return service.mutateApplication(actor, actor.Subject, key, revision, "bank", bank, func(value *Application) error {
 		if value.Status != StatusFieldVisitPassed && value.Status != StatusBankReview {
 			return ErrInvalidTransition
 		}
-		bank.Status = "PENDING_VERIFICATION"
-		value.Bank, value.Status = &bank, StatusBankReview
+		ctx, cancel := context.WithTimeout(context.Background(), supplyOperationTimeout)
+		defer cancel()
+		account, err := bankverification.Resolve(ctx, service.bankAuthority, bankverification.Scope{TenantID: actor.TenantID, Country: actor.Country, Subject: actor.Subject, Role: "VENDOR"}, bank.Reference, value.ContactName)
+		if err != nil {
+			return err
+		}
+		value.Bank = &BankAccount{Reference: account.Reference, HolderName: account.HolderName, Last4: account.Last4, IFSC: account.IFSC, Status: "VERIFIED"}
+		value.Status = StatusBankReview
 		return nil
 	})
 }
-
 func (service *PostgresService) VerifyBank(actor Actor, key, vendorID string, revision int64, reason string) (Application, bool, error) {
-	if !hasAnyRole(actor, "FINANCE", "SUPER_ADMIN") || len(strings.TrimSpace(reason)) < 8 {
+	if !hasAnyRole(actor, "FINANCE", "SUPER_ADMIN") || !actor.MFAVerified || len(strings.TrimSpace(reason)) < 8 {
 		return Application{}, false, ErrForbidden
 	}
 	return service.mutateApplication(actor, vendorID, key, revision, "bank-verify", reason, func(value *Application) error {
 		if value.Status != StatusBankReview || value.Bank == nil {
 			return ErrInvalidTransition
 		}
-		value.Bank.Status = "VERIFIED"
+		ctx, cancel := context.WithTimeout(context.Background(), supplyOperationTimeout)
+		defer cancel()
+		account, err := bankverification.Resolve(ctx, service.bankAuthority, bankverification.Scope{TenantID: actor.TenantID, Country: actor.Country, Subject: vendorID, Role: "VENDOR"}, value.Bank.Reference, value.ContactName)
+		if err != nil {
+			return err
+		}
+		value.Bank = &BankAccount{Reference: account.Reference, HolderName: account.HolderName, Last4: account.Last4, IFSC: account.IFSC, Status: "VERIFIED"}
 		return nil
 	})
 }
@@ -484,16 +577,26 @@ func (service *PostgresService) TransitionWork(actor Actor, key, workID, status 
 }
 
 func (service *PostgresService) UpsertPromotion(actor Actor, key string, request Promotion) (Promotion, bool, error) {
-	if !postgresSupplyActor(actor) || !hasRole(actor, "VENDOR") || !validKey(key) || len(strings.TrimSpace(request.Title)) < 3 || !request.EndsAt.After(request.StartsAt) || request.Budget.AmountMinor < 0 || !regexp.MustCompile(`^[A-Z]{3}$`).MatchString(request.Budget.Currency) {
+	if !postgresSupplyActor(actor) || !hasRole(actor, "VENDOR") || !validKey(key) || len(strings.TrimSpace(request.Title)) < 3 || !request.EndsAt.After(request.StartsAt) || request.Budget.AmountMinor < 0 || !regexp.MustCompile(`^[A-Z]{3}$`).MatchString(request.Budget.Currency) || request.Revision != 0 || request.SubmittedAt != nil || request.ReviewedAt != nil || request.ReviewReasonCode != "" {
 		return Promotion{}, false, ErrInvalidRequest
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), supplyOperationTimeout)
 	defer cancel()
-	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Promotion{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if service.promotionNewActivity {
+		// Take the same tenant locks as prospective activity before command
+		// and application rows. Exact prior receipts still replay independently
+		// of a subsequent approval or deletion-status change.
+		for _, scope := range []string{"organization:", "commercialgeo:"} {
+			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))`, scope+actor.TenantID); err != nil {
+				return Promotion{}, false, fmt.Errorf("%w: %v", ErrPromotionAuthorityUnavailable, err)
+			}
+		}
+	}
 	if err := supplyCommandLock(ctx, tx, actor, "promotion", key); err != nil {
 		return Promotion{}, false, err
 	}
@@ -504,12 +607,31 @@ func (service *PostgresService) UpsertPromotion(actor Actor, key string, request
 	} else if found {
 		return replay, true, nil
 	}
-	request.ID, request.VendorID, request.Status = supplyUUID("promotion", actor.TenantID+":"+actor.Subject+":"+key), actor.Subject, "DRAFT"
+	var approved bool
+	err = tx.QueryRow(ctx, `SELECT verified AND status='APPROVED' FROM supply.vendor_applications
+		WHERE tenant_id=$1 AND country=$2 AND vendor_identity_id=$3 FOR SHARE`,
+		actor.TenantID, actor.Country, actor.Subject).Scan(&approved)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !approved {
+		return Promotion{}, false, ErrForbidden
+	}
+	if err != nil {
+		return Promotion{}, false, err
+	}
+	if err = service.promotionActivity(ctx, tx, actor); err != nil {
+		return Promotion{}, false, err
+	}
+	request.ID, request.VendorID, request.Status = supplyUUID("promotion", actor.TenantID+":"+actor.Country+":"+actor.Subject+":"+key), actor.Subject, "DRAFT"
+	request.Impressions, request.Conversions = 0, 0
+	request.Revision = 1
 	request.tenantID, request.country = actor.TenantID, actor.Country
 	if _, err := tx.Exec(ctx, `INSERT INTO supply.promotions (id,tenant_id,country,vendor_identity_id,title,kind,budget_minor,currency,status,starts_at,ends_at,impressions,conversions) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,0)`, request.ID, actor.TenantID, actor.Country, actor.Subject, request.Title, request.Kind, request.Budget.AmountMinor, request.Budget.Currency, request.Status, request.StartsAt, request.EndsAt); err != nil {
 		return Promotion{}, false, mapSupplyError(err)
 	}
 	if err := storeSupplyReplay(ctx, tx, actor, "promotion", key, fingerprint, request, service.Now()); err != nil {
+		return Promotion{}, false, err
+	}
+	// Recheck the database-clock deletion gate after all writes and waits.
+	if err = service.promotionActivity(ctx, tx, actor); err != nil {
 		return Promotion{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -531,6 +653,13 @@ func (service *PostgresService) Dashboard(actor Actor) (Dashboard, error) {
 	}
 	if err := service.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status NOT IN ('COMPLETED','CANCELLED')),COALESCE(sum(total_minor) FILTER (WHERE status='COMPLETED'),0) FROM supply.work_items WHERE tenant_id=$1 AND country=$2 AND vendor_identity_id=$3`, actor.TenantID, actor.Country, actor.Subject).Scan(&result.OpenWorkItems, &result.Sales.AmountMinor); err != nil {
 		return Dashboard{}, err
+	}
+	if service.workSummary != nil && application.Verified {
+		open, sales, err := service.workSummary(ctx, actor)
+		if err != nil {
+			return Dashboard{}, err
+		}
+		result.OpenWorkItems, result.Sales = open, sales
 	}
 	if result.LowStockItems > 0 {
 		result.Recommendations = append(result.Recommendations, "Restock low inventory before the next demand window.")
@@ -757,7 +886,7 @@ func (service *PostgresService) saveApplication(ctx context.Context, tx pgx.Tx, 
 	if value.Bank != nil {
 		reference, holder, last4, ifsc, status = value.Bank.Reference, value.Bank.HolderName, value.Bank.Last4, value.Bank.IFSC, value.Bank.Status
 	}
-	if _, err := tx.Exec(ctx, `UPDATE supply.vendor_applications SET revision=$2,status=$3,bank_reference=$4,bank_holder_name=$5,bank_last4=$6,bank_ifsc=$7,bank_status=$8,verified=$9,updated_at=$10 WHERE id=$1`, value.ID, value.Revision, value.Status, reference, holder, last4, ifsc, status, value.Verified, value.UpdatedAt); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE supply.vendor_applications SET revision=$2,status=$3,bank_reference=$4,bank_holder_name=$5,bank_last4=$6,bank_ifsc=$7,bank_status=$8,verified=$9,updated_at=$10,business_name=$11,business_type=$12,contact_name=$13 WHERE id=$1`, value.ID, value.Revision, value.Status, reference, holder, last4, ifsc, status, value.Verified, value.UpdatedAt, value.BusinessName, value.BusinessType, value.ContactName); err != nil {
 		return fmt.Errorf("update vendor application: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM supply.vendor_documents WHERE application_id=$1`, value.ID); err != nil {
@@ -895,4 +1024,13 @@ func valueOrEmpty(value *string) string {
 		return ""
 	}
 	return *value
+}
+
+// SetMediaValidator installs the media authority before this service is served.
+func (service *PostgresService) SetMediaValidator(validator media.ReferenceValidator) {
+	service.mediaValidator = validator
+}
+
+func (service *PostgresService) SetBankAuthority(authority bankverification.Authority) {
+	service.bankAuthority = authority
 }

@@ -22,14 +22,17 @@ export type ReportDetail = components["schemas"]["ReportDetail"];
 export type ReportExport = components["schemas"]["ReportExport"];
 export type CreateReportExportRequest = components["schemas"]["CreateReportExportRequest"];
 
-const roleSchema = z.enum(["SUPER_ADMIN", "COUNTRY_ADMIN", "CONTENT_ADMIN", "SUPPORT_ADMIN", "AUDITOR"]);
+const roleSchema = z.enum(["SUPER_ADMIN", "PLATFORM_ADMIN", "TENANT_ADMIN", "PROGRAM_ADMIN", "CONTENT_ADMIN", "PROMOTION_MANAGER", "PARTICIPANT_ADMIN", "VIEWER", "COUNTRY_ADMIN", "SUPPORT_ADMIN", "AUDITOR"]);
 const navigationSchema = z.object({
   id: z.string().min(1).max(64),
   label: z.string().min(1).max(80),
-  path: z.enum(["/", "/operations", "/governance", "/support", "/cms", "/audit"]),
+  path: z.enum(["/", "/operations", "/governance", "/support", "/support/email-deliveries", "/support/email-templates", "/support/broadcasts", "/cms", "/audit", "/franchise", "/franchise/retained-returns", "/promotions", "/settlements", "/organization", "/access", "/participants", "/audiences", "/reward-programs", "/classified-areas", "/advertising", "/data-erasure"]),
   capability: z.string().min(1).max(128),
 });
 const sessionSchema = z.object({
+  permissions: z.array(z.object({section:z.string(),action:z.string(),allowed:z.boolean()})).max(45).optional(),
+  policy_revision: z.number().int().nonnegative().optional(),
+  global_policy_revision: z.number().int().nonnegative().optional(),
   subject_id: z.string().min(1).max(128),
   display_name: z.string().min(1).max(128),
   roles: z.array(roleSchema).min(1).max(8),
@@ -41,7 +44,7 @@ const sessionSchema = z.object({
     fresh_auth: z.boolean(),
     auth_time: z.iso.datetime({offset: true}),
   }),
-  navigation: z.array(navigationSchema).min(1).max(16),
+  navigation: z.array(navigationSchema).min(1).max(24),
   csrf_token: z.string().min(32).max(256),
 });
 const auditEntrySchema = z.object({
@@ -240,7 +243,7 @@ export class APIError extends Error {
   }
 }
 
-async function requestJSON<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
+export async function requestJSON<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
 	const headers = new Headers(init?.headers);
 	if (!headers.has("Accept")) headers.set("Accept", "application/json");
   const response = await fetch(path, {
@@ -295,12 +298,30 @@ export function listAuditEvents(filters: AuditFilters, signal?: AbortSignal): Pr
 }
 
 export function listOperations(signal?: AbortSignal): Promise<AdminOperationPage> {
-  return requestJSON("/admin/api/v1/operations", operationPageSchema, {signal});
+  return requestJSON("/admin/api/v1/operations", operationPageSchema, {signal, cache: "no-store"});
 }
 
 export function getGovernance(signal?: AbortSignal): Promise<GovernanceView> {
   return requestJSON("/admin/api/v1/governance", governanceSchema, {signal});
 }
+
+const franchiseCenterSchema = z.object({revision:z.number().int().positive(),id:z.uuid(), tier:z.enum(["MICRO","MINI","MASTER"]), parent_id:z.uuid().optional(), name:z.string(), postal_codes:z.array(z.string()), radius_meters:z.number().int().positive()});
+const franchiseShareSchema = z.object({holder_id:z.uuid(), amount_minor:z.number().int().nonnegative()});
+const franchisePoolSchema = z.object({center_id:z.uuid(),net_profit_minor:z.number().int(),pool:z.object({tier:z.enum(["MICRO","MINI","MASTER"]),rate_basis_points:z.number().int(),amount_minor:z.number().int().nonnegative(),unallocated_minor:z.number().int().nonnegative(),shares:z.array(franchiseShareSchema)})});
+const franchiseStatementSchema = z.object({requires_reconciliation:z.boolean(),id:z.uuid(),state:z.enum(["POSTED","REVERSED"]),currency:z.string(),period:z.object({starts_at:z.string(),ends_at:z.string(),policy_version:z.string()}),source_count:z.number().int().nonnegative(),source_references:z.array(z.object({source_kind:z.enum(["CATALOG","FOOD","BOOKING","ADVERTISING"]),source_id:z.uuid()})),source_order_ids:z.array(z.uuid()),source_order_count:z.number().int().nonnegative(),net_profit_minor:z.number().int(),platform_retained_minor:z.number().int(),pools:z.array(franchisePoolSchema)});
+const franchiseCostsSchema = z.object({cogs_minor:z.number().int().nonnegative(),supplier_payables_minor:z.number().int().nonnegative(),operating_expenses_minor:z.number().int().nonnegative(),delivery_subsidies_minor:z.number().int().nonnegative(),taxes_minor:z.number().int().nonnegative()});
+const franchiseWorkspaceSchema = z.object({policy_version:z.string(),centers:z.array(franchiseCenterSchema),licenses:z.array(z.object({id:z.uuid(),center_id:z.uuid(),holder_id:z.uuid(),valid_from:z.string(),valid_until:z.string().nullable().optional(),verification_reference:z.string()})),costs:z.array(z.object({source_kind:z.enum(["CATALOG","FOOD","BOOKING","ADVERTISING"]),source_id:z.uuid(),order_id:z.uuid().optional(),micro_center_id:z.uuid(),costs:franchiseCostsSchema,evidence_reference:z.string(),revision:z.number().int().positive(),revenue_minor:z.number().int().nonnegative(),currency:z.string(),recognized_at:z.string()})),statements:z.array(franchiseStatementSchema),entries:z.array(z.object({id:z.uuid(),batch_id:z.uuid(),center_id:z.uuid(),holder_id:z.uuid(),amount_minor:z.number().int(),currency:z.string(),kind:z.enum(["ACCRUAL","REVERSAL"]),created_at:z.string()}))});
+export type FranchiseWorkspace = z.infer<typeof franchiseWorkspaceSchema>;
+export function getFranchise(signal?:AbortSignal):Promise<FranchiseWorkspace> {return requestJSON("/admin/api/v1/franchise",franchiseWorkspaceSchema,{signal});}
+
+const payoutAmount = z.number().int().nonnegative();
+const franchisePayoutWorkspaceSchema = z.object({
+  provider_configured: z.boolean(),
+  accounts: z.array(z.object({holder_id:z.uuid(),holder_name:z.string().optional(),currency:z.string(),earned_minor:payoutAmount,paid_minor:payoutAmount,reserved_minor:payoutAmount,available_minor:payoutAmount,debt_minor:payoutAmount,requires_reconciliation:z.boolean(),bank_ready:z.boolean(),bank_reference:z.string().optional()})),
+  payouts: z.array(z.object({id:z.uuid(),revision:z.number().int().positive(),holder_id:z.uuid(),bank_reference:z.string(),amount_minor:payoutAmount.positive(),currency:z.string(),status:z.enum(["QUEUED","DISPATCHING","UNKNOWN","PENDING","PAID","FAILED","CANCELLED","REQUIRES_REVIEW"]),provider_reference:z.string().optional(),settlement_reference:z.string().optional(),attempt_count:payoutAmount,requires_reconciliation:z.boolean(),can_cancel:z.boolean(),can_retry:z.boolean(),created_at:z.string(),updated_at:z.string()})),
+});
+export type FranchisePayoutWorkspace = z.infer<typeof franchisePayoutWorkspaceSchema>;
+export function getFranchisePayouts(signal?:AbortSignal):Promise<FranchisePayoutWorkspace> {return requestJSON("/admin/api/v1/franchise/payouts",franchisePayoutWorkspaceSchema,{signal});}
 
 export type ReportFilters = {domain?: string; from?: string; to?: string; cursor?: string; limit?: number};
 
@@ -381,25 +402,27 @@ export function saveCMSWorkspace(expectedRevision: number, workspace: CMSWorkspa
   });
 }
 
-export function submitOperation(input: AdminOperationInput, csrfToken: string): Promise<AdminOperationChange> {
-  return operationMutation("/admin/api/v1/operations", input, csrfToken);
+export function submitOperation(input: AdminOperationInput, csrfToken: string, correlationID?: string, signal?: AbortSignal): Promise<AdminOperationChange> {
+  return operationMutation("/admin/api/v1/operations", input, csrfToken, correlationID, signal);
 }
 
-export function approveOperation(change: AdminOperationChange, csrfToken: string): Promise<AdminOperationChange> {
-  return operationMutation(`/admin/api/v1/operations/${encodeURIComponent(change.id)}/approve`, {expected_revision: change.revision}, csrfToken);
+export function approveOperation(change: AdminOperationChange, csrfToken: string, signal?: AbortSignal): Promise<AdminOperationChange> {
+  return operationMutation(`/admin/api/v1/operations/${encodeURIComponent(change.id)}/approve`, {expected_revision: change.revision}, csrfToken, undefined, signal);
 }
 
-export function rejectOperation(change: AdminOperationChange, reason: string, csrfToken: string): Promise<AdminOperationChange> {
-  return operationMutation(`/admin/api/v1/operations/${encodeURIComponent(change.id)}/reject`, {expected_revision: change.revision, reason}, csrfToken);
+export function rejectOperation(change: AdminOperationChange, reason: string, csrfToken: string, signal?: AbortSignal): Promise<AdminOperationChange> {
+  return operationMutation(`/admin/api/v1/operations/${encodeURIComponent(change.id)}/reject`, {expected_revision: change.revision, reason}, csrfToken, undefined, signal);
 }
 
-function operationMutation(path: string, body: unknown, csrfToken: string): Promise<AdminOperationChange> {
+function operationMutation(path: string, body: unknown, csrfToken: string, correlationID = `admin-web-${globalThis.crypto.randomUUID()}`, signal?: AbortSignal): Promise<AdminOperationChange> {
   return requestJSON(path, operationChangeSchema, {
     method: "POST",
+    cache: "no-store",
+    signal,
     headers: {
       "Content-Type": "application/json",
       "X-CSRF-Token": csrfToken,
-      "X-Correlation-ID": `admin-web-${globalThis.crypto.randomUUID()}`,
+      "X-Correlation-ID": correlationID,
     },
     body: JSON.stringify(body),
   });

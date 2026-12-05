@@ -1,0 +1,223 @@
+{
+  "calculated_with": "Python hashlib over documented fixed-order canonical JSON independently of Go and SQL",
+  "vectors": [
+    {
+      "name": "prior corrections",
+      "publisher_claims": {
+        "scope": {
+          "tenant_id": "tenant-a",
+          "country_code": "IN",
+          "provider": "ADMOB",
+          "publisher_id": "pub-123",
+          "settlement_account_id": "settlement-alias-a"
+        },
+        "authority_id": "publisher-remittances",
+        "reference": "remittance-split-349",
+        "currency": "INR",
+        "amount_minor": 70000,
+        "gross_amount_minor": 120000,
+        "transfers": [
+          {
+            "reference": "transfer-a",
+            "amount_minor": 30000,
+            "issued_at": "2025-11-20T07:15:00Z"
+          },
+          {
+            "reference": "transfer-b",
+            "amount_minor": 40000,
+            "issued_at": "2025-11-20T08:15:00Z"
+          }
+        ],
+        "deductions": [
+          {
+            "original_remittance_reference": "remittance-old-203",
+            "reference": "correction-203",
+            "amount_minor": 40000,
+            "finalized_at": "2025-11-20T07:15:00Z"
+          },
+          {
+            "original_remittance_reference": "remittance-old-204",
+            "reference": "correction-204",
+            "amount_minor": 10000,
+            "finalized_at": "2025-11-20T07:15:00Z"
+          }
+        ],
+        "finalized_at": "2025-11-20T08:15:00Z"
+      },
+      "publisher_sha256": "a3e8f0d1600f17b6cd88ec7fb542ec10b0054372bf371469559c1c1625148b04",
+      "account_claims": {
+        "scope": {
+          "tenant_id": "tenant-a",
+          "country_code": "IN",
+          "provider": "ADMOB",
+          "publisher_id": "pub-123",
+          "settlement_account_id": "settlement-alias-a"
+        },
+        "authority_id": "bank-credits",
+        "reference": "confirmation-split-349",
+        "publisher_authority_id": "publisher-remittances",
+        "publisher_remittance_reference": "remittance-split-349",
+        "publisher_evidence_sha256": "a3e8f0d1600f17b6cd88ec7fb542ec10b0054372bf371469559c1c1625148b04",
+        "currency": "INR",
+        "amount_minor": 70000,
+        "credits": [
+          {
+            "transfer_reference": "transfer-a",
+            "bank_movement_reference": "credit-split-a",
+            "amount_minor": 30000,
+            "settled_at": "2025-11-20T09:15:00Z"
+          },
+          {
+            "transfer_reference": "transfer-b",
+            "bank_movement_reference": "credit-split-b",
+            "amount_minor": 40000,
+            "settled_at": "2025-11-20T10:15:00Z"
+          }
+        ],
+        "finalized_at": "2025-11-20T10:15:00Z"
+      },
+      "account_sha256": "72bb27f0fbd72b71bfc0a4895600da4fbd8a3a5ee3f7af514c9900019bd4582f"
+    },
+    {
+      "name": "no corrections",
+      "publisher_claims": {
+        "scope": {
+          "tenant_id": "tenant-a",
+          "country_code": "IN",
+          "provider": "ADMOB",
+          "publisher_id": "pub-123",
+          "settlement_account_id": "settlement-alias-a"
+        },
+        "authority_id": "publisher-remittances",
+        "reference": "remittance-split-349",
+        "currency": "INR",
+        "amount_minor": 70000,
+        "gross_amount_minor": 70000,
+        "transfers": [
+          {
+            "reference": "transfer-a",
+            "amount_minor": 30000,
+            "issued_at": "2025-11-20T07:15:00Z"
+          },
+          {
+            "reference": "transfer-b",
+            "amount_minor": 40000,
+            "issued_at": "2025-11-20T08:15:00Z"
+          }
+        ],
+        "deductions": [],
+        "finalized_at": "2025-11-20T08:15:00Z"
+      },
+      "publisher_sha256": "4939600a9d075de1987a67569cd2a7395297312febdf48e96dc6ffb94e49d61e",
+      "account_claims": {
+        "scope": {
+          "tenant_id": "tenant-a",
+          "country_code": "IN",
+          "provider": "ADMOB",
+          "publisher_id": "pub-123",
+          "settlement_account_id": "settlement-alias-a"
+        },
+        "authority_id": "bank-credits",
+        "reference": "confirmation-split-349",
+        "publisher_authority_id": "publisher-remittances",
+        "publisher_remittance_reference": "remittance-split-349",
+        "publisher_evidence_sha256": "4939600a9d075de1987a67569cd2a7395297312febdf48e96dc6ffb94e49d61e",
+        "currency": "INR",
+        "amount_minor": 70000,
+        "credits": [
+          {
+            "transfer_reference": "transfer-a",
+            "bank_movement_reference": "credit-split-a",
+            "amount_minor": 30000,
+            "settled_at": "2025-11-20T09:15:00Z"
+          },
+          {
+            "transfer_reference": "transfer-b",
+            "bank_movement_reference": "credit-split-b",
+            "amount_minor": 40000,
+            "settled_at": "2025-11-20T10:15:00Z"
+          }
+        ],
+        "finalized_at": "2025-11-20T10:15:00Z"
+      },
+      "account_sha256": "6a50391d65563061486d58fc5255891bcf4aad2d42a61365c77d8c077ab44114"
+    },
+    {
+      "name": "nanosecond timestamps",
+      "publisher_claims": {
+        "scope": {
+          "tenant_id": "tenant-a",
+          "country_code": "IN",
+          "provider": "ADMOB",
+          "publisher_id": "pub-123",
+          "settlement_account_id": "settlement-alias-a"
+        },
+        "authority_id": "publisher-remittances",
+        "reference": "remittance-split-349",
+        "currency": "INR",
+        "amount_minor": 70000,
+        "gross_amount_minor": 120000,
+        "transfers": [
+          {
+            "reference": "transfer-a",
+            "amount_minor": 30000,
+            "issued_at": "2025-11-20T07:15:00Z"
+          },
+          {
+            "reference": "transfer-b",
+            "amount_minor": 40000,
+            "issued_at": "2025-11-20T08:15:00Z"
+          }
+        ],
+        "deductions": [
+          {
+            "original_remittance_reference": "remittance-old-203",
+            "reference": "correction-203",
+            "amount_minor": 40000,
+            "finalized_at": "2025-11-20T07:15:00Z"
+          },
+          {
+            "original_remittance_reference": "remittance-old-204",
+            "reference": "correction-204",
+            "amount_minor": 10000,
+            "finalized_at": "2025-11-20T07:15:00Z"
+          }
+        ],
+        "finalized_at": "2025-11-20T08:15:00.123456789Z"
+      },
+      "publisher_sha256": "6fa66dfc3ad8deebc719bbb41d282fe1f2f7424087621e88382db8e255ed18ca",
+      "account_claims": {
+        "scope": {
+          "tenant_id": "tenant-a",
+          "country_code": "IN",
+          "provider": "ADMOB",
+          "publisher_id": "pub-123",
+          "settlement_account_id": "settlement-alias-a"
+        },
+        "authority_id": "bank-credits",
+        "reference": "confirmation-split-349",
+        "publisher_authority_id": "publisher-remittances",
+        "publisher_remittance_reference": "remittance-split-349",
+        "publisher_evidence_sha256": "6fa66dfc3ad8deebc719bbb41d282fe1f2f7424087621e88382db8e255ed18ca",
+        "currency": "INR",
+        "amount_minor": 70000,
+        "credits": [
+          {
+            "transfer_reference": "transfer-a",
+            "bank_movement_reference": "credit-split-a",
+            "amount_minor": 30000,
+            "settled_at": "2025-11-20T09:15:00.123456789Z"
+          },
+          {
+            "transfer_reference": "transfer-b",
+            "bank_movement_reference": "credit-split-b",
+            "amount_minor": 40000,
+            "settled_at": "2025-11-20T10:15:00.987654321Z"
+          }
+        ],
+        "finalized_at": "2025-11-20T10:15:01.123456789Z"
+      },
+      "account_sha256": "d187a615b7810474a6c0b6536f32560b01a6c3ea4890936c76d8cfab4c4a993b"
+    }
+  ]
+}

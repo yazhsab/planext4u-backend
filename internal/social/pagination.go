@@ -49,5 +49,5 @@ func paginateSocial[T any](values []T, cursor string, limit int, scope string) (
 		}
 		next = base64.RawURLEncoding.EncodeToString(payload)
 	}
-	return append([]T(nil), values[offset:end]...), next, nil
+	return append(make([]T, 0, end-offset), values[offset:end]...), next, nil
 }

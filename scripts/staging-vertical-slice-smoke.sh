@@ -15,16 +15,34 @@ if [[ "${STAGING_SMOKE_PROVIDER:-}" != "firebase" && "${STAGING_SMOKE_PROVIDER:-
   printf 'STAGING_SMOKE_PROVIDER must be firebase or oidc\n' >&2
   exit 2
 fi
-if [[ -z "${STAGING_SMOKE_PROVIDER_TOKEN:-}" || ${#STAGING_SMOKE_PROVIDER_TOKEN} -gt 16384 ]]; then
-  printf 'STAGING_SMOKE_PROVIDER_TOKEN is required and must not exceed 16 KiB\n' >&2
-  exit 2
-fi
-
+umask 077
 smoke_tmp="$(mktemp -d)"
 trap 'rm -rf "$smoke_tmp"' EXIT
-umask 077
 traceparent='00-11111111111111111111111111111111-2222222222222222-01'
 access_token=''
+
+if [[ -z "${STAGING_SMOKE_PROVIDER_TOKEN:-}" && "$STAGING_SMOKE_PROVIDER" == "firebase" ]]; then
+  if [[ ! "${STAGING_FIREBASE_API_KEY:-}" =~ ^[A-Za-z0-9_-]{20,100}$ ||
+        -z "${STAGING_CUSTOMER_FIREBASE_REFRESH_TOKEN:-}" ]]; then
+    printf 'protected Firebase smoke credentials are missing\n' >&2
+    exit 2
+  fi
+  jq -n -r '"grant_type=refresh_token&refresh_token=" + (env.STAGING_CUSTOMER_FIREBASE_REFRESH_TOKEN | @uri)' >"$smoke_tmp/firebase-request"
+  if ! curl --silent --fail --connect-timeout 5 --max-time 15 --proto '=https' \
+      --header 'Content-Type: application/x-www-form-urlencoded' --data-binary "@$smoke_tmp/firebase-request" \
+      --output "$smoke_tmp/firebase-response.json" \
+      "https://securetoken.googleapis.com/v1/token?key=$STAGING_FIREBASE_API_KEY" ||
+     ! STAGING_SMOKE_PROVIDER_TOKEN="$(jq -er '.id_token | select(type == "string")' "$smoke_tmp/firebase-response.json" 2>/dev/null)"; then
+    printf 'Firebase could not refresh the staging smoke account\n' >&2
+    exit 1
+  fi
+  export STAGING_SMOKE_PROVIDER_TOKEN
+fi
+provider_token="${STAGING_SMOKE_PROVIDER_TOKEN:-}"
+if [[ -z "$provider_token" || ${#provider_token} -gt 8192 ]]; then
+  printf 'protected staging provider token is missing or invalid\n' >&2
+  exit 2
+fi
 
 request_step() {
   local step="$1" method="$2" path="$3" assertion="$4" body_file="${5:-}" token="${6:-}"
@@ -46,20 +64,11 @@ request_step() {
     printf 'staging smoke returned HTTP %s at %s\n' "$status" "$step" >&2
     return 1
   fi
-  if [[ "$path" == "/healthz" || "$path" == "/readyz" ]]; then
-    local request_id
-    request_id="$(awk 'tolower($1) == "x-request-id:" { value=$2; gsub("\\r", "", value); print value }' "$headers" | tail -n 1)"
-    if [[ -z "$request_id" ]]; then
-      printf 'staging smoke request ID missing at %s\n' "$step" >&2
-      return 1
-    fi
-  else
-    local returned_correlation
-    returned_correlation="$(awk 'tolower($1) == "x-correlation-id:" { value=$2; gsub("\\r", "", value); print value }' "$headers" | tail -n 1)"
-    if [[ "$returned_correlation" != "$correlation" ]]; then
-      printf 'staging smoke correlation mismatch at %s\n' "$step" >&2
-      return 1
-    fi
+  local returned_correlation
+  returned_correlation="$(awk 'tolower($1) == "x-correlation-id:" { value=$2; gsub("\\r", "", value); print value }' "$headers")"
+  if [[ "$returned_correlation" != "$correlation" ]]; then
+    printf 'staging smoke correlation mismatch at %s\n' "$step" >&2
+    return 1
   fi
   if ! jq -e "$assertion" "$response" >/dev/null; then
     printf 'staging smoke contract assertion failed at %s\n' "$step" >&2
@@ -70,7 +79,7 @@ request_step() {
 jq -n '{provider:env.STAGING_SMOKE_PROVIDER,provider_token:env.STAGING_SMOKE_PROVIDER_TOKEN,device_id:"device-staging-smoke-001",country:(env.STAGING_SMOKE_COUNTRY // "IN")}' >"$smoke_tmp/login-request.json"
 jq -n '{latitude:((env.STAGING_SMOKE_LATITUDE // "13.08") | tonumber),longitude:((env.STAGING_SMOKE_LONGITUDE // "80.27") | tonumber),accuracy_metres:12,captured_at:(now | todate),purpose:"LOCATION_SERVICEABILITY"}' >"$smoke_tmp/location-request.json"
 
-request_step ready GET /readyz '.status == "ready" and (.service | type == "string" and length > 0)'
+request_step ready GET /readyz '.status == "ok" and .service == "gateway"'
 request_step login POST /v1/auth/exchange '(.identity_id | type == "string" and length > 0) and (.tokens.access_token | type == "string" and length > 20)' "$smoke_tmp/login-request.json"
 access_token="$(jq -er '.tokens.access_token' "$smoke_tmp/login.json")"
 request_step location POST /v1/serviceability/check '(.serviceable | type == "boolean") and (.reason_code | type == "string")' "$smoke_tmp/location-request.json" "$access_token"

@@ -13,6 +13,7 @@ import (
 	"github.com/yazhsab/planext4u-backend/internal/order"
 	"github.com/yazhsab/planext4u-backend/internal/payment"
 	"github.com/yazhsab/planext4u-backend/internal/wallet"
+	"github.com/yazhsab/planext4u-backend/internal/walletcash"
 )
 
 type Handler struct{ service *Service }
@@ -30,6 +31,7 @@ func NewHandler(service *Service) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/delivery-slots", handler.slots)
 	mux.HandleFunc("POST /v1/checkout/quotes", handler.quote)
 	mux.HandleFunc("POST /v1/checkout/orders", handler.place)
+	mux.HandleFunc("GET /v1/payments/recovery", handler.listPaymentRecovery)
 	mux.HandleFunc("GET /v1/payments/{payment_id}", handler.getPayment)
 	mux.HandleFunc("POST /v1/payments/{payment_id}/retry", handler.retryPayment)
 	mux.HandleFunc("POST /v1/payments/webhooks/razorpay", func(writer http.ResponseWriter, request *http.Request) {
@@ -37,6 +39,9 @@ func NewHandler(service *Service) (http.Handler, error) {
 	})
 	mux.HandleFunc("POST /v1/payments/webhooks/paystack", func(writer http.ResponseWriter, request *http.Request) {
 		handler.webhook(writer, request, payment.MethodPaystack)
+	})
+	mux.HandleFunc("POST /v1/payments/webhooks/cash-refunds", func(writer http.ResponseWriter, request *http.Request) {
+		handler.webhook(writer, request, payment.MethodCOD)
 	})
 	mux.HandleFunc("GET /v1/orders", handler.listOrders)
 	mux.HandleFunc("GET /v1/orders/{order_id}", handler.getOrder)
@@ -229,7 +234,20 @@ func (handler *Handler) webhook(writer http.ResponseWriter, request *http.Reques
 		signature = request.Header.Get("X-Paystack-Signature")
 		eventID = ""
 	}
-	value, replayed, err := handler.service.deps.Payment.HandleProviderWebhook(method, signature, eventID, body)
+	var value payment.Payment
+	var replayed bool
+	if method == payment.MethodCOD {
+		bridge, ok := handler.service.deps.Payment.(interface {
+			HandleWebhook(payment.Method, string, []byte) (payment.Payment, bool, error)
+		})
+		if !ok {
+			writeProblem(writer, request, http.StatusServiceUnavailable, "CASH_REFUND_UNAVAILABLE", "Cash refund verification is unavailable.")
+			return
+		}
+		value, replayed, err = bridge.HandleWebhook(method, request.Header.Get("X-Cash-Refund-Signature"), body)
+	} else {
+		value, replayed, err = handler.service.deps.Payment.HandleProviderWebhook(method, signature, eventID, body)
+	}
 	if err != nil {
 		status := http.StatusUnprocessableEntity
 		if errors.Is(err, payment.ErrSignatureInvalid) {
@@ -238,24 +256,10 @@ func (handler *Handler) webhook(writer http.ResponseWriter, request *http.Reques
 		writeProblem(writer, request, status, "PAYMENT_WEBHOOK_REJECTED", "The payment event could not be accepted.")
 		return
 	}
-	if value.Status == payment.StatusCaptured || value.Status == payment.StatusReconciled {
-		digest := sha256.Sum256(body)
-		if handler.service.HasWalletRefill(value.ID) {
-			_, _, err = handler.service.FinalizeProviderWalletRefill(value.ID)
-		} else {
-			_, _, err = handler.service.FinalizeProviderPayment("webhook-"+hex.EncodeToString(digest[:8]), value.ID)
-		}
-		if err != nil {
-			writeProblem(writer, request, http.StatusConflict, "PAYMENT_FINALIZATION_PENDING", "Payment was accepted and order finalization will be retried.")
-			return
-		}
-	}
-	if value.Status == payment.StatusRefunded {
-		digest := sha256.Sum256(body)
-		if _, _, err = handler.service.FinalizeProviderRefund("refund-webhook-"+hex.EncodeToString(digest[:8]), value.ID); err != nil {
-			writeProblem(writer, request, http.StatusConflict, "REFUND_FINALIZATION_PENDING", "Refund was accepted and order finalization will be retried.")
-			return
-		}
+	digest := sha256.Sum256(body)
+	if err := handler.service.ApplyProviderOutcome(request.Context(), "webhook-"+hex.EncodeToString(digest[:8]), value); err != nil {
+		writeProblem(writer, request, http.StatusConflict, "PAYMENT_FINALIZATION_PENDING", "Payment was accepted and finalization will be retried.")
+		return
 	}
 	writeJSON(writer, http.StatusOK, value, replayed)
 }
@@ -447,6 +451,17 @@ func (handler *Handler) createWalletRefill(writer http.ResponseWriter, request *
 
 func (handler *Handler) writeError(writer http.ResponseWriter, request *http.Request, err error) {
 	switch {
+	case errors.Is(err, ErrFulfillmentUnavailable):
+		writeProblem(writer, request, http.StatusServiceUnavailable, "Q_COMMERCE_UNAVAILABLE", "Quick delivery is unavailable for this order. Choose standard delivery or try again later.")
+	case errors.Is(err, walletcash.ErrInsufficient):
+		writeProblem(writer, request, http.StatusConflict, "CASH_WALLET_INSUFFICIENT", "Your available money balance changed. Refresh checkout.")
+	case errors.Is(err, walletcash.ErrReview):
+		writeProblem(writer, request, http.StatusConflict, "CASH_WALLET_REVIEW_REQUIRED", "The money balance requires reconciliation before this purchase.")
+	case errors.Is(err, ErrPlacementPending):
+		writer.Header().Set("Retry-After", "5")
+		writeProblem(writer, request, http.StatusServiceUnavailable, "CHECKOUT_PLACEMENT_PENDING", "Your checkout is being recovered. Retry with the same command.")
+	case errors.Is(err, ErrPlacementCancelled):
+		writeProblem(writer, request, http.StatusConflict, "CHECKOUT_PLACEMENT_CANCELLED", "This checkout authorization expired. Refresh your cart before starting a new checkout.")
 	case errors.Is(err, ErrQuoteNotFound), errors.Is(err, ErrAddressNotFound), errors.Is(err, order.ErrOrderNotFound), errors.Is(err, payment.ErrPaymentNotFound):
 		writeProblem(writer, request, http.StatusNotFound, "RESOURCE_NOT_FOUND", "The requested resource was not found.")
 	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, order.ErrIdempotencyConflict), errors.Is(err, payment.ErrIdempotencyConflict):
@@ -503,6 +518,7 @@ func writeOrder(writer http.ResponseWriter, status int, value order.Order, repla
 	writeJSON(writer, status, value, replayed)
 }
 func writeJSON(writer http.ResponseWriter, status int, value any, replayed bool) {
+	value = publicCheckoutResponse(value)
 	writer.Header().Set("Content-Type", "application/json")
 	writer.Header().Set("Cache-Control", "no-store")
 	if replayed {

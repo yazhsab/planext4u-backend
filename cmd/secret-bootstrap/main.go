@@ -14,6 +14,7 @@ import (
 const (
 	fileSecretSuffix = "_FILE_VALUE"
 	secretDirectory  = "/run/planext4u-secrets"
+	mediaWorkspace   = "/var/planext4u-media-work"
 )
 
 func main() {
@@ -35,6 +36,9 @@ type execFunc func(string, []string, []string) error
 func run(args, environment []string, setenv setenvFunc, unsetenv unsetenvFunc, mkdir mkdirFunc, writeFile writeFileFunc, chown chownFunc, setgroups setgroupsFunc, setgid, setuid setIDFunc, execute execFunc) error {
 	if len(args) < 2 || !filepath.IsAbs(args[1]) || setenv == nil || unsetenv == nil || mkdir == nil || writeFile == nil || chown == nil || setgroups == nil || setgid == nil || setuid == nil || execute == nil {
 		return errors.New("invalid bootstrap invocation")
+	}
+	if err := prepareMediaWorkspace(environment, mkdir, chown); err != nil {
+		return err
 	}
 	secrets := fileSecrets(environment)
 	if len(secrets) > 0 {
@@ -72,6 +76,32 @@ func run(args, environment []string, setenv setenvFunc, unsetenv unsetenvFunc, m
 		return err
 	}
 	return execute(args[1], args[1:], os.Environ())
+}
+
+func prepareMediaWorkspace(environment []string, mkdir mkdirFunc, chown chownFunc) error {
+	mediaService, temporary := false, ""
+	for _, entry := range environment {
+		key, value, found := strings.Cut(entry, "=")
+		if !found {
+			continue
+		}
+		if key == "SERVICE_NAME" {
+			mediaService = value == "planext4u-media"
+		}
+		if key == "TMPDIR" {
+			temporary = value
+		}
+	}
+	if !mediaService || temporary == "" {
+		return nil
+	}
+	if temporary != mediaWorkspace {
+		return errors.New("invalid media workspace")
+	}
+	if err := mkdir(mediaWorkspace, 0o700); err != nil {
+		return err
+	}
+	return chown(mediaWorkspace, 65532, 65532)
 }
 
 func fileSecrets(environment []string) map[string]string {

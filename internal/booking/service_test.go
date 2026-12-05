@@ -51,7 +51,7 @@ func TestBEP4002ExpiredHoldReleasesCapacityAndIdempotencyIsBound(t *testing.T) {
 	if err != nil || slots[0].Remaining != 1 {
 		t.Fatalf("expired capacity slots=%#v err=%v", slots, err)
 	}
-	if _, _, err := service.Create(context.Background(), testScope(), "booking-expired-hold-0001", CreateBookingRequest{HoldID: hold.ID, PaymentMethod: payment.MethodWallet}); !errors.Is(err, ErrHoldExpired) {
+	if _, _, err := service.Create(context.Background(), testScope(), "booking-expired-hold-0001", CreateBookingRequest{AddressID: "address-service-001", HoldID: hold.ID, PaymentMethod: payment.MethodWallet}); !errors.Is(err, ErrHoldExpired) {
 		t.Fatalf("expired hold create error = %v", err)
 	}
 }
@@ -62,11 +62,11 @@ func TestBEP4003WalletBookingLifecycleRequiresOTPAndCompletionEvidence(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, replay, err := service.Create(context.Background(), testScope(), "booking-lifecycle-00001", CreateBookingRequest{HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
+	created, replay, err := service.Create(context.Background(), testScope(), "booking-lifecycle-00001", CreateBookingRequest{AddressID: "address-service-001", HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
 	if err != nil || replay || created.Status != StatusRequested || created.Payment.Status != payment.StatusCaptured || created.Revision != 1 {
 		t.Fatalf("created = %#v replay=%v err=%v", created, replay, err)
 	}
-	again, replay, err := service.Create(context.Background(), testScope(), "booking-lifecycle-00001", CreateBookingRequest{HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
+	again, replay, err := service.Create(context.Background(), testScope(), "booking-lifecycle-00001", CreateBookingRequest{AddressID: "address-service-001", HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
 	if err != nil || !replay || again.ID != created.ID {
 		t.Fatalf("create replay = %#v replay=%v err=%v", again, replay, err)
 	}
@@ -113,7 +113,7 @@ func TestBEP4003WalletBookingLifecycleRequiresOTPAndCompletionEvidence(t *testin
 func TestBEP4003RescheduleAndCancellationRestoreWalletAndCapacity(t *testing.T) {
 	service, walletService, now, _ := bookingFixture(t)
 	hold, _, _ := service.Hold(testScope(), "hold-reschedule-source-01", "slot-cleaning-001", "600001")
-	created, _, err := service.Create(context.Background(), testScope(), "booking-reschedule-0001", CreateBookingRequest{HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
+	created, _, err := service.Create(context.Background(), testScope(), "booking-reschedule-0001", CreateBookingRequest{AddressID: "address-service-001", HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestBEP4003RescheduleAndCancellationRestoreWalletAndCapacity(t *testing.T) 
 func TestBEP4003PendingProviderPaymentExpiresWithoutStrandingCapacity(t *testing.T) {
 	service, _, now, _ := bookingFixture(t)
 	hold, _, _ := service.Hold(testScope(), "hold-provider-payment-001", "slot-cleaning-001", "600001")
-	value, _, err := service.Create(context.Background(), testScope(), "booking-provider-pay-0001", CreateBookingRequest{HoldID: hold.ID, PaymentMethod: payment.MethodRazorpay})
+	value, _, err := service.Create(context.Background(), testScope(), "booking-provider-pay-0001", CreateBookingRequest{AddressID: "address-service-001", HoldID: hold.ID, PaymentMethod: payment.MethodRazorpay})
 	if err != nil || value.Status != StatusPendingPayment {
 		t.Fatalf("pending booking = %#v err=%v", value, err)
 	}
@@ -172,7 +172,7 @@ func TestBEP4003PendingProviderPaymentExpiresWithoutStrandingCapacity(t *testing
 func TestBEP4004NoShowCanBeDisputedByOwningCustomerOnly(t *testing.T) {
 	service, _, _, _ := bookingFixture(t)
 	hold, _, _ := service.Hold(testScope(), "hold-no-show-command-001", "slot-cleaning-002", "600001")
-	value, _, _ := service.Create(context.Background(), testScope(), "booking-no-show-command1", CreateBookingRequest{HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
+	value, _, _ := service.Create(context.Background(), testScope(), "booking-no-show-command1", CreateBookingRequest{AddressID: "address-service-001", HoldID: hold.ID, PaymentMethod: payment.MethodWallet})
 	value, _, _ = service.ProviderTransition(testProviderActor(), "provider-accept-no-show-1", value.ID, value.Revision, StatusAccepted, "")
 	customer := Actor{TenantID: testScope().TenantID, Country: "IN", Subject: testScope().CustomerID, Roles: []string{"CUSTOMER"}}
 	value, _, err := service.NoShow(customer, "customer-provider-no-show1", value.ID, value.Revision, "Provider did not arrive")
@@ -215,6 +215,7 @@ func bookingFixture(t *testing.T) (*Service, *wallet.Service, *time.Time, *payme
 		ServicePostalCodes: []string{"600001", "600002"}, CancellationPolicyRef: "service-cancel-v1", ReschedulePolicyRef: "service-reschedule-v1", Active: true,
 	}
 	configuration := Configuration{
+		Addresses: []SavedServiceAddress{{Scope: testScope(), Address: ServiceAddress{AddressID: "address-service-001", Revision: 1, Label: "Home", Line1: "42 Service Lane", Locality: "Chennai", PostalCode: "600001", Country: "IN"}}},
 		Offerings: []Offering{offering},
 		Slots: []Slot{
 			{ID: "slot-cleaning-001", OfferingID: offering.ID, ProviderID: offering.ProviderID, StartsAt: now.Add(24 * time.Hour), EndsAt: now.Add(26 * time.Hour), TimeZone: "Asia/Kolkata", Capacity: 1, BufferMinutes: 30, Price: offering.Price, Advance: offering.Advance, PolicyVersion: "slot-policy-v1", ServiceDate: "2026-08-29", ProviderVersion: 1},

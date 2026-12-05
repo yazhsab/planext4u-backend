@@ -12,11 +12,12 @@ var (
 )
 
 type Actor struct {
-	TenantID    string
-	Country     string
-	Subject     string
-	Roles       []string
-	MFAVerified bool
+	Capabilities map[string]bool
+	TenantID     string
+	Country      string
+	Subject      string
+	Roles        []string
+	MFAVerified  bool
 }
 
 type ReportCard struct {

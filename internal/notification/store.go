@@ -20,12 +20,15 @@ var (
 type Repository interface {
 	Preference(context.Context, string, string, Purpose, Channel) (Preference, bool, error)
 	SavePreference(context.Context, Preference, int64) error
-	Consent(context.Context, string, string, Purpose) (Consent, bool, error)
+	MarketingConsent(context.Context, string, string, string) (bool, error)
 	Template(context.Context, string, string, string, int64, string, Channel) (Template, error)
 	PublishTemplate(context.Context, Template) error
+	OrderEmailTemplateVersion(context.Context, string, int64) (int64, error)
 	Queue(context.Context, Delivery, messaging.Message, string) (Delivery, bool, error)
 	Delivery(context.Context, string, string) (Delivery, error)
 	ClaimDelivery(context.Context, string, string, time.Time) (Delivery, bool, error)
+	MarkEmailDispatch(context.Context, Delivery) error
+	MarkResendDispatch(context.Context, Delivery, string) (string, error)
 	UpdateDelivery(context.Context, Delivery) error
 	RecordReceipt(context.Context, string, string, ProviderReceipt) (bool, error)
 	SaveDevice(context.Context, DeviceEndpoint) error
@@ -46,25 +49,26 @@ func (repository *MemoryRepository) ClaimDelivery(_ context.Context, tenantID, i
 	if value.Status != DeliveryQueued {
 		return cloneDelivery(value), false, nil
 	}
-	value.Status, value.UpdatedAt = DeliverySending, claimedAt.UTC()
+	value.Status, value.UpdatedAt, value.claimToken = DeliverySending, claimedAt.UTC(), newUUID()
 	repository.deliveries[id] = cloneDelivery(value)
 	return cloneDelivery(value), true, nil
 }
 
 type MemoryRepository struct {
-	mu          sync.Mutex
-	preferences map[string]Preference
-	consents    map[string]Consent
-	templates   map[string]Template
-	deliveries  map[string]Delivery
-	idempotency map[string]string
-	receipts    map[string]bool
-	messages    []messaging.Message
-	devices     map[string]DeviceEndpoint
+	mu              sync.Mutex
+	preferences     map[string]Preference
+	consents        map[string]Consent
+	templates       map[string]Template
+	deliveries      map[string]Delivery
+	idempotency     map[string]string
+	receipts        map[string]bool
+	messages        []messaging.Message
+	devices         map[string]DeviceEndpoint
+	emailDispatches map[string]bool
 }
 
 func NewMemoryRepository() *MemoryRepository {
-	return &MemoryRepository{preferences: map[string]Preference{}, consents: map[string]Consent{}, templates: map[string]Template{}, deliveries: map[string]Delivery{}, idempotency: map[string]string{}, receipts: map[string]bool{}, devices: map[string]DeviceEndpoint{}}
+	return &MemoryRepository{preferences: map[string]Preference{}, consents: map[string]Consent{}, templates: map[string]Template{}, deliveries: map[string]Delivery{}, idempotency: map[string]string{}, receipts: map[string]bool{}, devices: map[string]DeviceEndpoint{}, emailDispatches: map[string]bool{}}
 }
 
 func (repository *MemoryRepository) SaveDevice(_ context.Context, value DeviceEndpoint) error {
@@ -133,11 +137,11 @@ func (repository *MemoryRepository) SavePreference(_ context.Context, value Pref
 	return nil
 }
 
-func (repository *MemoryRepository) Consent(_ context.Context, tenantID, subjectID string, purpose Purpose) (Consent, bool, error) {
+func (repository *MemoryRepository) MarketingConsent(_ context.Context, tenantID, _, subjectID string) (bool, error) {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
-	value, exists := repository.consents[consentKey(tenantID, subjectID, purpose)]
-	return value, exists, nil
+	value, exists := repository.consents[consentKey(tenantID, subjectID, PurposeMarketing)]
+	return exists && value.Granted, nil
 }
 
 func (repository *MemoryRepository) Template(_ context.Context, tenantID, country, key string, version int64, locale string, channel Channel) (Template, error) {
@@ -193,6 +197,37 @@ func (repository *MemoryRepository) Delivery(_ context.Context, tenantID, id str
 	return cloneDelivery(value), nil
 }
 
+func (repository *MemoryRepository) MarkEmailDispatch(_ context.Context, value Delivery) error {
+	_, err := repository.markEmailDispatch(value, "")
+	return err
+}
+
+func (repository *MemoryRepository) MarkResendDispatch(_ context.Context, value Delivery, sender string) (string, error) {
+	if value.Country != "IN" || resendSenderDigest(sender) == "" {
+		return "", ErrInvalidRequest
+	}
+	return repository.markEmailDispatch(value, sender)
+}
+
+func (repository *MemoryRepository) markEmailDispatch(value Delivery, sender string) (string, error) {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	current, exists := repository.deliveries[value.ID]
+	if !exists || current.TenantID != value.TenantID || current.Channel != ChannelEmail ||
+		current.Status != DeliverySending || value.claimToken == "" || current.claimToken != value.claimToken ||
+		repository.emailDispatches[value.ID] {
+		return "", ErrConflict
+	}
+	repository.emailDispatches[value.ID] = true
+	if sender == "" {
+		current.resendReference = ""
+	} else if current.resendReference == "" {
+		current.resendReference = newUUID()
+	}
+	repository.deliveries[value.ID] = current
+	return current.resendReference, nil
+}
+
 func (repository *MemoryRepository) UpdateDelivery(_ context.Context, value Delivery) error {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
@@ -200,6 +235,12 @@ func (repository *MemoryRepository) UpdateDelivery(_ context.Context, value Deli
 	if !exists || current.TenantID != value.TenantID {
 		return ErrNotFound
 	}
+	if current.Status != DeliverySending || value.claimToken == "" || current.claimToken != value.claimToken {
+		return ErrConflict
+	}
+	delete(repository.emailDispatches, value.ID)
+	value.resendReference = current.resendReference
+	value.claimToken = ""
 	repository.deliveries[value.ID] = cloneDelivery(value)
 	return nil
 }
@@ -211,6 +252,9 @@ func (repository *MemoryRepository) RecordReceipt(_ context.Context, tenantID, d
 	if !exists || delivery.TenantID != tenantID {
 		return false, ErrNotFound
 	}
+	if delivery.resendReference != "" {
+		return false, ErrConflict
+	}
 	key := tenantID + "\x00" + receipt.ReceiptID
 	if repository.receipts[key] {
 		return false, nil
@@ -219,6 +263,8 @@ func (repository *MemoryRepository) RecordReceipt(_ context.Context, tenantID, d
 		return false, nil
 	}
 	repository.receipts[key] = true
+	delete(repository.emailDispatches, deliveryID)
+	delivery.claimToken = ""
 	delivery.Status, delivery.ProviderMessageID, delivery.LastErrorCode, delivery.UpdatedAt = receipt.Status, receipt.ProviderMessageID, receipt.ErrorCode, receipt.OccurredAt.UTC()
 	repository.deliveries[deliveryID] = delivery
 	return true, nil

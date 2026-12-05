@@ -125,13 +125,18 @@ func (service *PostgresService) RegionalDashboard(actor Actor, regionID string) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), fulfillmentOperationTimeout)
 	defer cancel()
+	tx, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return RegionalDashboard{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	query := `SELECT id::text,postal_codes FROM fulfillment.territories WHERE tenant_id=$1 AND country=$2 AND region_id=$3`
 	args := []any{actor.TenantID, actor.Country, regionID}
 	if hasRole(actor, "FRANCHISE_ADMIN") {
 		query += ` AND franchise_identity_id=$4`
 		args = append(args, actor.Subject)
 	}
-	rows, err := service.pool.Query(ctx, query, args...)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return RegionalDashboard{}, err
 	}
@@ -148,34 +153,52 @@ func (service *PostgresService) RegionalDashboard(actor Actor, regionID string) 
 		zones = append(zones, postalCodes...)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return RegionalDashboard{}, err
+	}
 	if len(territories) == 0 {
 		return RegionalDashboard{}, ErrForbidden
 	}
 	now := service.Now()
 	result := RegionalDashboard{RegionID: regionID, Territories: len(territories), PayoutsPending: Money{Currency: "INR"}, GeneratedAt: now}
-	err = service.pool.QueryRow(ctx, `SELECT count(DISTINCT rider_identity_id) FROM fulfillment.duty_sessions WHERE tenant_id=$1 AND country=$2 AND status='ACTIVE' AND zone_id=ANY($3)`, actor.TenantID, actor.Country, zones).Scan(&result.OnlineRiders)
+	err = tx.QueryRow(ctx, `SELECT count(DISTINCT d.rider_identity_id) FROM fulfillment.duty_sessions d
+		JOIN fulfillment.rider_profiles p ON p.tenant_id=d.tenant_id AND p.country=d.country AND p.rider_identity_id=d.rider_identity_id
+		WHERE d.tenant_id=$1 AND d.country=$2 AND d.status='ACTIVE' AND p.status='APPROVED' AND d.zone_id=ANY($3)`,
+		actor.TenantID, actor.Country, zones).Scan(&result.OnlineRiders)
 	if err != nil {
 		return RegionalDashboard{}, err
 	}
-	err = service.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status IN ('READY_FOR_DISPATCH','OFFERED','REASSIGNMENT_REQUIRED')),count(*) FILTER (WHERE status='ASSIGNED' AND (assigned_rider_identity_id IS NULL OR NOT EXISTS(SELECT 1 FROM fulfillment.rider_locations l WHERE l.rider_identity_id=delivery_tasks.assigned_rider_identity_id AND l.expires_at>$4))),count(*) FILTER (WHERE status='DELIVERED' AND delivered_at>=$5) FROM fulfillment.delivery_tasks WHERE tenant_id=$1 AND country=$2 AND territory_id=ANY($3)`, actor.TenantID, actor.Country, territories, now, now.Truncate(24*time.Hour)).Scan(&result.UnassignedTasks, &result.AtRiskTasks, &result.CompletedToday)
+	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE t.status IN ('READY_FOR_DISPATCH','OFFERED','REASSIGNMENT_REQUIRED')),
+		count(*) FILTER (WHERE t.status='ASSIGNED' AND NOT EXISTS (
+			SELECT 1 FROM fulfillment.operational_rider_locations l WHERE l.tenant_id=t.tenant_id AND l.country=t.country
+			AND l.rider_identity_id=t.assigned_rider_identity_id AND `+operationalLocationFreshAt("$4")+`)),
+		count(*) FILTER (WHERE t.status='DELIVERED' AND t.delivered_at>=$5)
+		FROM fulfillment.delivery_tasks t WHERE t.tenant_id=$1 AND t.country=$2 AND t.territory_id=ANY($3)`,
+		actor.TenantID, actor.Country, territories, now, now.Truncate(24*time.Hour)).Scan(&result.UnassignedTasks, &result.AtRiskTasks, &result.CompletedToday)
 	if err != nil {
 		return RegionalDashboard{}, err
 	}
-	_ = service.pool.QueryRow(ctx, `SELECT coalesce(sum(amount_minor),0),coalesce(max(currency),'INR') FROM fulfillment.payouts WHERE tenant_id=$1 AND country=$2 AND status NOT IN ('PAID','FAILED')`, actor.TenantID, actor.Country).Scan(&result.PayoutsPending.AmountMinor, &result.PayoutsPending.Currency)
-	locationRows, err := service.pool.Query(ctx, `SELECT rider_identity_id::text,sequence,latitude,longitude,accuracy_m,updated_at,expires_at,tenant_id::text,country FROM fulfillment.rider_locations WHERE tenant_id=$1 AND country=$2 AND expires_at>$3 AND rider_identity_id IN (SELECT rider_identity_id FROM fulfillment.duty_sessions WHERE tenant_id=$1 AND country=$2 AND status='ACTIVE' AND zone_id=ANY($4)) ORDER BY updated_at DESC`, actor.TenantID, actor.Country, now, zones)
+	_ = tx.QueryRow(ctx, `SELECT coalesce(sum(amount_minor),0),coalesce(max(currency),'INR') FROM fulfillment.payouts WHERE tenant_id=$1 AND country=$2 AND status NOT IN ('PAID','FAILED')`, actor.TenantID, actor.Country).Scan(&result.PayoutsPending.AmountMinor, &result.PayoutsPending.Currency)
+	locationRows, err := tx.Query(ctx, operationalLocationSelect+`
+		JOIN fulfillment.duty_sessions d ON d.id=l.duty_session_id AND d.tenant_id=l.tenant_id AND d.country=l.country
+		WHERE l.tenant_id=$1 AND l.country=$2 AND `+operationalLocationFreshAt("$3")+`
+		AND d.zone_id=ANY($4) ORDER BY l.captured_at DESC`, actor.TenantID, actor.Country, now, zones)
 	if err != nil {
 		return RegionalDashboard{}, err
 	}
 	for locationRows.Next() {
-		var value RiderLocation
-		if err := locationRows.Scan(&value.RiderID, &value.Sequence, &value.Point.Latitude, &value.Point.Longitude, &value.AccuracyM, &value.UpdatedAt, &value.ExpiresAt, &value.tenantID, &value.country); err != nil {
+		value, err := scanOperationalLocation(locationRows)
+		if err != nil {
 			locationRows.Close()
 			return RegionalDashboard{}, err
 		}
 		result.LatestLocations = append(result.LatestLocations, value)
 	}
 	locationRows.Close()
-	checkRows, err := service.pool.Query(ctx, `SELECT id::text,officer_identity_id::text,territory_id::text,latitude,longitude,distance_m,recorded_at,tenant_id::text,country FROM fulfillment.field_check_ins WHERE tenant_id=$1 AND country=$2 AND territory_id=ANY($3) ORDER BY recorded_at DESC LIMIT 20`, actor.TenantID, actor.Country, territories)
+	if err := locationRows.Err(); err != nil {
+		return RegionalDashboard{}, err
+	}
+	checkRows, err := tx.Query(ctx, `SELECT id::text,officer_identity_id::text,territory_id::text,latitude,longitude,distance_m,recorded_at,tenant_id::text,country FROM fulfillment.field_check_ins WHERE tenant_id=$1 AND country=$2 AND territory_id=ANY($3) ORDER BY recorded_at DESC LIMIT 20`, actor.TenantID, actor.Country, territories)
 	if err != nil {
 		return RegionalDashboard{}, err
 	}
@@ -188,7 +211,7 @@ func (service *PostgresService) RegionalDashboard(actor Actor, regionID string) 
 		result.RecentFieldCheckIns = append(result.RecentFieldCheckIns, value)
 	}
 	checkRows.Close()
-	return result, nil
+	return result, checkRows.Err()
 }
 
 func (service *PostgresService) Audits(actor Actor) ([]AuditEvent, error) {
@@ -231,7 +254,11 @@ func (service *PostgresService) SweepStaleAssignments(actor Actor, regionID, rea
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	now := service.Now()
-	rows, err := tx.Query(ctx, `UPDATE fulfillment.delivery_tasks t SET status='REASSIGNMENT_REQUIRED',revision=revision+1,updated_at=$4 WHERE tenant_id=$1 AND country=$2 AND region_id=$3 AND status='ASSIGNED' AND NOT EXISTS(SELECT 1 FROM fulfillment.rider_locations l WHERE l.rider_identity_id=t.assigned_rider_identity_id AND l.expires_at>$4) RETURNING id::text`, actor.TenantID, actor.Country, regionID, now)
+	rows, err := tx.Query(ctx, `UPDATE fulfillment.delivery_tasks t SET status='REASSIGNMENT_REQUIRED',revision=revision+1,updated_at=$4
+		WHERE tenant_id=$1 AND country=$2 AND region_id=$3 AND status='ASSIGNED' AND NOT EXISTS (
+			SELECT 1 FROM fulfillment.operational_rider_locations l WHERE l.tenant_id=t.tenant_id AND l.country=t.country
+			AND l.rider_identity_id=t.assigned_rider_identity_id AND `+operationalLocationFreshAt("$4")+`) RETURNING id::text`,
+		actor.TenantID, actor.Country, regionID, now)
 	if err != nil {
 		return 0, err
 	}

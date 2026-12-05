@@ -1,0 +1,12 @@
+SET ROLE planext4u_configuration_owner;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM configuration.registration_reward_policies) THEN RAISE EXCEPTION 'published registration reward history requires roll-forward recovery';END IF;END $$;
+DROP VIEW configuration.registration_reward_required_consents;
+DROP TRIGGER registration_reward_policy_immutable ON configuration.registration_reward_policies;
+DROP FUNCTION configuration.reject_registration_reward_policy_mutation();
+DROP TRIGGER registration_reward_consent_policy_mutation ON configuration.snapshots;
+DROP TRIGGER registration_reward_head_mutation ON configuration.registration_reward_heads;
+DROP FUNCTION configuration.lock_registration_reward_mutation();
+DROP TABLE configuration.registration_reward_heads;
+DROP TABLE configuration.registration_reward_policies;
+DROP TABLE configuration.registration_reward_commands;
+RESET ROLE;

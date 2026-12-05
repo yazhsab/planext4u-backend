@@ -100,30 +100,31 @@ func (service *Service) RegionalDashboard(actor Actor, regionID string) (Regiona
 	if len(allowedTerritories) == 0 {
 		return RegionalDashboard{}, ErrForbidden
 	}
-	for riderID, duty := range service.duty {
-		if duty.Status != "ACTIVE" || duty.tenantID != actor.TenantID || duty.country != actor.Country {
+	for riderID := range service.duty {
+		duty := service.operationalDutyLocked(actor.TenantID, actor.Country, riderID)
+		if duty == nil {
 			continue
 		}
 		for _, territory := range service.territories {
 			if allowedTerritories[territory.ID] && contains(territory.PostalCodes, duty.ZoneID) {
 				result.OnlineRiders++
-				if location := service.locations[riderID]; location != nil && location.ExpiresAt.After(now) {
-					result.LatestLocations = append(result.LatestLocations, *location)
+				if location := service.operationalLocationLocked(actor.TenantID, actor.Country, riderID); locationFresh(location, actor.TenantID, actor.Country, now) {
+					result.LatestLocations = append(result.LatestLocations, cloneLocation(*location))
 				}
 				break
 			}
 		}
 	}
 	for _, task := range service.tasks {
-		if !allowedTerritories[task.TerritoryID] {
+		if task.tenantID != actor.TenantID || task.country != actor.Country || !allowedTerritories[task.TerritoryID] {
 			continue
 		}
 		switch task.Status {
 		case "READY_FOR_DISPATCH", "OFFERED", "REASSIGNMENT_REQUIRED":
 			result.UnassignedTasks++
 		case "ASSIGNED":
-			location := service.locations[task.AssignedRiderID]
-			if location == nil || !location.ExpiresAt.After(now) {
+			location := service.operationalLocationLocked(actor.TenantID, actor.Country, task.AssignedRiderID)
+			if !locationFresh(location, actor.TenantID, actor.Country, now) {
 				result.AtRiskTasks++
 			}
 		case "DELIVERED":
@@ -185,8 +186,8 @@ func (service *Service) SweepStaleAssignments(actor Actor, regionID, reason stri
 		if task.RegionID != regionID || task.Status != "ASSIGNED" || task.tenantID != actor.TenantID || task.country != actor.Country {
 			continue
 		}
-		location := service.locations[task.AssignedRiderID]
-		if location != nil && location.ExpiresAt.After(now) {
+		location := service.operationalLocationLocked(actor.TenantID, actor.Country, task.AssignedRiderID)
+		if locationFresh(location, actor.TenantID, actor.Country, now) {
 			continue
 		}
 		task.Status, task.Revision, task.UpdatedAt = "REASSIGNMENT_REQUIRED", task.Revision+1, now

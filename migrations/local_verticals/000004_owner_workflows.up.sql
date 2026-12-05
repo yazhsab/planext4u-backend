@@ -1,0 +1,12 @@
+SET ROLE planext4u_local_verticals_owner;
+ALTER TABLE local_verticals.home_inquiries ADD COLUMN revision bigint NOT NULL DEFAULT 1 CHECK(revision>0), ADD COLUMN updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP, ADD COLUMN response text NOT NULL DEFAULT '';
+UPDATE local_verticals.home_inquiries SET updated_at=created_at;
+ALTER TABLE local_verticals.home_visits ADD COLUMN revision bigint NOT NULL DEFAULT 1 CHECK(revision>0), ADD COLUMN updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP;
+UPDATE local_verticals.home_visits SET updated_at=created_at;
+CREATE INDEX local_verticals_home_owner_queue_idx ON local_verticals.home_listings(tenant_id,country,owner_identity_id,updated_at DESC,id DESC);
+CREATE INDEX local_verticals_classified_owner_queue_idx ON local_verticals.classified_listings(tenant_id,country,owner_identity_id,updated_at DESC,id DESC);
+CREATE INDEX local_verticals_inquiry_buyer_queue_idx ON local_verticals.home_inquiries(tenant_id,country,buyer_identity_id,updated_at DESC,id DESC);
+CREATE INDEX local_verticals_visit_buyer_queue_idx ON local_verticals.home_visits(tenant_id,country,visitor_identity_id,updated_at DESC,id DESC);
+CREATE INDEX local_verticals_inquiry_listing_idx ON local_verticals.home_inquiries(listing_id,updated_at DESC,id DESC);
+CREATE INDEX local_verticals_visit_listing_idx ON local_verticals.home_visits(listing_id,updated_at DESC,id DESC);
+RESET ROLE;

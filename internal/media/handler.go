@@ -18,6 +18,7 @@ func NewHandler(service *Service) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/media/uploads", handler.presign)
 	mux.HandleFunc("POST /v1/media/presentations:resolve", handler.resolvePresentations)
+	mux.HandleFunc("POST /v1/media/private:resolve", handler.resolvePrivatePresentation)
 	mux.HandleFunc("POST /v1/media/{asset_id}/complete", handler.complete)
 	mux.HandleFunc("GET /v1/media/{asset_id}", handler.get)
 	mux.HandleFunc("DELETE /v1/media/{asset_id}", handler.delete)
@@ -73,41 +74,64 @@ func (handler *Handler) presign(writer http.ResponseWriter, request *http.Reques
 }
 
 func (handler *Handler) complete(writer http.ResponseWriter, request *http.Request) {
-	tenant, _, owner, ok := scope(writer, request)
+	tenant, country, owner, ok := scope(writer, request)
 	if !ok {
 		return
 	}
+	if _, ok := handler.scopedAsset(writer, request, tenant, country, owner); !ok {
+		return
+	}
+
 	asset, err := handler.service.Complete(request.Context(), tenant, owner, request.PathValue("asset_id"))
 	if err != nil {
 		handleError(writer, request, err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, asset)
+	status := http.StatusOK
+	if asset.State == StatePendingScan {
+		status = http.StatusAccepted
+	}
+	writeJSON(writer, status, asset)
 }
 
 func (handler *Handler) get(writer http.ResponseWriter, request *http.Request) {
-	tenant, _, owner, ok := scope(writer, request)
+	tenant, country, owner, ok := scope(writer, request)
 	if !ok {
 		return
 	}
-	asset, err := handler.service.Get(request.Context(), tenant, owner, request.PathValue("asset_id"))
-	if err != nil {
-		handleError(writer, request, err)
+	asset, ok := handler.scopedAsset(writer, request, tenant, country, owner)
+	if !ok {
 		return
 	}
 	writeJSON(writer, http.StatusOK, asset)
 }
 
 func (handler *Handler) delete(writer http.ResponseWriter, request *http.Request) {
-	tenant, _, owner, ok := scope(writer, request)
+	tenant, country, owner, ok := scope(writer, request)
 	if !ok {
 		return
 	}
+	if _, ok := handler.scopedAsset(writer, request, tenant, country, owner); !ok {
+		return
+	}
+
 	if err := handler.service.Delete(request.Context(), tenant, owner, request.PathValue("asset_id")); err != nil {
 		handleError(writer, request, err)
 		return
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (handler *Handler) scopedAsset(writer http.ResponseWriter, request *http.Request, tenant, country, owner string) (Asset, bool) {
+	asset, err := handler.service.getInCountry(request.Context(), tenant, country, owner, request.PathValue("asset_id"))
+	if err == nil {
+		return asset, true
+	}
+	if !errors.Is(err, ErrDependency) {
+		err = ErrNotFound
+	}
+	handleError(writer, request, err)
+	return Asset{}, false
 }
 
 func scope(writer http.ResponseWriter, request *http.Request) (string, string, string, bool) {
@@ -127,6 +151,8 @@ func handleError(writer http.ResponseWriter, request *http.Request, err error) {
 		writeProblem(writer, request, 404, "MEDIA_NOT_FOUND", "The media asset was not found.", false)
 	case errors.Is(err, ErrExpired):
 		writeProblem(writer, request, 410, "MEDIA_UPLOAD_EXPIRED", "The media upload has expired.", false)
+	case errors.Is(err, ErrRetained):
+		writeProblem(writer, request, 409, "MEDIA_RETENTION_REQUIRED", "This media asset is subject to retention.", false)
 	case errors.Is(err, ErrConflict):
 		writeProblem(writer, request, 409, "MEDIA_STATE_CONFLICT", "The media asset state has changed.", true)
 	case errors.Is(err, ErrDependency):

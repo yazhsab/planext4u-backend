@@ -12,7 +12,11 @@ import (
 )
 
 func (handler *Handler) listReports(writer http.ResponseWriter, request *http.Request) {
-	session, _, ok := handler.authorize(writer, request, CapabilityGovernanceRead)
+	capability := CapabilityGovernanceRead
+	if handler.policy != nil {
+		capability = "admin.reporting.read"
+	}
+	session, _, ok := handler.authorize(writer, request, capability)
 	if !ok {
 		return
 	}
@@ -30,7 +34,11 @@ func (handler *Handler) listReports(writer http.ResponseWriter, request *http.Re
 }
 
 func (handler *Handler) reportDetail(writer http.ResponseWriter, request *http.Request) {
-	session, _, ok := handler.authorize(writer, request, CapabilityGovernanceRead)
+	capability := CapabilityGovernanceRead
+	if handler.policy != nil {
+		capability = "admin.reporting.read"
+	}
+	session, _, ok := handler.authorize(writer, request, capability)
 	if !ok {
 		return
 	}

@@ -175,13 +175,15 @@ func TestRedisOptionsRequireTLSOutsideDevelopment(t *testing.T) {
 
 func validRuntimeValues() map[string]string {
 	return map[string]string{
-		"APP_ENV":             "development",
-		"UPSTREAM_URL":        "http://127.0.0.1:8090",
-		"JWT_ISSUER":          "http://identity.local",
-		"JWT_AUDIENCE":        "planext4u-mobile",
-		"JWT_KEY_ID":          "synthetic-key",
-		"JWT_PUBLIC_KEY_FILE": "/run/config/jwt-public.pem",
-		"REDIS_URL_FILE":      "/run/secrets/redis-url",
+		"IDENTITY_SESSION_AUTHORITY_URL":  "https://identity.authority.internal",
+		"SESSION_AUTHORITY_HMAC_KEY_FILE": "/run/secrets/session-authority-hmac",
+		"APP_ENV":                         "development",
+		"UPSTREAM_URL":                    "http://127.0.0.1:8090",
+		"JWT_ISSUER":                      "http://identity.local",
+		"JWT_AUDIENCE":                    "planext4u-mobile",
+		"JWT_KEY_ID":                      "synthetic-key",
+		"JWT_PUBLIC_KEY_FILE":             "/run/config/jwt-public.pem",
+		"REDIS_URL_FILE":                  "/run/secrets/redis-url",
 	}
 }
 
@@ -189,5 +191,30 @@ func mapLookup(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, exists := values[key]
 		return value, exists
+	}
+}
+
+func TestCurrentSessionAuthorityConfigurationIsMandatoryAndFixed(t *testing.T) {
+	for _, field := range []string{"IDENTITY_SESSION_AUTHORITY_URL", "SESSION_AUTHORITY_HMAC_KEY_FILE"} {
+		v := validRuntimeValues()
+		delete(v, field)
+		if _, e := loadRuntimeConfig(mapLookup(v)); e == nil {
+			t.Fatal("missing current authority accepted", field)
+		}
+	}
+	for _, origin := range []string{"https://identity.example/", "https://identity.example?tenant=other", "https://user:secret@identity.example"} {
+		v := validRuntimeValues()
+		v["IDENTITY_SESSION_AUTHORITY_URL"] = origin
+		if _, e := loadRuntimeConfig(mapLookup(v)); e == nil {
+			t.Fatal("unsafe authority origin", origin)
+		}
+	}
+	v := validRuntimeValues()
+	v["APP_ENV"] = "production"
+	v["JWT_ISSUER"] = "https://identity.example"
+	v["UPSTREAM_URL"] = "https://transaction.example"
+	v["IDENTITY_SESSION_AUTHORITY_URL"] = "http://identity:8083"
+	if _, e := loadRuntimeConfig(mapLookup(v)); e == nil {
+		t.Fatal("plain authority outside development")
 	}
 }

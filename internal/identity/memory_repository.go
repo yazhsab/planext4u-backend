@@ -19,6 +19,7 @@ type MemoryRepository struct {
 	consumedRefresh    map[string]string
 	consents           map[string][]Consent
 	deletions          map[string]DeletionRequest
+	deletionHistory    map[string]DeletionRequest
 	auditEvents        []AuditEvent
 }
 
@@ -31,6 +32,7 @@ func NewMemoryRepository() *MemoryRepository {
 		consumedRefresh:    make(map[string]string),
 		consents:           make(map[string][]Consent),
 		deletions:          make(map[string]DeletionRequest),
+		deletionHistory:    make(map[string]DeletionRequest),
 	}
 }
 
@@ -43,7 +45,7 @@ func (repository *MemoryRepository) StartSession(_ context.Context, params Start
 	var account Identity
 	if exists {
 		account = repository.identities[identityID]
-		if account.DisabledAt != nil {
+		if account.DisabledAt != nil || repository.deletionEffectiveLocked(account.ID, params.Now) {
 			return Identity{}, Session{}, ErrForbidden
 		}
 	} else {
@@ -129,6 +131,9 @@ func (repository *MemoryRepository) RotateSession(_ context.Context, params Rota
 	if _, duplicate := repository.consumedRefresh[params.NextDigest]; duplicate {
 		return Identity{}, Session{}, ErrInvalidInput
 	}
+	if repository.deletionEffectiveLocked(session.IdentityID, params.Now) {
+		return Identity{}, Session{}, ErrForbidden
+	}
 	delete(repository.activeRefresh, params.CurrentDigest)
 	repository.consumedRefresh[params.CurrentDigest] = session.ID
 	repository.activeRefresh[params.NextDigest] = session.ID
@@ -176,7 +181,7 @@ func (repository *MemoryRepository) Authenticate(_ context.Context, trusted Trus
 		return Identity{}, Session{}, ErrSessionInvalid
 	}
 	account, exists := repository.identities[session.IdentityID]
-	if !exists || account.DisabledAt != nil ||
+	if !exists || account.DisabledAt != nil || repository.deletionEffectiveLocked(account.ID, now) ||
 		account.ID != trusted.Subject ||
 		account.TenantID != trusted.TenantID ||
 		session.TenantID != trusted.TenantID ||
@@ -221,6 +226,9 @@ func (repository *MemoryRepository) UpdateProfile(_ context.Context, identityID 
 	account, exists := repository.identities[identityID]
 	if !exists {
 		return Profile{}, ErrNotFound
+	}
+	if repository.deletionEffectiveLocked(identityID, now) {
+		return Profile{}, ErrForbidden
 	}
 	if account.Profile.Version != update.Version {
 		return Profile{}, ErrVersionConflict
@@ -273,11 +281,14 @@ func (repository *MemoryRepository) ListConsents(_ context.Context, identityID s
 	return result, nil
 }
 
-func (repository *MemoryRepository) RecordConsent(_ context.Context, identityID string, consent Consent, _ time.Time) (Consent, error) {
+func (repository *MemoryRepository) RecordConsent(_ context.Context, identityID string, consent Consent, now time.Time) (Consent, error) {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
 	if _, exists := repository.identities[identityID]; !exists {
 		return Consent{}, ErrNotFound
+	}
+	if repository.deletionEffectiveLocked(identityID, now) {
+		return Consent{}, ErrForbidden
 	}
 	history := repository.consents[identityID]
 	var version int64 = 1
@@ -306,7 +317,7 @@ func (repository *MemoryRepository) CreateDeletionRequest(_ context.Context, req
 	if _, exists := repository.identities[request.IdentityID]; !exists {
 		return DeletionRequest{}, ErrNotFound
 	}
-	if existing, exists := repository.deletions[request.IdentityID]; exists && existing.Status == "SCHEDULED" {
+	if existing, exists := repository.deletions[request.IdentityID]; exists && (existing.Status == "SCHEDULED" || existing.Status == "COMPLETED") {
 		return existing, nil
 	}
 	repository.deletions[request.IdentityID] = request

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -19,7 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/commercialgeo"
+	"github.com/yazhsab/planext4u-backend/internal/media"
+	"github.com/yazhsab/planext4u-backend/internal/participantguard"
 	"github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/purchasetender"
+	"github.com/yazhsab/planext4u-backend/internal/supplierterms"
 	"github.com/yazhsab/planext4u-backend/internal/wallet"
 )
 
@@ -30,11 +36,19 @@ const bookingOperationTimeout = 30 * time.Second
 // the same PostgreSQL transaction. Financial operations are delegated to the
 // durable payment and wallet runtimes under a per-command advisory lock.
 type PostgresService struct {
-	pool      *pgxpool.Pool
-	payments  PaymentService
-	wallet    WalletService
-	clock     func() time.Time
-	otpCipher cipher.AEAD
+	newActivity    bool
+	discovery      *commercialgeo.Service
+	cash           purchasetender.MonetaryWallet
+	supplierTerms  supplierterms.Authorizer
+	participants   participantguard.Authorizer
+	mediaValidator media.ReferenceValidator
+	pool           *pgxpool.Pool
+	payments       PaymentService
+	wallet         WalletService
+	clock          func() time.Time
+	otpCipher      cipher.AEAD
+	commandKey     [32]byte
+	payerResolver  func(context.Context, Scope) (payment.Payer, error)
 }
 
 func NewPostgresService(pool *pgxpool.Pool, payments PaymentService, walletService WalletService, clock func() time.Time, otpKey []byte) (*PostgresService, error) {
@@ -49,34 +63,63 @@ func NewPostgresService(pool *pgxpool.Pool, payments PaymentService, walletServi
 	if err != nil {
 		return nil, ErrInvalidRequest
 	}
-	return &PostgresService{pool: pool, payments: payments, wallet: walletService, clock: clock, otpCipher: aead}, nil
+	commandKey := sha256.Sum256(append([]byte("booking-command-fingerprint:"), otpKey...))
+	return &PostgresService{pool: pool, payments: payments, wallet: walletService, clock: clock, otpCipher: aead, commandKey: commandKey}, nil
 }
 
 func (service *PostgresService) Now() time.Time { return service.clock().UTC() }
 
+func (service *PostgresService) SetMediaValidator(validator media.ReferenceValidator) {
+	service.mediaValidator = validator
+}
+
 func (service *PostgresService) Ready(ctx context.Context) error {
+	if service.discovery != nil {
+		if err := service.serviceLocationReady(ctx); err != nil {
+			return err
+		}
+	}
+	if service.newActivity {
+		if e := service.newActivityReady(ctx); e != nil {
+			return e
+		}
+	}
 	var ready bool
 	if err := service.pool.QueryRow(ctx, `
 		SELECT to_regclass('booking.offerings') IS NOT NULL
 		   AND to_regclass('booking.policies') IS NOT NULL
 		   AND to_regclass('booking.slot_holds') IS NOT NULL
 		   AND to_regclass('booking.bookings') IS NOT NULL
-		   AND to_regclass('booking.idempotency_records') IS NOT NULL`).Scan(&ready); err != nil {
+		   AND to_regclass('booking.idempotency_records') IS NOT NULL
+           AND to_regclass('booking.creation_intents') IS NOT NULL
+           AND to_regclass('booking.hold_price_quotes') IS NOT NULL`).Scan(&ready); err != nil {
 		return fmt.Errorf("check booking schema readiness: %w", err)
 	}
 	if !ready {
 		return errors.New("booking schema is unavailable")
 	}
+	if service.cash != nil {
+		return service.TenderReady(ctx)
+	}
 	return nil
 }
 
 func (service *PostgresService) Offerings(scope Scope, postalCode, categoryID string) ([]Offering, error) {
+	return service.OfferingsAt(context.Background(), scope, postalCode, categoryID, "")
+}
+
+func (service *PostgresService) OfferingsAt(ctx context.Context, scope Scope, postalCode, categoryID, addressID string) ([]Offering, error) {
 	if !postgresBookingScope(scope) || !safePostalCode(postalCode) || (categoryID != "" && !postgresUUID(categoryID)) {
 		return nil, ErrInvalidRequest
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bookingOperationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, bookingOperationTimeout)
 	defer cancel()
-	rows, err := service.pool.Query(ctx, `
+	read, err := service.beginServiceLocationRead(ctx, scope, addressID, postalCode)
+	if err != nil {
+		return nil, err
+	}
+	defer read.close(ctx)
+	rows, err := read.query.Query(ctx, `
 		SELECT o.id::text,o.provider_id::text,o.provider_name,o.category_id::text,o.name,o.summary,
 		       o.duration_minutes,o.price_minor,o.advance_minor,o.currency,o.payment_mode,
 		       o.verified_provider,o.rating_average::float8,o.completed_bookings,o.live_engagements,
@@ -102,16 +145,36 @@ func (service *PostgresService) Offerings(scope Scope, postalCode, categoryID st
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate booking offerings: %w", err)
 	}
-	return result, nil
+	rows.Close()
+	visible := result[:0]
+	for _, value := range result {
+		allowed, err := read.allows(ctx, service, scope, value.ProviderID)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			visible = append(visible, value)
+		}
+	}
+	return visible, nil
 }
 
 func (service *PostgresService) Offering(scope Scope, offeringID, postalCode string) (Offering, error) {
+	return service.OfferingAt(context.Background(), scope, offeringID, postalCode, "")
+}
+
+func (service *PostgresService) OfferingAt(ctx context.Context, scope Scope, offeringID, postalCode, addressID string) (Offering, error) {
 	if !postgresBookingScope(scope) || !postgresUUID(offeringID) || !safePostalCode(postalCode) {
 		return Offering{}, ErrInvalidRequest
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bookingOperationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, bookingOperationTimeout)
 	defer cancel()
-	row := service.pool.QueryRow(ctx, `
+	read, err := service.beginServiceLocationRead(ctx, scope, addressID, postalCode)
+	if err != nil {
+		return Offering{}, err
+	}
+	defer read.close(ctx)
+	row := read.query.QueryRow(ctx, `
 		SELECT o.id::text,o.provider_id::text,o.provider_name,o.category_id::text,o.name,o.summary,
 		       o.duration_minutes,o.price_minor,o.advance_minor,o.currency,o.payment_mode,
 		       o.verified_provider,o.rating_average::float8,o.completed_bookings,o.live_engagements,
@@ -125,23 +188,54 @@ func (service *PostgresService) Offering(scope Scope, offeringID, postalCode str
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Offering{}, ErrOfferingNotFound
 	}
-	return value, err
+	if err != nil {
+		return Offering{}, err
+	}
+	allowed, err := read.allows(ctx, service, scope, value.ProviderID)
+	if err != nil {
+		return Offering{}, err
+	}
+	if !allowed {
+		return Offering{}, ErrOfferingNotFound
+	}
+	return value, nil
 }
 
 func (service *PostgresService) Slots(scope Scope, offeringID string, from, to time.Time) ([]Slot, error) {
+	return service.SlotsAt(context.Background(), scope, offeringID, from, to, "")
+}
+
+func (service *PostgresService) SlotsAt(ctx context.Context, scope Scope, offeringID string, from, to time.Time, addressID string) ([]Slot, error) {
 	if !postgresBookingScope(scope) || !postgresUUID(offeringID) || from.IsZero() || to.IsZero() || !to.After(from) || to.Sub(from) > 31*24*time.Hour {
 		return nil, ErrInvalidRequest
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bookingOperationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, bookingOperationTimeout)
 	defer cancel()
-	var exists bool
-	if err := service.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM booking.offerings WHERE id=$1 AND tenant_id=$2 AND country=$3 AND active=true)`, offeringID, scope.TenantID, scope.Country).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("check booking offering: %w", err)
+	read, err := service.beginServiceLocationRead(ctx, scope, addressID, "")
+	if err != nil {
+		return nil, err
 	}
-	if !exists {
+	defer read.close(ctx)
+	var providerID string
+	err = read.query.QueryRow(ctx, `SELECT o.provider_id::text FROM booking.offerings o
+		WHERE o.id=$1 AND o.tenant_id=$2 AND o.country=$3 AND o.active
+		AND ($4='' OR EXISTS(SELECT 1 FROM booking.service_zones z WHERE z.offering_id=o.id AND upper(z.postal_code)=$4))`, offeringID, scope.TenantID, scope.Country, read.viewer.PostalCode).Scan(&providerID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrOfferingNotFound
 	}
-	rows, err := service.pool.Query(ctx, slotQuery+` WHERE s.offering_id=$1 AND o.tenant_id=$2 AND o.country=$3 AND s.starts_at >= $4 AND s.starts_at < $5 AND s.starts_at > $6 ORDER BY s.starts_at`, offeringID, scope.TenantID, scope.Country, from.UTC(), to.UTC(), service.Now())
+	if err != nil {
+		return nil, fmt.Errorf("check booking offering: %w", err)
+	}
+	allowed, err := read.allows(ctx, service, scope, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, ErrOfferingNotFound
+	}
+	rows, err := read.query.Query(ctx, slotQuery+` WHERE s.offering_id=$1 AND o.tenant_id=$2 AND o.country=$3 AND s.starts_at >= $4 AND s.starts_at < $5 AND s.starts_at > $6 AND o.active AND o.provider_id=$7
+		AND ($8='' OR (s.provider_id=$7 AND EXISTS(SELECT 1 FROM booking.service_zones z WHERE z.offering_id=o.id AND upper(z.postal_code)=$8)))
+		ORDER BY s.starts_at`, offeringID, scope.TenantID, scope.Country, from.UTC(), to.UTC(), service.Now(), providerID, read.viewer.PostalCode)
 	if err != nil {
 		return nil, fmt.Errorf("list booking slots: %w", err)
 	}
@@ -161,10 +255,20 @@ func (service *PostgresService) Slots(scope Scope, offeringID string, from, to t
 }
 
 func (service *PostgresService) Hold(scope Scope, idempotencyKey, slotID, postalCode string) (SlotHold, bool, error) {
+	return service.HoldAt(context.Background(), scope, idempotencyKey, slotID, postalCode, "")
+}
+
+func (service *PostgresService) HoldAt(ctx context.Context, scope Scope, idempotencyKey, slotID, postalCode, addressID string) (SlotHold, bool, error) {
 	if !postgresBookingScope(scope) || !validIdempotencyKey(idempotencyKey) || !postgresUUID(slotID) || !safePostalCode(postalCode) {
 		return SlotHold{}, false, ErrInvalidRequest
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bookingOperationTimeout)
+	if addressID != "" && !postgresUUID(addressID) {
+		return SlotHold{}, false, ErrAddressRequired
+	}
+	if addressID != "" && service.discovery == nil {
+		return SlotHold{}, false, ErrServiceLocationUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, bookingOperationTimeout)
 	defer cancel()
 	// A row lock on the slot serializes the capacity count. READ COMMITTED is
 	// intentional here so a waiter observes the winner's newly committed hold.
@@ -176,33 +280,57 @@ func (service *PostgresService) Hold(scope Scope, idempotencyKey, slotID, postal
 	if err := bookingCommandLock(ctx, tx, scope.TenantID, scope.CustomerID, "hold:"+idempotencyKey); err != nil {
 		return SlotHold{}, false, err
 	}
-	fingerprint := bookingFingerprint(slotID + "\x00" + strings.ToUpper(strings.TrimSpace(postalCode)))
+	command := slotID + "\x00" + strings.ToUpper(strings.TrimSpace(postalCode))
+	if addressID != "" {
+		command += "\x00" + addressID
+	}
+	fingerprint := bookingFingerprint(command)
 	var replay SlotHold
 	if found, err := loadBookingReplay(ctx, tx, scope.TenantID, scope.Country, scope.CustomerID, "hold:"+idempotencyKey, fingerprint, &replay); err != nil {
 		return SlotHold{}, false, err
 	} else if found {
 		replay.scope = scope
+		replay.TenderReviewAvailable = service.cash != nil
 		return replay, true, nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE booking.slot_holds SET status='EXPIRED' WHERE slot_id=$1 AND status='HELD' AND expires_at <= $2`, slotID, service.Now()); err != nil {
 		return SlotHold{}, false, fmt.Errorf("expire booking holds: %w", err)
 	}
-	var offeringID string
-	var capacity, reserved int
+	var offeringID, providerID string
+	var capacity int
 	err = tx.QueryRow(ctx, `
-		SELECT s.offering_id::text,s.capacity,
-		       (SELECT count(*) FROM booking.slot_holds h WHERE h.slot_id=s.id AND h.status='HELD' AND h.expires_at>$5) +
-		       (SELECT count(*) FROM booking.bookings b WHERE b.slot_id=s.id AND b.status NOT IN ('CANCELLED','DECLINED'))
+		SELECT s.offering_id::text,o.provider_id::text,s.capacity
 		FROM booking.slots s
 		JOIN booking.offerings o ON o.id=s.offering_id
 		JOIN booking.service_zones z ON z.offering_id=o.id AND upper(z.postal_code)=upper($4)
 		WHERE s.id=$1 AND o.tenant_id=$2 AND o.country=$3 AND o.active=true AND s.starts_at>$5
-		FOR UPDATE OF s`, slotID, scope.TenantID, scope.Country, postalCode, service.Now()).Scan(&offeringID, &capacity, &reserved)
+		FOR UPDATE OF s FOR SHARE OF o,z`, slotID, scope.TenantID, scope.Country, postalCode, service.Now()).Scan(&offeringID, &providerID, &capacity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SlotHold{}, false, ErrSlotNotFound
 	}
 	if err != nil {
 		return SlotHold{}, false, fmt.Errorf("lock booking slot: %w", err)
+	}
+	var locationFingerprint string
+	if service.discovery != nil {
+		viewer, err := service.verifyServiceLocation(ctx, tx, scope, addressID, postalCode)
+		if err != nil {
+			return SlotHold{}, false, err
+		}
+		if _, err = service.serviceReach(ctx, tx, scope, providerID, addressID); err != nil {
+			return SlotHold{}, false, err
+		}
+		locationFingerprint = viewer.AuthorityFingerprint
+	}
+	// Count in a new READ COMMITTED statement after acquiring the slot lock.
+	// A waiter then sees holds committed by the previous lock holder.
+	var reserved int
+	err = tx.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM booking.slot_holds h WHERE h.slot_id=$1 AND h.status='HELD' AND h.expires_at>$2) +
+		(SELECT count(*) FROM booking.bookings b WHERE b.slot_id=$1 AND b.status NOT IN ('CANCELLED','DECLINED','DECLINE_REQUESTED','CANCEL_REQUESTED')) +
+		(SELECT count(*) FROM booking.creation_intents i WHERE i.slot_id=$1 AND i.state='ACTIVE' AND NOT EXISTS(SELECT 1 FROM booking.bookings b WHERE b.id=i.id))`, slotID, service.Now()).Scan(&reserved)
+	if err != nil {
+		return SlotHold{}, false, fmt.Errorf("count reserved booking capacity: %w", err)
 	}
 	if reserved >= capacity {
 		return SlotHold{}, false, ErrSlotUnavailable
@@ -212,9 +340,20 @@ func (service *PostgresService) Hold(scope Scope, idempotencyKey, slotID, postal
 		return SlotHold{}, false, err
 	}
 	now := service.Now()
-	value := SlotHold{ID: bookingUUID("hold", scopeKey(scope)+":"+idempotencyKey), SlotID: slotID, OfferingID: offeringID, Status: HoldActive, ExpiresAt: now.Add(policy.HoldTTL), CreatedAt: now, AllowedActions: []string{"CREATE_BOOKING", "RELEASE"}, scope: scope}
-	if _, err := tx.Exec(ctx, `INSERT INTO booking.slot_holds (id,tenant_id,country,customer_identity_id,slot_id,status,expires_at,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, value.ID, scope.TenantID, scope.Country, scope.CustomerID, slotID, value.Status, value.ExpiresAt, value.CreatedAt); err != nil {
+	value := SlotHold{TenderReviewAvailable: service.cash != nil, ID: bookingUUID("hold", scopeKey(scope)+":"+idempotencyKey), SlotID: slotID, OfferingID: offeringID, PostalCode: strings.ToUpper(strings.TrimSpace(postalCode)), Status: HoldActive, ExpiresAt: now.Add(policy.HoldTTL), CreatedAt: now, AllowedActions: []string{"CREATE_BOOKING", "RELEASE"}, scope: scope}
+	columns := `id,tenant_id,country,customer_identity_id,slot_id,status,expires_at,created_at,postal_code`
+	parameters := `$1,$2,$3,$4,$5,$6,$7,$8,$9`
+	args := []any{value.ID, scope.TenantID, scope.Country, scope.CustomerID, slotID, value.Status, value.ExpiresAt, value.CreatedAt, value.PostalCode}
+	if locationFingerprint != "" {
+		columns += `,viewer_location_fingerprint`
+		parameters += `,$10`
+		args = append(args, locationFingerprint)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO booking.slot_holds (`+columns+`) VALUES (`+parameters+`)`, args...); err != nil {
 		return SlotHold{}, false, fmt.Errorf("insert booking hold: %w", err)
+	}
+	if err := saveHoldPrice(ctx, tx, scope, &value); err != nil {
+		return SlotHold{}, false, err
 	}
 	if err := storeBookingReplay(ctx, tx, scope.TenantID, scope.Country, scope.CustomerID, "hold:"+idempotencyKey, fingerprint, value, now); err != nil {
 		return SlotHold{}, false, err
@@ -246,112 +385,7 @@ func (service *PostgresService) ReleaseHold(scope Scope, holdID string) error {
 }
 
 func (service *PostgresService) Create(ctx context.Context, scope Scope, idempotencyKey string, request CreateBookingRequest) (Booking, bool, error) {
-	if ctx == nil || !postgresBookingScope(scope) || !validIdempotencyKey(idempotencyKey) || !postgresUUID(request.HoldID) || !validBookingMethod(request.PaymentMethod) {
-		return Booking{}, false, ErrInvalidRequest
-	}
-	ctx, cancel := context.WithTimeout(ctx, bookingOperationTimeout)
-	defer cancel()
-	connection, err := service.pool.Acquire(ctx)
-	if err != nil {
-		return Booking{}, false, fmt.Errorf("acquire booking command connection: %w", err)
-	}
-	defer connection.Release()
-	lockKey := scope.TenantID + ":" + scope.Country + ":" + scope.CustomerID + ":create:" + idempotencyKey
-	if _, err := connection.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1,0))`, lockKey); err != nil {
-		return Booking{}, false, fmt.Errorf("lock booking creation: %w", err)
-	}
-	defer func() {
-		_, _ = connection.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, lockKey)
-	}()
-	fingerprint := bookingFingerprint(request.HoldID + "\x00" + string(request.PaymentMethod))
-	tx, err := connection.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return Booking{}, false, fmt.Errorf("begin booking creation: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var replay Booking
-	if found, err := loadBookingReplay(ctx, tx, scope.TenantID, scope.Country, scope.CustomerID, "create:"+idempotencyKey, fingerprint, &replay); err != nil {
-		return Booking{}, false, err
-	} else if found {
-		replay.scope = scope
-		return replay, true, nil
-	}
-	var holdStatus HoldStatus
-	var expiresAt time.Time
-	var slotID, offeringID string
-	err = tx.QueryRow(ctx, `SELECT status,expires_at,slot_id::text FROM booking.slot_holds WHERE id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4 FOR UPDATE`, request.HoldID, scope.TenantID, scope.Country, scope.CustomerID).Scan(&holdStatus, &expiresAt, &slotID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Booking{}, false, ErrHoldNotFound
-	}
-	if err != nil {
-		return Booking{}, false, fmt.Errorf("load booking hold: %w", err)
-	}
-	if holdStatus == HoldExpired || !expiresAt.After(service.Now()) {
-		return Booking{}, false, ErrHoldExpired
-	}
-	if holdStatus != HoldActive {
-		return Booking{}, false, ErrInvalidTransition
-	}
-	offering, err := loadOfferingBySlot(ctx, tx, scope, slotID)
-	if err != nil {
-		return Booking{}, false, err
-	}
-	offeringID = offering.ID
-	slot, err := loadSlot(ctx, tx, slotID, scope, true, service.Now())
-	if err != nil {
-		return Booking{}, false, err
-	}
-	policy, err := loadPolicy(ctx, tx, scope.TenantID, scope.Country)
-	if err != nil {
-		return Booking{}, false, err
-	}
-	amountDue := offering.Price
-	if offering.PaymentMode == PaymentAdvance {
-		amountDue = offering.Advance
-	}
-	bookingID := bookingUUID("booking", scopeKey(scope)+":"+idempotencyKey)
-	var walletDebit *wallet.LedgerEntry
-	if request.PaymentMethod == payment.MethodWallet {
-		if service.wallet == nil {
-			return Booking{}, false, ErrPolicyDenied
-		}
-		points := (amountDue.AmountMinor + policy.WalletPointValueMinor - 1) / policy.WalletPointValueMinor
-		entry, _, err := service.wallet.Redeem(wallet.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, idempotencyKey+"-wallet", bookingID, points)
-		if err != nil {
-			return Booking{}, false, err
-		}
-		walletDebit = &entry
-	}
-	paymentValue, _, err := service.payments.Create(payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, idempotencyKey+"-payment", bookingID, request.PaymentMethod, payment.Money{AmountMinor: amountDue.AmountMinor, Currency: amountDue.Currency})
-	if err != nil {
-		if walletDebit != nil {
-			_, _, _ = service.wallet.ReverseDebit(wallet.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, idempotencyKey+"-wallet-rollback", walletDebit.ID, bookingID)
-		}
-		return Booking{}, false, err
-	}
-	now := service.Now()
-	status := StatusPendingPayment
-	if paymentCaptured(paymentValue.Status) {
-		status = StatusRequested
-	}
-	value := Booking{ID: bookingID, Revision: 1, Status: status, Offering: offering, Slot: slot, Price: offering.Price, AmountDue: amountDue, Payment: paymentValue, RescheduleCount: 0, FreeReschedulesLeft: policy.MaximumFreeReschedules, AllowedActions: customerActions(Booking{Status: status}), Timeline: []TimelineEvent{{Status: status, Actor: "CUSTOMER", CreatedAt: now}}, CreatedAt: now, UpdatedAt: now, scope: scope, walletDebit: walletDebit, paymentExpiresAt: expiresAt}
-	if err := insertBooking(ctx, tx, value); err != nil {
-		return Booking{}, false, err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE booking.slot_holds SET status='CONSUMED' WHERE id=$1`, request.HoldID); err != nil {
-		return Booking{}, false, fmt.Errorf("consume booking hold: %w", err)
-	}
-	if err := insertTimeline(ctx, tx, value.ID, value.Timeline); err != nil {
-		return Booking{}, false, err
-	}
-	if err := storeBookingReplay(ctx, tx, scope.TenantID, scope.Country, scope.CustomerID, "create:"+idempotencyKey, fingerprint, value, now); err != nil {
-		return Booking{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Booking{}, false, mapBookingCommit(err)
-	}
-	_ = offeringID
-	return value, false, nil
+	return service.createDurably(ctx, scope, idempotencyKey, request)
 }
 
 func (service *PostgresService) ConfirmPayment(scope Scope, idempotencyKey, bookingID string, expectedRevision int64) (Booking, bool, error) {
@@ -362,9 +396,21 @@ func (service *PostgresService) ConfirmPayment(scope Scope, idempotencyKey, book
 		if value.Status != StatusPendingPayment {
 			return ErrInvalidTransition
 		}
+		if !service.Now().Before(value.paymentExpiresAt) {
+			service.transition(value, StatusCancelRequested, "SYSTEM", "Payment window expired; compensation pending")
+			return nil
+		}
 		paymentValue, err := service.payments.Get(payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, value.Payment.ID)
 		if err != nil || !paymentCaptured(paymentValue.Status) {
 			return ErrPolicyDenied
+		}
+		if paymentValue.OrderReference != value.ID || paymentValue.Method != value.Payment.Method || paymentValue.Amount != value.Payment.Amount {
+			return payment.ErrReconciliation
+		}
+		if value.tender != nil {
+			if err = service.verifyBookingTender(ctx, tx, *value); err != nil {
+				return err
+			}
 		}
 		value.Payment = paymentValue
 		service.transition(value, StatusRequested, "PAYMENT", "")
@@ -381,7 +427,7 @@ func (service *PostgresService) Reschedule(scope Scope, idempotencyKey, bookingI
 		if value.Status != StatusRequested && value.Status != StatusAccepted {
 			return ErrInvalidTransition
 		}
-		policy, err := loadPolicy(ctx, tx, scope.TenantID, scope.Country)
+		policy, err := bookingCommercialPolicy(ctx, tx, *value)
 		if err != nil {
 			return err
 		}
@@ -390,8 +436,8 @@ func (service *PostgresService) Reschedule(scope Scope, idempotencyKey, bookingI
 		}
 		var status HoldStatus
 		var expiresAt time.Time
-		var slotID, offeringID string
-		err = tx.QueryRow(ctx, `SELECT h.status,h.expires_at,h.slot_id::text,s.offering_id::text FROM booking.slot_holds h JOIN booking.slots s ON s.id=h.slot_id WHERE h.id=$1 AND h.tenant_id=$2 AND h.country=$3 AND h.customer_identity_id=$4 FOR UPDATE OF h`, request.HoldID, scope.TenantID, scope.Country, scope.CustomerID).Scan(&status, &expiresAt, &slotID, &offeringID)
+		var slotID, offeringID, heldLocation string
+		err = tx.QueryRow(ctx, `SELECT h.status,h.expires_at,h.slot_id::text,s.offering_id::text,COALESCE(to_jsonb(h)->>'viewer_location_fingerprint','') FROM booking.slot_holds h JOIN booking.slots s ON s.id=h.slot_id WHERE h.id=$1 AND h.tenant_id=$2 AND h.country=$3 AND h.customer_identity_id=$4 FOR UPDATE OF h`, request.HoldID, scope.TenantID, scope.Country, scope.CustomerID).Scan(&status, &expiresAt, &slotID, &offeringID, &heldLocation)
 		if errors.Is(err, pgx.ErrNoRows) || status != HoldActive || !expiresAt.After(service.Now()) || offeringID != value.Offering.ID || slotID == value.Slot.ID {
 			return ErrSlotUnavailable
 		}
@@ -401,6 +447,31 @@ func (service *PostgresService) Reschedule(scope Scope, idempotencyKey, bookingI
 		slot, err := loadSlot(ctx, tx, slotID, scope, true, service.Now())
 		if err != nil {
 			return err
+		}
+		if service.discovery != nil || heldLocation != "" {
+			if value.ServiceAddress == nil || slot.ProviderID != value.Offering.ProviderID {
+				return ErrAddressRequired
+			}
+			if err := lockServiceOfferZone(ctx, tx, scope, offeringID, slot.ProviderID, value.ServiceAddress.PostalCode); err != nil {
+				return err
+			}
+			if _, err = service.authorizeHeldLocation(ctx, tx, scope, value.ServiceAddress.AddressID, value.ServiceAddress.PostalCode, slot.ProviderID, heldLocation); err != nil {
+				return err
+			}
+			address := value.ServiceAddress
+			var exact bool
+			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM commerce.geographic_address_authority
+				WHERE id=$1 AND tenant_id=$2 AND country=$3 AND customer_identity_id=$4 AND revision=$5
+				AND label=$6 AND line1=$7 AND line2=$8 AND postal_code=$9 AND locality=$10
+				AND latitude IS NOT DISTINCT FROM $11 AND longitude IS NOT DISTINCT FROM $12)`,
+				address.AddressID, scope.TenantID, scope.Country, scope.CustomerID, address.Revision,
+				address.Label, address.Line1, address.Line2, address.PostalCode, address.Locality, address.Latitude, address.Longitude).Scan(&exact)
+			if err != nil {
+				return errors.Join(ErrServiceLocationUnavailable, err)
+			}
+			if !exact {
+				return ErrAddressRequired
+			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE booking.slot_holds SET status='CONSUMED' WHERE id=$1`, request.HoldID); err != nil {
 			return fmt.Errorf("consume reschedule hold: %w", err)
@@ -419,43 +490,22 @@ func (service *PostgresService) Cancel(scope Scope, idempotencyKey, bookingID st
 	if len(reason) < 3 || len(reason) > 500 {
 		return Booking{}, false, ErrInvalidRequest
 	}
-	return service.mutateCustomer(scope, idempotencyKey, bookingID, expectedRevision, "cancel", reason, func(ctx context.Context, tx pgx.Tx, value *Booking) error {
-		if value.Status != StatusPendingPayment && value.Status != StatusRequested && value.Status != StatusAccepted {
-			return ErrInvalidTransition
-		}
-		policy, err := loadPolicy(ctx, tx, scope.TenantID, scope.Country)
-		if err != nil {
-			return err
-		}
-		if value.Slot.StartsAt.Sub(service.Now()) < policy.CancellationCutoff {
-			return ErrPolicyDenied
-		}
-		service.transition(value, StatusCancelRequested, "CUSTOMER", reason)
-		paymentScope := payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}
-		if value.walletDebit != nil {
-			if service.wallet == nil {
-				return ErrPolicyDenied
-			}
-			if _, _, err := service.wallet.ReverseDebit(wallet.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, idempotencyKey+"-wallet-refund", value.walletDebit.ID, value.ID); err != nil && !errors.Is(err, wallet.ErrAlreadyReversed) {
-				return err
-			}
-			value.Payment, err = service.payments.RequestRefund(paymentScope, value.Payment.ID, payment.Money{AmountMinor: value.AmountDue.AmountMinor, Currency: value.AmountDue.Currency})
-		} else if paymentCaptured(value.Payment.Status) {
-			value.Payment, err = service.payments.RequestRefund(paymentScope, value.Payment.ID, payment.Money{AmountMinor: value.AmountDue.AmountMinor, Currency: value.AmountDue.Currency})
-		} else {
-			value.Payment, err = service.payments.CancelUncaptured(paymentScope, value.Payment.ID)
-		}
-		if err != nil {
-			return err
-		}
-		service.transition(value, StatusCancelled, "SYSTEM", "Financial compensation recorded")
-		return nil
-	})
+	return service.requestCancellation(scope, idempotencyKey, bookingID, expectedRevision, reason)
 }
 
 func (service *PostgresService) ProviderTransition(actor Actor, idempotencyKey, bookingID string, expectedRevision int64, target Status, reason string) (Booking, bool, error) {
 	reason = strings.TrimSpace(reason)
+	if target == StatusDeclined && (len(reason) < 3 || len(reason) > 500) {
+		return Booking{}, false, ErrInvalidRequest
+	}
+	if target == StatusDeclined {
+		value, replay, err := service.requestProviderDecline(actor, idempotencyKey, bookingID, expectedRevision, reason)
+		return projectServiceAddress(actor, value, value.Status), replay, err
+	}
 	return service.mutateActor(actor, idempotencyKey, bookingID, expectedRevision, "provider-transition", string(target)+"\x00"+reason, func(value Booking) bool { return providerOwns(actor, value) }, func(ctx context.Context, tx pgx.Tx, value *Booking) error {
+		if target != StatusAccepted && value.ServiceAddress == nil {
+			return ErrAddressRequired
+		}
 		if !validProviderTransition(value.Status, target) {
 			return ErrInvalidTransition
 		}
@@ -464,7 +514,10 @@ func (service *PostgresService) ProviderTransition(actor Actor, idempotencyKey, 
 			if err != nil {
 				return err
 			}
-			otp := deterministicOTP(value.ID, service.Now())
+			otp, err := secureStartOTP()
+			if err != nil {
+				return err
+			}
 			value.StartOTP = otp
 			value.startOTPDigest = sha256.Sum256([]byte(otp))
 			value.otpExpiresAt = service.Now().Add(policy.StartOTPValidity)
@@ -482,6 +535,9 @@ func (service *PostgresService) Start(actor Actor, idempotencyKey, bookingID str
 		return Booking{}, false, ErrInvalidRequest
 	}
 	return service.mutateActor(actor, idempotencyKey, bookingID, expectedRevision, "service-start", otp, func(value Booking) bool { return providerOwns(actor, value) }, func(_ context.Context, _ pgx.Tx, value *Booking) error {
+		if value.ServiceAddress == nil {
+			return ErrAddressRequired
+		}
 		if value.Status != StatusStartOTPRequired {
 			return ErrInvalidTransition
 		}
@@ -501,9 +557,14 @@ func (service *PostgresService) Complete(actor Actor, idempotencyKey, bookingID 
 	if !postgresUUID(photoAssetID) {
 		return Booking{}, false, ErrInvalidRequest
 	}
-	return service.mutateActor(actor, idempotencyKey, bookingID, expectedRevision, "service-complete", photoAssetID, func(value Booking) bool { return providerOwns(actor, value) }, func(_ context.Context, _ pgx.Tx, value *Booking) error {
+	return service.mutateActor(actor, idempotencyKey, bookingID, expectedRevision, "service-complete", photoAssetID, func(value Booking) bool {
+		return actor.Subject == value.Offering.ProviderID && providerOwns(actor, value)
+	}, func(ctx context.Context, _ pgx.Tx, value *Booking) error {
 		if value.Status != StatusCompletionEvidenceRequired {
 			return ErrInvalidTransition
+		}
+		if err := media.ValidatePrivateReference(ctx, service.mediaValidator, actor.TenantID, actor.Country, actor.Subject, photoAssetID, media.PurposeServiceCompletion, value.ID); err != nil {
+			return err
 		}
 		value.CompletionEvidence = &CompletionEvidence{PhotoAssetID: photoAssetID, CapturedAt: service.Now(), SubmittedBy: actor.Subject}
 		service.transition(value, StatusCompletedPendingConfirmation, "PROVIDER", "Completion evidence submitted")
@@ -572,7 +633,8 @@ func (service *PostgresService) Get(actor Actor, bookingID string) (Booking, err
 	if !customerOwns(actor, value) {
 		value.StartOTP = ""
 	}
-	return value, nil
+	refreshDeclinedPayment(service.payments, &value)
+	return projectServiceAddress(actor, value, value.Status), nil
 }
 
 func (service *PostgresService) List(actor Actor) ([]Booking, error) {
@@ -608,7 +670,8 @@ func (service *PostgresService) List(actor Actor) ([]Booking, error) {
 		if !customerOwns(actor, value) {
 			value.StartOTP = ""
 		}
-		result = append(result, value)
+		refreshDeclinedPayment(service.payments, &value)
+		result = append(result, projectServiceAddress(actor, value, value.Status))
 	}
 	return result, nil
 }
@@ -627,7 +690,19 @@ func (service *PostgresService) mutateActor(actor Actor, idempotencyKey, booking
 	if !postgresBookingActor(actor) {
 		return Booking{}, false, ErrInvalidRequest
 	}
-	return service.mutate(actor.TenantID, actor.Country, actor.Subject, idempotencyKey, bookingID, expectedRevision, action, detail, authorize, mutation)
+	value, replay, err := service.mutate(actor.TenantID, actor.Country, actor.Subject, idempotencyKey, bookingID, expectedRevision, action, detail, authorize, mutation)
+	if !customerOwns(actor, value) {
+		value.StartOTP = ""
+	}
+	value = projectServiceAddress(actor, value, value.Status)
+	if err == nil && replay && !customerOwns(actor, value) {
+		current, readErr := service.Get(actor, bookingID)
+		if readErr != nil {
+			return Booking{}, false, readErr
+		}
+		value.ServiceAddress = current.ServiceAddress
+	}
+	return value, replay, err
 }
 
 func (service *PostgresService) mutate(tenantID, country, subjectID, idempotencyKey, bookingID string, expectedRevision int64, action, detail string, authorize bookingAuthorization, mutation bookingMutation) (Booking, bool, error) {
@@ -646,6 +721,13 @@ func (service *PostgresService) mutate(tenantID, country, subjectID, idempotency
 		return Booking{}, false, err
 	}
 	fingerprint := bookingFingerprint(fmt.Sprintf("%s\x00%d\x00%s", bookingID, expectedRevision, detail))
+	if action == "service-start" {
+		// A plain digest of a six-digit OTP permits a database-read dictionary
+		// attack. Sensitive command replay is bound to the protected key.
+		mac := hmac.New(sha256.New, service.commandKey[:])
+		_, _ = fmt.Fprintf(mac, "%s\x00%d\x00%s", bookingID, expectedRevision, detail)
+		fingerprint = hex.EncodeToString(mac.Sum(nil))
+	}
 	var replay Booking
 	if found, err := loadBookingReplay(ctx, tx, tenantID, country, subjectID, commandKey, fingerprint, &replay); err != nil {
 		return Booking{}, false, err
@@ -744,12 +826,7 @@ func (service *PostgresService) Expire(ctx context.Context, limit int) (int, err
 			if value.Status != StatusPendingPayment || value.paymentExpiresAt.After(service.Now()) {
 				return ErrInvalidTransition
 			}
-			paymentValue, err := service.payments.CancelUncaptured(payment.Scope{TenantID: scope.TenantID, Country: scope.Country, CustomerID: scope.CustomerID}, value.Payment.ID)
-			if err != nil {
-				return err
-			}
-			value.Payment = paymentValue
-			service.transition(value, StatusCancelled, "SYSTEM", "Payment window expired")
+			service.transition(value, StatusCancelRequested, "SYSTEM", "Payment window expired; compensation pending")
 			return nil
 		})
 		if err == nil && !replay {
@@ -780,7 +857,8 @@ const slotQuery = `
 	SELECT s.id::text,s.offering_id::text,s.provider_id::text,s.starts_at,s.ends_at,s.timezone,s.capacity,
 	       GREATEST(s.capacity-
 	         (SELECT count(*) FROM booking.slot_holds h WHERE h.slot_id=s.id AND h.status='HELD' AND h.expires_at>$6)-
-	         (SELECT count(*) FROM booking.bookings b WHERE b.slot_id=s.id AND b.status NOT IN ('CANCELLED','DECLINED')),0)::integer,
+	         (SELECT count(*) FROM booking.bookings b WHERE b.slot_id=s.id AND b.status NOT IN ('CANCELLED','DECLINED','DECLINE_REQUESTED','CANCEL_REQUESTED'))-
+           (SELECT count(*) FROM booking.creation_intents i WHERE i.slot_id=s.id AND i.state='ACTIVE' AND NOT EXISTS(SELECT 1 FROM booking.bookings b WHERE b.id=i.id)),0)::integer,
 	       s.buffer_minutes,o.price_minor,o.advance_minor,o.currency,s.policy_version,
 	       to_char(s.starts_at AT TIME ZONE s.timezone,'YYYY-MM-DD'),s.provider_revision
 	FROM booking.slots s JOIN booking.offerings o ON o.id=s.offering_id`
@@ -844,7 +922,8 @@ func loadSlot(ctx context.Context, query bookingQuerier, slotID string, scope Sc
 		SELECT s.id::text,s.offering_id::text,s.provider_id::text,s.starts_at,s.ends_at,s.timezone,s.capacity,
 		       GREATEST(s.capacity-
 		         (SELECT count(*) FROM booking.slot_holds h WHERE h.slot_id=s.id AND h.status='HELD' AND h.expires_at>$4)-
-		         (SELECT count(*) FROM booking.bookings b WHERE b.slot_id=s.id AND b.status NOT IN ('CANCELLED','DECLINED')),0)::integer,
+		         (SELECT count(*) FROM booking.bookings b WHERE b.slot_id=s.id AND b.status NOT IN ('CANCELLED','DECLINED','DECLINE_REQUESTED','CANCEL_REQUESTED'))-
+           (SELECT count(*) FROM booking.creation_intents i WHERE i.slot_id=s.id AND i.state='ACTIVE' AND NOT EXISTS(SELECT 1 FROM booking.bookings b WHERE b.id=i.id)),0)::integer,
 		       s.buffer_minutes,o.price_minor,o.advance_minor,o.currency,s.policy_version,
 		       to_char(s.starts_at AT TIME ZONE s.timezone,'YYYY-MM-DD'),s.provider_revision
 		FROM booking.slots s JOIN booking.offerings o ON o.id=s.offering_id
@@ -864,6 +943,10 @@ func loadSlot(ctx context.Context, query bookingQuerier, slotID string, scope Sc
 }
 
 func insertBooking(ctx context.Context, tx pgx.Tx, value Booking) error {
+	addressSnapshot, err := json.Marshal(value.ServiceAddress)
+	if err != nil {
+		return fmt.Errorf("encode service address snapshot: %w", err)
+	}
 	offeringSnapshot, err := json.Marshal(value.Offering)
 	if err != nil {
 		return fmt.Errorf("encode booking offering snapshot: %w", err)
@@ -885,11 +968,11 @@ func insertBooking(ctx context.Context, tx pgx.Tx, value Booking) error {
 		(id,tenant_id,country,customer_identity_id,provider_id,offering_id,slot_id,revision,status,
 		 offering_snapshot,slot_snapshot,price_minor,amount_due_minor,currency,payment_id,wallet_debit_entry_id,
 		 reschedule_count,start_otp_digest,start_otp_expires_at,allowed_actions,created_at,updated_at,
-		 payment_snapshot,payment_expires_at,start_otp_ciphertext,free_reschedules_left)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULL,NULL,$18,$19,$20,$21,$22,NULL,$23)`,
+		 payment_snapshot,payment_expires_at,start_otp_ciphertext,free_reschedules_left,service_address)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULL,NULL,$18,$19,$20,$21,$22,NULL,$23,$24)`,
 		value.ID, value.scope.TenantID, value.scope.Country, value.scope.CustomerID, value.Offering.ProviderID, value.Offering.ID, value.Slot.ID,
 		value.Revision, value.Status, offeringSnapshot, slotSnapshot, value.Price.AmountMinor, value.AmountDue.AmountMinor, value.Price.Currency,
-		value.Payment.ID, walletDebitID, value.RescheduleCount, value.AllowedActions, value.CreatedAt, value.UpdatedAt, paymentSnapshot, value.paymentExpiresAt, value.FreeReschedulesLeft)
+		value.Payment.ID, walletDebitID, value.RescheduleCount, value.AllowedActions, value.CreatedAt, value.UpdatedAt, paymentSnapshot, value.paymentExpiresAt, value.FreeReschedulesLeft, addressSnapshot)
 	if err != nil {
 		return fmt.Errorf("insert booking: %w", err)
 	}
@@ -946,7 +1029,7 @@ func (service *PostgresService) loadBooking(ctx context.Context, query bookingQu
 		suffix = " FOR UPDATE"
 	}
 	var value Booking
-	var offeringSnapshot, slotSnapshot, paymentSnapshot []byte
+	var offeringSnapshot, slotSnapshot, paymentSnapshot, addressSnapshot []byte
 	var walletDebitID string
 	var digest, ciphertext []byte
 	var otpExpiry *time.Time
@@ -955,15 +1038,20 @@ func (service *PostgresService) loadBooking(ctx context.Context, query bookingQu
 		       offering_snapshot,slot_snapshot,price_minor,amount_due_minor,currency,payment_snapshot,
 		       COALESCE(wallet_debit_entry_id::text,''),reschedule_count,free_reschedules_left,
 		       COALESCE(start_otp_digest,decode('','hex')),start_otp_expires_at,COALESCE(start_otp_ciphertext,decode('','hex')),
-		       allowed_actions,created_at,updated_at,payment_expires_at
+		       allowed_actions,created_at,updated_at,payment_expires_at,service_address
 		FROM booking.bookings WHERE id=$1`+suffix, bookingID).Scan(&value.ID, &value.scope.TenantID, &value.scope.Country, &value.scope.CustomerID, &value.Revision, &value.Status,
 		&offeringSnapshot, &slotSnapshot, &value.Price.AmountMinor, &value.AmountDue.AmountMinor, &value.Price.Currency, &paymentSnapshot,
 		&walletDebitID, &value.RescheduleCount, &value.FreeReschedulesLeft, &digest, &otpExpiry, &ciphertext,
-		&value.AllowedActions, &value.CreatedAt, &value.UpdatedAt, &value.paymentExpiresAt)
+		&value.AllowedActions, &value.CreatedAt, &value.UpdatedAt, &value.paymentExpiresAt, &addressSnapshot)
 	if err != nil {
 		return Booking{}, err
 	}
 	value.AmountDue.Currency = value.Price.Currency
+	if len(addressSnapshot) > 0 {
+		if err := json.Unmarshal(addressSnapshot, &value.ServiceAddress); err != nil {
+			return Booking{}, fmt.Errorf("decode service address snapshot: %w", err)
+		}
+	}
 	if err := json.Unmarshal(offeringSnapshot, &value.Offering); err != nil {
 		return Booking{}, fmt.Errorf("decode booking offering snapshot: %w", err)
 	}
@@ -1008,6 +1096,9 @@ func (service *PostgresService) loadBooking(ctx context.Context, query bookingQu
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return Booking{}, fmt.Errorf("load booking completion evidence: %w", err)
 	}
+	if err = loadBookingTender(ctx, query, &value); err != nil {
+		return Booking{}, err
+	}
 	return value, nil
 }
 
@@ -1038,6 +1129,10 @@ func loadBookingReplay(ctx context.Context, tx pgx.Tx, tenantID, country, subjec
 }
 
 func storeBookingReplay(ctx context.Context, tx pgx.Tx, tenantID, country, subjectID, key, fingerprint string, value any, now time.Time) error {
+	if booking, ok := value.(Booking); ok {
+		booking.StartOTP = ""
+		value = booking
+	}
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("encode booking command replay: %w", err)

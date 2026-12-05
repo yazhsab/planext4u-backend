@@ -25,7 +25,9 @@ func NewHTTPMalwareScanner(endpoint *url.URL, client *http.Client, token string)
 		return nil, ErrInvalidRequest
 	}
 	copyURL := *endpoint
-	return &HTTPMalwareScanner{endpoint: &copyURL, client: client, token: token}, nil
+	copyClient := *client
+	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &HTTPMalwareScanner{endpoint: &copyURL, client: &copyClient, token: token}, nil
 }
 
 func (scanner *HTTPMalwareScanner) Scan(ctx context.Context, objectKey string) (ScanResult, error) {
@@ -36,12 +38,25 @@ func (scanner *HTTPMalwareScanner) Scan(ctx context.Context, objectKey string) (
 	if err != nil {
 		return ScanResult{}, err
 	}
+	return scanner.scan(ctx, payload, "application/json")
+}
+
+// ScanSignature scans bytes already read from an authenticated, pinned object
+// version. The endpoint must accept a bounded application/octet-stream body.
+func (scanner *HTTPMalwareScanner) ScanSignature(ctx context.Context, payload []byte) (ScanResult, error) {
+	if len(payload) == 0 || len(payload) > 1<<20 {
+		return ScanResult{}, ErrInvalidRequest
+	}
+	return scanner.scan(ctx, payload, "application/octet-stream")
+}
+
+func (scanner *HTTPMalwareScanner) scan(ctx context.Context, payload []byte, contentType string) (ScanResult, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, scanner.endpoint.String(), bytes.NewReader(payload))
 	if err != nil {
 		return ScanResult{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+scanner.token)
-	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("Accept", "application/json")
 	response, err := scanner.client.Do(request)
 	if err != nil {

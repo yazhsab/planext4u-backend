@@ -49,6 +49,29 @@ forward/from-zero migration checks cover every new service schema.
 | Administrator UI | TypeScript, ESLint, Vitest coverage, production build, Playwright responsive and accessibility gates pass |
 | Full source | `make verify` passes formatting, contract, migration, vet, unit, race and build gates |
 
+## Emergency retry privacy
+
+Emergency commands retain their key, fingerprint and resource ID. An exact
+retry of a request or message uses the current resource and checks the
+actor's current scope, role and assignment. Request replay applies the same
+consent, capture time and location freshness checks as an ordinary read.
+Resolving a request clears location consent, ciphertext and capture time.
+The database rejects attempts to reopen a resolved location.
+
+Emergency migration 4 converts the earlier response snapshots to UUID
+references while keeping every command fingerprint. It clears the legacy
+JSON field and constrains it to an empty object. A bad legacy ID aborts the
+upgrade. Deploy the migration and reference-aware Transaction binary together.
+The previous binary can be restored with the down migration only while the
+retry ledger is empty. Earlier backups and WAL remain subject to the storage
+retention policy.
+
+Run `make test-emergency-integration` with a local PostgreSQL service to verify
+the replay, role and MFA boundaries, expiry, revocation and upgrade behavior
+in independently created databases. The application test checks that a
+resolved request stays resolved and a deleted resource does not reappear
+through a retry.
+
 ## Deployment gates
 
 Production activation remains intentionally configuration-controlled. Legal

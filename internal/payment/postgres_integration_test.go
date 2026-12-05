@@ -42,7 +42,8 @@ func TestPostgresPaymentProviderLifecycleAndExactlyOnceWebhooks(t *testing.T) {
 		"../../migrations/platform/000003_transaction_roles.up.sql",
 		"../../migrations/payment/000001_payment.up.sql",
 		"../../migrations/payment/000002_provider_handoff.up.sql",
-		"../../migrations/payment/000003_durable_provider_operations.up.sql",
+		"../../migrations/payment/000003_durable_provider_operations.up.sql", "../../migrations/payment/000004_refund_allocations.up.sql", "../../migrations/payment/000005_cod_allocations.up.sql", "../../migrations/payment/000006_wallet_refund_receipts.up.sql", "../../migrations/payment/000007_outcome_delivery.up.sql",
+		"../../migrations/payment/000016_hosted_capture_evidence.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -121,6 +122,33 @@ func TestPostgresPaymentProviderLifecycleAndExactlyOnceWebhooks(t *testing.T) {
 		t.Fatalf("refund event=%#v replay=%t err=%v", refunded, replay, err)
 	}
 
+	ambiguous, _, err := restarted.CreateWithPayer(ctx, scope, "payment-refund-once-test1", "checkout-refund-once-001", MethodRazorpay, Money{AmountMinor: 1000, Currency: "INR"}, Payer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureAmbiguous := razorpayPaymentEvent(t, "payment.captured", ambiguous.ID, ambiguous.ProviderReference, "pay_ambiguous_001", 1000)
+	ambiguous, _, err = restarted.HandleProviderWebhook(MethodRazorpay, signRazorpay(secret, captureAmbiguous), "refund-once-capture-001", captureAmbiguous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.mu.Lock()
+	provider.refundFailure = true
+	provider.mu.Unlock()
+	failed, err := restarted.RequestRefundOnce(ctx, scope, ambiguous.ID, ambiguous.Amount, "Vendor declined order")
+	if err == nil || failed.Status != StatusRefundFailed {
+		t.Fatalf("ambiguous refund: %+v %v", failed, err)
+	}
+	afterTimeout, _ := NewPostgresService(pool, func() time.Time { return now }, map[Method][]byte{MethodRazorpay: secret}, map[Method]ProviderInitializer{MethodRazorpay: provider})
+	beforeCalls := provider.RefundCalls()
+	unchanged, err := afterTimeout.RequestRefundOnce(ctx, scope, ambiguous.ID, ambiguous.Amount, "Vendor declined order")
+	if err != nil || unchanged.Status != StatusRefundFailed || provider.RefundCalls() != beforeCalls {
+		t.Fatalf("ambiguous refund repeated: %+v calls=%d err=%v", unchanged, provider.RefundCalls(), err)
+	}
+	confirmedBody := razorpayRefundEvent(t, ambiguous.ID, "pay_ambiguous_001", 1000)
+	if confirmed, _, err := afterTimeout.HandleProviderWebhook(MethodRazorpay, signRazorpay(secret, confirmedBody), "refund-once-confirmed-001", confirmedBody); err != nil || confirmed.Status != StatusRefunded {
+		t.Fatalf("timeout could not resolve from signed provider outcome: %+v %v", confirmed, err)
+	}
+
 	cod, replay, err := restarted.CreateWithPayer(ctx, scope, "payment-cod-postgres-0001", "checkout-cod-postgres-001", MethodCOD, Money{AmountMinor: 1000, Currency: "INR"}, Payer{})
 	if err != nil || replay || cod.Status != StatusAuthorisationPending {
 		t.Fatalf("cod=%#v replay=%t err=%v", cod, replay, err)
@@ -139,6 +167,7 @@ type postgresPaymentProvider struct {
 	mu              sync.Mutex
 	initializeCalls int
 	refundCalls     int
+	refundFailure   bool
 }
 
 func (provider *postgresPaymentProvider) Initialize(_ context.Context, input ProviderInitialization) (ProviderSession, error) {
@@ -155,6 +184,9 @@ func (provider *postgresPaymentProvider) Refund(_ context.Context, input Provide
 	provider.mu.Lock()
 	defer provider.mu.Unlock()
 	provider.refundCalls++
+	if provider.refundFailure {
+		return ProviderRefundSubmission{}, errors.New("ambiguous provider timeout")
+	}
 	return ProviderRefundSubmission{ProviderRefundReference: "refund_provider_" + input.PaymentID[:8], Status: StatusRefundSubmitted}, nil
 }
 

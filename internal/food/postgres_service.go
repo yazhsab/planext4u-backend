@@ -13,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yazhsab/planext4u-backend/internal/participantguard"
 	pay "github.com/yazhsab/planext4u-backend/internal/payment"
+	"github.com/yazhsab/planext4u-backend/internal/purchasetender"
+	"github.com/yazhsab/planext4u-backend/internal/supplierterms"
 	"github.com/yazhsab/planext4u-backend/internal/wallet"
 )
 
@@ -21,7 +24,6 @@ const foodOperationTimeout = 30 * time.Second
 
 type PaymentService interface {
 	Create(pay.Scope, string, string, pay.Method, pay.Money) (pay.Payment, bool, error)
-	RequestRefund(pay.Scope, string, pay.Money) (pay.Payment, error)
 	CancelUncaptured(pay.Scope, string) (pay.Payment, error)
 }
 
@@ -31,10 +33,15 @@ type WalletService interface {
 }
 
 type PostgresService struct {
-	pool     *pgxpool.Pool
-	payments PaymentService
-	wallet   WalletService
-	clock    func() time.Time
+	newActivity   bool
+	cash          purchasetender.MonetaryWallet
+	supplierTerms supplierterms.Authorizer
+	participants  participantguard.Authorizer
+	pool          *pgxpool.Pool
+	payments      PaymentService
+	wallet        WalletService
+	clock         func() time.Time
+	payerResolver func(context.Context, Actor) (pay.Payer, error)
 }
 
 func NewPostgresService(pool *pgxpool.Pool, payments PaymentService, walletService WalletService, clock func() time.Time) (*PostgresService, error) {
@@ -47,12 +54,23 @@ func NewPostgresService(pool *pgxpool.Pool, payments PaymentService, walletServi
 func (service *PostgresService) Now() time.Time { return service.clock().UTC() }
 
 func (service *PostgresService) Ready(ctx context.Context) error {
+	if service.newActivity {
+		if e := service.newActivityReady(ctx); e != nil {
+			return e
+		}
+	}
 	var ready bool
-	if err := service.pool.QueryRow(ctx, `SELECT to_regclass('food.restaurants') IS NOT NULL AND to_regclass('food.policies') IS NOT NULL AND to_regclass('food.orders') IS NOT NULL AND to_regclass('food.idempotency_records') IS NOT NULL`).Scan(&ready); err != nil {
+	if err := service.pool.QueryRow(ctx, `SELECT to_regclass('food.restaurants') IS NOT NULL AND to_regclass('food.policies') IS NOT NULL AND to_regclass('food.orders') IS NOT NULL AND to_regclass('food.idempotency_records') IS NOT NULL AND to_regclass('food.compensation_intents') IS NOT NULL AND to_regclass('food.place_intents') IS NOT NULL`).Scan(&ready); err != nil {
 		return fmt.Errorf("check food schema readiness: %w", err)
 	}
 	if !ready {
 		return errors.New("food schema is unavailable")
+	}
+	if service.cash != nil {
+		if service.supplierTerms == nil {
+			return supplierterms.ErrUnavailable
+		}
+		return service.foodTenderReady(ctx)
 	}
 	return nil
 }
@@ -137,6 +155,7 @@ func (service *PostgresService) SetCart(actor Actor, key string, request CartReq
 		return Cart{}, false, err
 	} else if found {
 		replay.tenantID, replay.country = actor.TenantID, actor.Country
+		replay.TenderReviewAvailable = service.cash != nil
 		return replay, true, nil
 	}
 	restaurant, err := loadRestaurant(ctx, tx, request.RestaurantID, actor.TenantID, actor.Country, true)
@@ -169,6 +188,7 @@ func (service *PostgresService) SetCart(actor Actor, key string, request CartReq
 	now := service.Now()
 	tax := subtotal * policy.taxBasisPoints / 10000
 	value := Cart{ID: foodUUID("cart", actor.TenantID+":"+actor.Subject+":"+key), CustomerID: actor.Subject, Restaurant: publicRestaurant(restaurant), PostalCode: request.PostalCode, Revision: 1, Lines: lines, Subtotal: Money{AmountMinor: subtotal, Currency: restaurant.MinimumOrder.Currency}, DeliveryFee: restaurant.DeliveryFee, Tax: Money{AmountMinor: tax, Currency: restaurant.MinimumOrder.Currency}, Total: Money{AmountMinor: subtotal + restaurant.DeliveryFee.AmountMinor + tax, Currency: restaurant.MinimumOrder.Currency}, PricingVersion: policy.version, ExpiresAt: now.Add(policy.cartTTL), UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country}
+	value.TenderReviewAvailable = service.cash != nil
 	encodedLines, _ := json.Marshal(value.Lines)
 	if _, err := tx.Exec(ctx, `INSERT INTO food.carts (id,tenant_id,country,customer_identity_id,restaurant_id,revision,postal_code,lines,subtotal_minor,delivery_fee_minor,tax_minor,total_minor,currency,pricing_version,expires_at,updated_at) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, value.ID, actor.TenantID, actor.Country, actor.Subject, request.RestaurantID, request.PostalCode, encodedLines, value.Subtotal.AmountMinor, value.DeliveryFee.AmountMinor, value.Tax.AmountMinor, value.Total.AmountMinor, value.Total.Currency, value.PricingVersion, value.ExpiresAt, value.UpdatedAt); err != nil {
 		return Cart{}, false, mapFoodError(err)
@@ -182,7 +202,14 @@ func (service *PostgresService) SetCart(actor Actor, key string, request CartReq
 	return value, false, nil
 }
 
-func (service *PostgresService) CreateOrder(actor Actor, key string, request CreateOrderRequest) (Order, bool, error) {
+func (service *PostgresService) createOrderLegacy(actor Actor, key string, request CreateOrderRequest) (Order, bool, error) {
+	if service.cash != nil || hasFoodTenderRequest(request) {
+		return Order{}, false, pay.ErrProviderUnavailable
+	}
+	// The production lifecycle authority requires a durable lookup boundary.
+	if service.participants != nil {
+		return Order{}, false, pay.ErrProviderUnavailable
+	}
 	method := pay.Method(request.PaymentMethod)
 	if !postgresFoodActor(actor) || !hasRole(actor, "CUSTOMER") || !validKey(key) || !postgresFoodUUID(request.CartID) || (method != pay.MethodWallet && method != pay.MethodRazorpay && method != pay.MethodPaystack) {
 		return Order{}, false, ErrInvalidRequest
@@ -251,7 +278,7 @@ func (service *PostgresService) CreateOrder(actor Actor, key string, request Cre
 		}
 		walletDebitID = entry.ID
 	}
-	paymentValue, _, err := service.payments.Create(pay.Scope{TenantID: actor.TenantID, Country: actor.Country, CustomerID: actor.Subject}, key+"-payment", orderID, method, pay.Money{AmountMinor: cart.Total.AmountMinor, Currency: cart.Total.Currency})
+	paymentValue, _, err := service.createFoodPayment(ctx, actor, key+"-payment", orderID, method, pay.Money{AmountMinor: cart.Total.AmountMinor, Currency: cart.Total.Currency})
 	if err != nil {
 		if walletDebitID != "" {
 			_, _, _ = service.wallet.ReverseDebit(wallet.Scope{TenantID: actor.TenantID, Country: actor.Country, CustomerID: actor.Subject}, key+"-wallet-rollback", walletDebitID, orderID)
@@ -259,7 +286,16 @@ func (service *PostgresService) CreateOrder(actor Actor, key string, request Cre
 		return Order{}, false, err
 	}
 	now := service.Now()
-	value := Order{ID: orderID, CustomerID: actor.Subject, RestaurantID: restaurant.ID, Revision: 1, Status: StatusPendingRestaurant, Lines: cloneLines(cart.Lines), Subtotal: cart.Subtotal, DeliveryFee: cart.DeliveryFee, Tax: cart.Tax, Total: cart.Total, Payment: Payment{Method: request.PaymentMethod, Status: string(paymentValue.Status), Reference: paymentValue.ID}, PostalCode: cart.PostalCode, PricingVersion: cart.PricingVersion, AcceptBy: now.Add(policy.acceptanceTTL), AllowedActions: restaurantActions(StatusPendingRestaurant), Timeline: []OrderEvent{{Status: StatusPendingRestaurant, Actor: actor.Subject, CreatedAt: now}}, CreatedAt: now, UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country, walletDebitID: walletDebitID}
+	if paymentValue.ID == "" || paymentValue.OrderReference != orderID || paymentValue.Method != method || paymentValue.Amount != (pay.Money{AmountMinor: cart.Total.AmountMinor, Currency: cart.Total.Currency}) {
+		return Order{}, false, pay.ErrReconciliation
+	}
+	status := StatusPendingPayment
+	if foodPaymentCaptured(paymentValue.Status) {
+		status = StatusPendingRestaurant
+	} else if method == pay.MethodWallet || paymentValue.ClientHandoff == nil {
+		return Order{}, false, pay.ErrProviderUnavailable
+	}
+	value := Order{ID: orderID, CustomerID: actor.Subject, RestaurantID: restaurant.ID, Revision: 1, Status: status, Lines: cloneLines(cart.Lines), Subtotal: cart.Subtotal, DeliveryFee: cart.DeliveryFee, Tax: cart.Tax, Total: cart.Total, Payment: Payment{Method: request.PaymentMethod, Status: string(paymentValue.Status), Reference: paymentValue.ID, ClientHandoff: paymentValue.ClientHandoff}, PostalCode: cart.PostalCode, PricingVersion: cart.PricingVersion, AcceptBy: now.Add(policy.acceptanceTTL), AllowedActions: restaurantActions(status), Timeline: []OrderEvent{{Status: status, Actor: actor.Subject, CreatedAt: now}}, CreatedAt: now, UpdatedAt: now, tenantID: actor.TenantID, country: actor.Country, walletDebitID: walletDebitID, paymentExpiresAt: now.Add(policy.cartTTL)}
 	if err := insertFoodOrder(ctx, tx, value, cart.ID); err != nil {
 		return Order{}, false, err
 	}
@@ -310,7 +346,13 @@ func (service *PostgresService) Orders(actor Actor) ([]Order, error) {
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, value)
+		if actor.Subject == value.CustomerID && hasRole(actor, "CUSTOMER") {
+			value, err = service.reconcilePayment(ctx, value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, projectFoodOrder(actor, value))
 	}
 	return result, nil
 }
@@ -331,7 +373,13 @@ func (service *PostgresService) Order(actor Actor, orderID string) (Order, error
 	if err := service.authorizeOrder(ctx, actor, value); err != nil {
 		return Order{}, err
 	}
-	return value, nil
+	if actor.Subject == value.CustomerID && hasRole(actor, "CUSTOMER") {
+		value, err = service.reconcilePayment(ctx, value)
+		if err != nil {
+			return Order{}, err
+		}
+	}
+	return projectFoodOrder(actor, value), nil
 }
 
 func (service *PostgresService) RestaurantTransition(actor Actor, key, orderID string, revision int64, request RestaurantTransitionRequest) (Order, bool, error) {
@@ -349,6 +397,9 @@ func (service *PostgresService) RestaurantTransition(actor Actor, key, orderID s
 		if !allowedRestaurantTransition(value.Status, request.Status) {
 			return ErrInvalidTransition
 		}
+		if !foodPaymentCaptured(pay.Status(value.Payment.Status)) {
+			return ErrInvalidTransition
+		}
 		value.Status = request.Status
 		value.AllowedActions = restaurantActions(request.Status)
 		if request.Status == StatusAccepted {
@@ -357,9 +408,7 @@ func (service *PostgresService) RestaurantTransition(actor Actor, key, orderID s
 		}
 		if request.Status == StatusRejected {
 			value.RejectionReason = strings.TrimSpace(request.Reason)
-			if err := service.compensate(value, key); err != nil {
-				return err
-			}
+			value.Payment.RefundState = "PENDING"
 		}
 		value.Timeline = append(value.Timeline, OrderEvent{Status: request.Status, Actor: actor.Subject, Reason: strings.TrimSpace(request.Reason), CreatedAt: service.Now()})
 		return nil
@@ -367,7 +416,7 @@ func (service *PostgresService) RestaurantTransition(actor Actor, key, orderID s
 }
 
 func (service *PostgresService) DispatchTransition(actor Actor, key, orderID string, revision int64, status OrderStatus) (Order, bool, error) {
-	if !postgresFoodActor(actor) || !hasAnyRole(actor, "DISPATCH", "RIDER", "OPS_ADMIN", "SUPER_ADMIN") || !validKey(key) {
+	if !postgresFoodActor(actor) || !hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN") || !validKey(key) {
 		return Order{}, false, ErrForbidden
 	}
 	return service.mutateOrder(actor, key, orderID, revision, "dispatch-transition", status, func(_ context.Context, _ pgx.Tx, value *Order) error {
@@ -399,7 +448,10 @@ func (service *PostgresService) mutateOrder(actor Actor, key, orderID string, re
 	if err := foodCommandLock(ctx, tx, actor, operation, key); err != nil {
 		return Order{}, false, err
 	}
-	fingerprint := digest(input)
+	fingerprint := digest(struct {
+		Input    any
+		Revision int64
+	}{input, revision})
 	var replay Order
 	if found, err := loadFoodReplay(ctx, tx, actor, operation, key, fingerprint, &replay); err != nil {
 		return Order{}, false, err
@@ -429,6 +481,9 @@ func (service *PostgresService) mutateOrder(actor Actor, key, orderID string, re
 	if err := updateFoodOrder(ctx, tx, value); err != nil {
 		return Order{}, false, err
 	}
+	if err := queueFoodCompensation(ctx, tx, value); err != nil {
+		return Order{}, false, err
+	}
 	if err := appendFoodTimeline(ctx, tx, value.ID, value.Timeline[previousTimelineLength:]); err != nil {
 		return Order{}, false, err
 	}
@@ -441,35 +496,11 @@ func (service *PostgresService) mutateOrder(actor Actor, key, orderID string, re
 	return value, false, nil
 }
 
-func (service *PostgresService) compensate(value *Order, key string) error {
-	paymentScope := pay.Scope{TenantID: value.tenantID, Country: value.country, CustomerID: value.CustomerID}
-	if value.walletDebitID != "" {
-		if service.wallet == nil {
-			return ErrForbidden
-		}
-		if _, _, err := service.wallet.ReverseDebit(wallet.Scope{TenantID: value.tenantID, Country: value.country, CustomerID: value.CustomerID}, key+"-wallet-refund", value.walletDebitID, value.ID); err != nil && !errors.Is(err, wallet.ErrAlreadyReversed) {
-			return err
-		}
-	}
-	var paymentValue pay.Payment
-	var err error
-	if value.Payment.Status == string(pay.StatusCaptured) || value.Payment.Status == string(pay.StatusReconciled) {
-		paymentValue, err = service.payments.RequestRefund(paymentScope, value.Payment.Reference, pay.Money{AmountMinor: value.Total.AmountMinor, Currency: value.Total.Currency})
-	} else {
-		paymentValue, err = service.payments.CancelUncaptured(paymentScope, value.Payment.Reference)
-	}
-	if err != nil {
-		return err
-	}
-	value.Payment.Status, value.Payment.RefundState = string(paymentValue.Status), "SUBMITTED"
-	return nil
-}
-
 func (service *PostgresService) authorizeOrder(ctx context.Context, actor Actor, value Order) error {
 	if value.tenantID != actor.TenantID || value.country != actor.Country {
 		return ErrForbidden
 	}
-	if hasRole(actor, "CUSTOMER") && value.CustomerID == actor.Subject || hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN", "RIDER") {
+	if hasRole(actor, "CUSTOMER") && value.CustomerID == actor.Subject || hasAnyRole(actor, "DISPATCH", "OPS_ADMIN", "SUPER_ADMIN") {
 		return nil
 	}
 	if hasRole(actor, "RESTAURANT_VENDOR") {
@@ -512,9 +543,7 @@ func (service *PostgresService) Expire(ctx context.Context, limit int) (int, err
 				return ErrInvalidTransition
 			}
 			value.Status, value.RejectionReason, value.AllowedActions = StatusTimedOut, "Restaurant acceptance window expired", nil
-			if err := service.compensate(value, key); err != nil {
-				return err
-			}
+			value.Payment.RefundState = "PENDING"
 			value.Timeline = append(value.Timeline, OrderEvent{Status: StatusTimedOut, Actor: candidate.customer, Reason: value.RejectionReason, CreatedAt: service.Now()})
 			return nil
 		})
@@ -689,7 +718,7 @@ func insertFoodOrder(ctx context.Context, tx pgx.Tx, value Order, cartID string)
 	if value.walletDebitID != "" {
 		walletDebit = value.walletDebitID
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO food.orders (id,tenant_id,country,customer_identity_id,restaurant_id,revision,status,lines,subtotal_minor,delivery_fee_minor,tax_minor,total_minor,currency,pricing_version,payment_reference,payment_status,accept_by,estimated_ready_at,rejection_reason,created_at,updated_at,source_cart_id,postal_code,payment_method,refund_state,wallet_debit_entry_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NULLIF($19,''),$20,$21,$22,$23,$24,NULLIF($25,''),$26)`, value.ID, value.tenantID, value.country, value.CustomerID, value.RestaurantID, value.Revision, value.Status, lines, value.Subtotal.AmountMinor, value.DeliveryFee.AmountMinor, value.Tax.AmountMinor, value.Total.AmountMinor, value.Total.Currency, value.PricingVersion, value.Payment.Reference, value.Payment.Status, value.AcceptBy, value.EstimatedReadyAt, value.RejectionReason, value.CreatedAt, value.UpdatedAt, cartID, value.PostalCode, value.Payment.Method, value.Payment.RefundState, walletDebit)
+	_, err := tx.Exec(ctx, `INSERT INTO food.orders (id,tenant_id,country,customer_identity_id,restaurant_id,revision,status,lines,subtotal_minor,delivery_fee_minor,tax_minor,total_minor,currency,pricing_version,payment_reference,payment_status,accept_by,estimated_ready_at,rejection_reason,created_at,updated_at,source_cart_id,postal_code,payment_method,refund_state,wallet_debit_entry_id,payment_expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NULLIF($19,''),$20,$21,$22,$23,$24,NULLIF($25,''),$26,$27)`, value.ID, value.tenantID, value.country, value.CustomerID, value.RestaurantID, value.Revision, value.Status, lines, value.Subtotal.AmountMinor, value.DeliveryFee.AmountMinor, value.Tax.AmountMinor, value.Total.AmountMinor, value.Total.Currency, value.PricingVersion, value.Payment.Reference, value.Payment.Status, value.AcceptBy, value.EstimatedReadyAt, value.RejectionReason, value.CreatedAt, value.UpdatedAt, cartID, value.PostalCode, value.Payment.Method, value.Payment.RefundState, walletDebit, value.paymentExpiresAt)
 	if err != nil {
 		return mapFoodError(err)
 	}
@@ -704,7 +733,8 @@ func loadFoodOrder(ctx context.Context, query foodQuerier, orderID string, forUp
 	var value Order
 	var lines []byte
 	var rejection, refundState, walletDebit *string
-	err := query.QueryRow(ctx, `SELECT id::text,tenant_id::text,country,customer_identity_id::text,restaurant_id::text,revision,status,lines,subtotal_minor,delivery_fee_minor,tax_minor,total_minor,currency,pricing_version,payment_reference,payment_status,accept_by,estimated_ready_at,rejection_reason,created_at,updated_at,postal_code,payment_method,refund_state,wallet_debit_entry_id::text FROM food.orders WHERE id=$1`+suffix, orderID).Scan(&value.ID, &value.tenantID, &value.country, &value.CustomerID, &value.RestaurantID, &value.Revision, &value.Status, &lines, &value.Subtotal.AmountMinor, &value.DeliveryFee.AmountMinor, &value.Tax.AmountMinor, &value.Total.AmountMinor, &value.Total.Currency, &value.PricingVersion, &value.Payment.Reference, &value.Payment.Status, &value.AcceptBy, &value.EstimatedReadyAt, &rejection, &value.CreatedAt, &value.UpdatedAt, &value.PostalCode, &value.Payment.Method, &refundState, &walletDebit)
+	var expiresAt *time.Time
+	err := query.QueryRow(ctx, `SELECT id::text,tenant_id::text,country,customer_identity_id::text,restaurant_id::text,revision,status,lines,subtotal_minor,delivery_fee_minor,tax_minor,total_minor,currency,pricing_version,payment_reference,payment_status,accept_by,estimated_ready_at,rejection_reason,created_at,updated_at,postal_code,payment_method,refund_state,wallet_debit_entry_id::text,payment_expires_at FROM food.orders WHERE id=$1`+suffix, orderID).Scan(&value.ID, &value.tenantID, &value.country, &value.CustomerID, &value.RestaurantID, &value.Revision, &value.Status, &lines, &value.Subtotal.AmountMinor, &value.DeliveryFee.AmountMinor, &value.Tax.AmountMinor, &value.Total.AmountMinor, &value.Total.Currency, &value.PricingVersion, &value.Payment.Reference, &value.Payment.Status, &value.AcceptBy, &value.EstimatedReadyAt, &rejection, &value.CreatedAt, &value.UpdatedAt, &value.PostalCode, &value.Payment.Method, &refundState, &walletDebit, &expiresAt)
 	if err != nil {
 		return Order{}, err
 	}
@@ -717,6 +747,9 @@ func loadFoodOrder(ctx context.Context, query foodQuerier, orderID string, forUp
 	}
 	if walletDebit != nil {
 		value.walletDebitID = *walletDebit
+	}
+	if expiresAt != nil {
+		value.paymentExpiresAt = *expiresAt
 	}
 	if err := json.Unmarshal(lines, &value.Lines); err != nil {
 		return Order{}, err
@@ -735,6 +768,9 @@ func loadFoodOrder(ctx context.Context, query foodQuerier, orderID string, forUp
 	}
 	rows.Close()
 	value.AllowedActions = restaurantActions(value.Status)
+	if err := loadFoodTender(ctx, query, &value); err != nil {
+		return Order{}, err
+	}
 	return value, nil
 }
 

@@ -63,19 +63,35 @@ func TestConcurrentRefreshDetectsReuseAndRevokesFamily(t *testing.T) {
 	}
 	wait.Wait()
 	close(results)
-	var successes, reuse int
+	var successes, reuse, superseded int
 	for err := range results {
 		switch {
 		case err == nil:
 			successes++
 		case errors.Is(err, ErrRefreshReuse):
 			reuse++
+		case errors.Is(err, ErrSessionInvalid):
+			superseded++
 		default:
 			t.Fatalf("unexpected concurrent refresh error: %v", err)
 		}
 	}
-	if successes != 1 || reuse != 1 {
-		t.Fatalf("concurrent outcomes = successes %d reuse %d", successes, reuse)
+	if successes+superseded != 1 || reuse != 1 {
+		t.Fatalf("concurrent outcomes = successes %d superseded %d reuse %d", successes, superseded, reuse)
+	}
+	if _, _, err := fixture.service.Principal(context.Background(), trustedFor(authentication)); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatal("reused family still authenticates", err)
+	}
+	fixture.repository.mu.RLock()
+	active := 0
+	for _, id := range fixture.repository.activeRefresh {
+		if id == authentication.Session.ID {
+			active++
+		}
+	}
+	fixture.repository.mu.RUnlock()
+	if active != 0 {
+		t.Fatal("reused family has active refresh authority", active)
 	}
 	tokens.Range(func(value, _ any) bool {
 		if _, err := fixture.service.Refresh(context.Background(), value.(string)); !errors.Is(err, ErrRefreshInvalid) {
