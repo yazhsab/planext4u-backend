@@ -29,6 +29,10 @@ func (repository *PostgresRepository) ExportSnapshotV5(ctx context.Context, trus
 	return repository.exportSnapshot(ctx, trusted, now, 5)
 }
 
+func (repository *PostgresRepository) ExportSnapshotV6(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 6)
+}
+
 func (repository *PostgresRepository) exportSnapshot(ctx context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	// Profile, sessions, consent withdrawals and their history come from one
 	// committed snapshot, with authorization checked inside that same snapshot.
@@ -58,7 +62,9 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 5 {
+	if version == 6 {
+		value = newDataExportV6(account, session, now)
+	} else if version == 5 {
 		value = newDataExportV5(account, session, now)
 	} else if version == 2 {
 		value = newDataExportV2(account, session, now)
@@ -225,6 +231,28 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 				return DataExport{}, err
 			}
 			*value.CustomerAddresses = append(*value.CustomerAddresses, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return DataExport{}, err
+		}
+	}
+	if value.SocialPosts != nil {
+		rows, err = tx.Query(ctx, `SELECT id::text,country,revision,body,hashtags,status,created_at,updated_at
+		 FROM social.privacy_export_own_posts($1,$2,$3,$4,$5)`,
+			account.TenantID, account.ID, session.ID, session.Country, maxExportRecords+1)
+		if err != nil {
+			return DataExport{}, err
+		}
+		for rows.Next() {
+			var item ExportSocialPost
+			if err = rows.Scan(&item.ID, &item.Country, &item.Revision, &item.Body,
+				&item.Hashtags, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
+				rows.Close()
+				return DataExport{}, err
+			}
+			*value.SocialPosts = append(*value.SocialPosts, item)
 		}
 		err = rows.Err()
 		rows.Close()

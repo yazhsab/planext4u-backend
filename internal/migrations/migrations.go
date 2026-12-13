@@ -117,7 +117,7 @@ func validateOwnership(migration Migration) error {
 			up = call.ReplaceAllString(up, "")
 		}
 	}
-	// The two privacy owner exports have one audited read-only dependency on
+	// The privacy owner exports have one audited read-only dependency on
 	// identity's exact live-session authority. The exception is bound to the
 	// migration identity, function declaration and one complete IF line; all
 	// other foreign-schema references, including writes in the same file, are
@@ -130,6 +130,8 @@ func validateOwnership(migration Migration) error {
 		exportFunction = "fulfillment.privacy_export_rider_profiles"
 	case migration.Service == "commerce" && migration.Version == 8 && migration.Name == "customer_address_export":
 		exportFunction = "commerce.privacy_export_customer_addresses"
+	case migration.Service == "social" && migration.Version == 6 && migration.Name == "portable_own_posts":
+		exportFunction = "social.privacy_export_own_posts"
 	}
 	if exportFunction != "" && strings.Count(up, "CREATE FUNCTION "+exportFunction+"(") == 1 && strings.Contains(up, "SECURITY DEFINER") {
 		call := regexp.MustCompile(`(?m)^[ \t]*IF NOT identity\.privacy_export_session\(t,c,s,sid\) THEN RETURN; END IF;[ \t]*\r?$`)

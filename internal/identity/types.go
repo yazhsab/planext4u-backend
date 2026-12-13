@@ -191,6 +191,7 @@ type DataExport struct {
 	VendorApplications   *[]ExportVendorApplication `json:"vendor_applications,omitempty"`
 	RiderProfiles        *[]ExportRiderProfile      `json:"rider_profiles,omitempty"`
 	CustomerAddresses    *[]ExportCustomerAddress   `json:"customer_addresses,omitempty"`
+	SocialPosts          *[]ExportSocialPost        `json:"social_posts,omitempty"`
 	GeneratedAt          time.Time                  `json:"generated_at"`
 	IdentityID           string                     `json:"identity_id"`
 	TenantID             string                     `json:"tenant_id"`

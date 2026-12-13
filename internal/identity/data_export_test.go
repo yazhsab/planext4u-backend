@@ -162,6 +162,25 @@ func TestDataExportV5AddressSectionAndBudget(t *testing.T) {
 	}
 }
 
+func TestDataExportV6AuthoredPostsSectionAndBudget(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	owner := f.exchange(t, "provider-export-v6-owner", "device-export-v6-owner")
+	value, err := f.service.ExportDataVersion(context.Background(), trustedFor(owner), 6)
+	if err != nil || value.SchemaVersion != 6 || value.SocialPosts == nil || len(*value.SocialPosts) != 0 || value.CustomerAddresses == nil {
+		t.Fatalf("incomplete schema 6: %#v, %v", value, err)
+	}
+	for _, excluded := range value.Coverage.Excluded {
+		if excluded == "social_and_messages" {
+			t.Fatal("schema 6 simultaneously included and excluded all social data")
+		}
+	}
+	*value.SocialPosts = make([]ExportSocialPost, maxExportRecords+1)
+	if err := finishDataExport(&value); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("oversized authored post export = %v", err)
+	}
+}
+
 type revokingExportRepository struct {
 	Repository
 	revoke func() error

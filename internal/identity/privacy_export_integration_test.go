@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
+func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	url := os.Getenv("IDENTITY_DATABASE_TEST_URL")
 	if url == "" {
 		t.Skip("IDENTITY_DATABASE_TEST_URL is not set")
@@ -28,7 +28,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	// This environment variable points at the disposable identity integration
 	// database. Do not run this test against a shared or production database.
-	for _, schema := range []string{"identity", "supply", "fulfillment", "admin", "commerce"} {
+	for _, schema := range []string{"identity", "supply", "fulfillment", "admin", "commerce", "social"} {
 		if _, err = pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
 			t.Fatal(err)
 		}
@@ -36,7 +36,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
 		defer done()
-		for _, schema := range []string{"identity", "supply", "fulfillment", "admin", "commerce"} {
+		for _, schema := range []string{"identity", "supply", "fulfillment", "admin", "commerce", "social"} {
 			_, _ = pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
 		}
 		pool.Close()
@@ -72,6 +72,8 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/fulfillment/000011_privacy_onboarding_scrub.up.sql",
 		"../../migrations/fulfillment/000012_country_scoped_onboarding_scrub.up.sql",
 		"../../migrations/fulfillment/000013_ephemeral_rider_location_scrub.up.sql",
+		"../../migrations/social/000001_social_trust.up.sql",
+		"../../migrations/social/000006_portable_own_posts.up.sql",
 		"../../migrations/identity/000001_identity.up.sql",
 		"../../migrations/identity/000002_profile_contacts.up.sql",
 		"../../migrations/identity/000004_account_lifecycle.up.sql",
@@ -91,6 +93,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/identity/000023_notification_erasure_scope.up.sql",
 		"../../migrations/identity/000024_customer_web_erasure_scope.up.sql",
 		"../../migrations/identity/000029_commerce_address_export_authority.up.sql",
+		"../../migrations/identity/000030_social_post_export_authority.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -130,6 +133,20 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 		 postal_code,locality,line1,line2,active,created_at,updated_at)
 		 VALUES($1,$2,$3,$4,$5,'600001','City','1 Main Road','',true,$6,$6)`,
 			row.id, row.tenant, row.country, row.owner, row.label, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct{ id, tenant, country, owner, marker string }{
+		{"18181818-1818-4181-8181-181818181818", tenant, "IN", subject, "owner-post-in"},
+		{"19191919-1919-4191-8191-191919191919", tenant, "NG", subject, "owner-post-ng"},
+		{"20202020-2020-4202-8202-202020202020", foreignTenant, "IN", foreign, "foreign-secret-post"},
+	} {
+		if _, err = pool.Exec(ctx, `INSERT INTO social.profiles(identity_id,tenant_id,country,handle,display_name,created_at,updated_at)
+		 VALUES($1,$2,$3,$4,$4,$5,$5) ON CONFLICT (identity_id) DO NOTHING`, row.owner, row.tenant, row.country, row.marker, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = pool.Exec(ctx, `INSERT INTO social.posts(id,tenant_id,country,author_identity_id,revision,body,hashtags,status,ranking_version,created_at,updated_at,moderation_reason)
+		 VALUES($1,$2,$3,$4,1,$5,ARRAY['launch'],'PUBLISHED','v1',$6,$6,'private-review')`, row.id, row.tenant, row.country, row.owner, row.marker, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -191,6 +208,7 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	if err = runtime.QueryRow(ctx, `SELECT has_table_privilege(current_user,'supply.vendor_applications','SELECT')
 	 OR has_table_privilege(current_user,'fulfillment.rider_profiles','SELECT')
 	 OR has_table_privilege(current_user,'commerce.customer_addresses','SELECT')
+	 OR has_table_privilege(current_user,'social.posts','SELECT')
 	 OR has_table_privilege(current_user,'identity.deletion_retention_policies','INSERT')
 	 OR has_table_privilege(current_user,'identity.deletion_owner_receipts','INSERT')
 	 OR has_table_privilege(current_user,'identity.deletion_legal_holds','INSERT')`).Scan(&broadPrivilege); err != nil || broadPrivilege {
@@ -225,6 +243,22 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM commerce.privacy_export_customer_addresses($1,$2,$3,'IN',10002)`, tenant, subject, session).Scan(&unsafeAddressRows); err == nil {
 		t.Fatal("unbounded direct address export was accepted")
 	}
+	postExport, err := repository.ExportSnapshotV6(ctx, trusted, now)
+	if err != nil || postExport.SchemaVersion != 6 || postExport.SocialPosts == nil || len(*postExport.SocialPosts) != 2 ||
+		(*postExport.SocialPosts)[0].Body != "owner-post-in" || (*postExport.SocialPosts)[1].Country != "NG" {
+		t.Fatalf("missing scoped authored post export: %#v, %v", postExport, err)
+	}
+	postJSON, err := json.Marshal(postExport)
+	if err != nil || strings.Contains(string(postJSON), "foreign-secret-post") || strings.Contains(string(postJSON), "private-review") {
+		t.Fatalf("authored post export leaked private or foreign data: %v", err)
+	}
+	var unsafePostRows int
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_posts($1,$2,'wrong-session','IN',10001)`, tenant, subject).Scan(&unsafePostRows); err != nil || unsafePostRows != 0 {
+		t.Fatalf("unbound source session exposed posts: %d, %v", unsafePostRows, err)
+	}
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_posts($1,$2,$3,'IN',10002)`, tenant, subject, session).Scan(&unsafePostRows); err == nil {
+		t.Fatal("unbounded direct post export was accepted")
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -246,6 +280,9 @@ func TestPostgresPrivacyExportV4UsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = repository.ExportSnapshotV5(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("revoked source address export = %v", err)
+	}
+	if _, err = repository.ExportSnapshotV6(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked source post export = %v", err)
 	}
 	requestID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	if _, err = pool.Exec(ctx, `INSERT INTO identity.account_deletion_requests(id,identity_id,status,reason,requested_at,effective_at,country)
