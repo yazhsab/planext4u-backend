@@ -117,6 +117,16 @@ type ExportSocialProfile struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// Schema 8 adds only the subject's authored comment text. Post, parent and
+// mention references are excluded because they can identify other people.
+type ExportSocialComment struct {
+	ID        string    `json:"id"`
+	Country   string    `json:"country"`
+	Body      string    `json:"body"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 func newDataExport(account Identity, session Session, now time.Time) DataExport {
 	return DataExport{
 		SchemaVersion: 1,
@@ -222,8 +232,18 @@ func newDataExportV7(account Identity, session Session, now time.Time) DataExpor
 	return value
 }
 
+func newDataExportV8(account Identity, session Session, now time.Time) DataExport {
+	value := newDataExportV7(account, session, now)
+	value.SchemaVersion = 8
+	comments := []ExportSocialComment{}
+	value.SocialComments = &comments
+	value.Coverage.Included = append(value.Coverage.Included, "social.authored_comments")
+	value.Coverage.Excluded = append(value.Coverage.Excluded, "social_comment_threads_mentions_and_moderation")
+	return value
+}
+
 func finishDataExport(value *DataExport) error {
-	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords || value.CustomerAddresses != nil && len(*value.CustomerAddresses) > maxExportRecords || value.SocialPosts != nil && len(*value.SocialPosts) > maxExportRecords || value.SocialProfiles != nil && len(*value.SocialProfiles) > 1 {
+	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords || value.CustomerAddresses != nil && len(*value.CustomerAddresses) > maxExportRecords || value.SocialPosts != nil && len(*value.SocialPosts) > maxExportRecords || value.SocialProfiles != nil && len(*value.SocialProfiles) > 1 || value.SocialComments != nil && len(*value.SocialComments) > maxExportRecords {
 		return ErrExportTooLarge
 	}
 	sort.Slice(value.Sessions, func(i, j int) bool {
@@ -289,6 +309,10 @@ func (repository *MemoryRepository) ExportSnapshotV7(ctx context.Context, truste
 	return repository.exportSnapshot(ctx, trusted, now, 7)
 }
 
+func (repository *MemoryRepository) ExportSnapshotV8(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 8)
+}
+
 func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
@@ -304,7 +328,9 @@ func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted Tr
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 7 {
+	if version == 8 {
+		value = newDataExportV8(account, session, now)
+	} else if version == 7 {
 		value = newDataExportV7(account, session, now)
 	} else if version == 6 {
 		value = newDataExportV6(account, session, now)

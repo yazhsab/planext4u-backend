@@ -193,6 +193,7 @@ type DataExport struct {
 	CustomerAddresses    *[]ExportCustomerAddress   `json:"customer_addresses,omitempty"`
 	SocialPosts          *[]ExportSocialPost        `json:"social_posts,omitempty"`
 	SocialProfiles       *[]ExportSocialProfile     `json:"social_profiles,omitempty"`
+	SocialComments       *[]ExportSocialComment     `json:"social_comments,omitempty"`
 	GeneratedAt          time.Time                  `json:"generated_at"`
 	IdentityID           string                     `json:"identity_id"`
 	TenantID             string                     `json:"tenant_id"`

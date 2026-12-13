@@ -155,10 +155,14 @@ func TestHandlerProfileConsentSessionsAndTrustedContext(t *testing.T) {
 	if v7.Code != http.StatusOK || !strings.Contains(v7.Body.String(), `"schema_version":7`) || !strings.Contains(v7.Body.String(), `"social_profiles":[]`) {
 		t.Fatalf("versioned own social profile export = %d %s", v7.Code, v7.Body.String())
 	}
+	v8 := identityRequest(handler, http.MethodGet, "/v1/me/data-export?schema=8", "", headers)
+	if v8.Code != http.StatusOK || !strings.Contains(v8.Body.String(), `"schema_version":8`) || !strings.Contains(v8.Body.String(), `"social_comments":[]`) {
+		t.Fatalf("versioned own social comment export = %d %s", v8.Code, v8.Body.String())
+	}
 	if v4.Code != http.StatusOK || !strings.Contains(v4.Body.String(), `"schema_version":4`) || !strings.Contains(v4.Body.String(), `"vendor_applications":[]`) || !strings.Contains(v4.Body.String(), `"rider_profiles":[]`) {
 		t.Fatalf("versioned owner metadata export = %d %s", v4.Code, v4.Body.String())
 	}
-	for _, path := range []string{"/v1/me/data-export?schema=8", "/v1/me/data-export?schema=2&schema=2", "/v1/me/data-export?owner=other"} {
+	for _, path := range []string{"/v1/me/data-export?schema=9", "/v1/me/data-export?schema=2&schema=2", "/v1/me/data-export?owner=other"} {
 		invalid := identityRequest(handler, http.MethodGet, path, "", headers)
 		if invalid.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("unbounded export selector accepted: %s = %d", path, invalid.Code)

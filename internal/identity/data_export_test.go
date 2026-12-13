@@ -200,6 +200,20 @@ func TestDataExportV7OwnSocialProfileSectionAndBudget(t *testing.T) {
 	}
 }
 
+func TestDataExportV8OwnCommentSectionAndBudget(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	owner := f.exchange(t, "provider-export-v8-owner", "device-export-v8-owner")
+	value, err := f.service.ExportDataVersion(context.Background(), trustedFor(owner), 8)
+	if err != nil || value.SchemaVersion != 8 || value.SocialComments == nil || len(*value.SocialComments) != 0 || value.SocialProfiles == nil {
+		t.Fatalf("incomplete schema 8: %#v, %v", value, err)
+	}
+	*value.SocialComments = make([]ExportSocialComment, maxExportRecords+1)
+	if err := finishDataExport(&value); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("oversized authored comment export = %v", err)
+	}
+}
+
 type revokingExportRepository struct {
 	Repository
 	revoke func() error

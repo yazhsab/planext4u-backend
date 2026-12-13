@@ -75,6 +75,7 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/social/000001_social_trust.up.sql",
 		"../../migrations/social/000006_portable_own_posts.up.sql",
 		"../../migrations/social/000007_portable_own_profile.up.sql",
+		"../../migrations/social/000008_portable_own_comments.up.sql",
 		"../../migrations/identity/000001_identity.up.sql",
 		"../../migrations/identity/000002_profile_contacts.up.sql",
 		"../../migrations/identity/000004_account_lifecycle.up.sql",
@@ -157,6 +158,17 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = pool.Exec(ctx, `UPDATE social.profiles SET bio='foreign-private-bio' WHERE identity_id=$1`, foreign); err != nil {
 		t.Fatal(err)
+	}
+	for _, row := range []struct{ id, tenant, country, postID, owner, marker, status string }{
+		{"24242424-2424-4242-8242-242424242424", tenant, "IN", "18181818-1818-4181-8181-181818181818", subject, "owner-comment-in", "PUBLISHED"},
+		{"25252525-2525-4252-8252-252525252525", tenant, "NG", "19191919-1919-4191-8191-191919191919", subject, "owner-comment-ng", "REMOVED"},
+		{"26262626-2626-4262-8262-262626262626", foreignTenant, "IN", "20202020-2020-4202-8202-202020202020", foreign, "foreign-secret-comment", "PUBLISHED"},
+	} {
+		if _, err = pool.Exec(ctx, `INSERT INTO social.comments(id,tenant_id,country,post_id,author_identity_id,depth,body,mentions,status,created_at)
+		 VALUES($1,$2,$3,$4,$5,0,$6,ARRAY['private-mention'],$7,$8)`,
+			row.id, row.tenant, row.country, row.postID, row.owner, row.marker, row.status, now); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, row := range []struct{ id, tenant, country, owner, marker string }{
 		{"66666666-6666-4666-8666-666666666666", tenant, "IN", subject, "owner-vendor-in"},
@@ -281,6 +293,24 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_profile($1,$2,'wrong-session','IN')`, tenant, subject).Scan(&unsafeProfileRows); err != nil || unsafeProfileRows != 0 {
 		t.Fatalf("unbound source session exposed social profile: %d, %v", unsafeProfileRows, err)
 	}
+	commentExport, err := repository.ExportSnapshotV8(ctx, trusted, now)
+	if err != nil || commentExport.SchemaVersion != 8 || commentExport.SocialComments == nil || len(*commentExport.SocialComments) != 2 ||
+		(*commentExport.SocialComments)[0].Body != "owner-comment-in" || (*commentExport.SocialComments)[1].Country != "NG" ||
+		(*commentExport.SocialComments)[1].Status != "REMOVED" {
+		t.Fatalf("missing scoped own comments: %#v, %v", commentExport, err)
+	}
+	commentJSON, err := json.Marshal(commentExport)
+	if err != nil || strings.Contains(string(commentJSON), "foreign-secret-comment") || strings.Contains(string(commentJSON), "private-mention") ||
+		strings.Contains(string(commentJSON), "\"post_id\"") || strings.Contains(string(commentJSON), "\"parent_id\"") {
+		t.Fatalf("authored comments leaked foreign or thread data: %v", err)
+	}
+	var unsafeCommentRows int
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_comments($1,$2,'wrong-session','IN',10001)`, tenant, subject).Scan(&unsafeCommentRows); err != nil || unsafeCommentRows != 0 {
+		t.Fatalf("unbound source session exposed comments: %d, %v", unsafeCommentRows, err)
+	}
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_comments($1,$2,$3,'IN',10002)`, tenant, subject, session).Scan(&unsafeCommentRows); err == nil {
+		t.Fatal("unbounded direct comment export was accepted")
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -308,6 +338,9 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = repository.ExportSnapshotV7(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("revoked source profile export = %v", err)
+	}
+	if _, err = repository.ExportSnapshotV8(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked source comment export = %v", err)
 	}
 	requestID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	if _, err = pool.Exec(ctx, `INSERT INTO identity.account_deletion_requests(id,identity_id,status,reason,requested_at,effective_at,country)
