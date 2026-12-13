@@ -74,6 +74,7 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/fulfillment/000013_ephemeral_rider_location_scrub.up.sql",
 		"../../migrations/social/000001_social_trust.up.sql",
 		"../../migrations/social/000006_portable_own_posts.up.sql",
+		"../../migrations/social/000007_portable_own_profile.up.sql",
 		"../../migrations/identity/000001_identity.up.sql",
 		"../../migrations/identity/000002_profile_contacts.up.sql",
 		"../../migrations/identity/000004_account_lifecycle.up.sql",
@@ -149,6 +150,13 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 		 VALUES($1,$2,$3,$4,1,$5,ARRAY['launch'],'PUBLISHED','v1',$6,$6,'private-review')`, row.id, row.tenant, row.country, row.owner, row.marker, now); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err = pool.Exec(ctx, `UPDATE social.profiles SET bio='owner-private-bio',private=true,verified=true,
+	 avatar_asset_id='21212121-2121-4121-8121-212121212121' WHERE identity_id=$1`, subject); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE social.profiles SET bio='foreign-private-bio' WHERE identity_id=$1`, foreign); err != nil {
+		t.Fatal(err)
 	}
 	for _, row := range []struct{ id, tenant, country, owner, marker string }{
 		{"66666666-6666-4666-8666-666666666666", tenant, "IN", subject, "owner-vendor-in"},
@@ -259,6 +267,20 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_posts($1,$2,$3,'IN',10002)`, tenant, subject, session).Scan(&unsafePostRows); err == nil {
 		t.Fatal("unbounded direct post export was accepted")
 	}
+	profileExport, err := repository.ExportSnapshotV7(ctx, trusted, now)
+	if err != nil || profileExport.SchemaVersion != 7 || profileExport.SocialProfiles == nil || len(*profileExport.SocialProfiles) != 1 ||
+		(*profileExport.SocialProfiles)[0].Handle != "owner-post-in" || !(*profileExport.SocialProfiles)[0].Private ||
+		!(*profileExport.SocialProfiles)[0].Verified || (*profileExport.SocialProfiles)[0].Bio != "owner-private-bio" {
+		t.Fatalf("missing scoped own social profile: %#v, %v", profileExport, err)
+	}
+	profileJSON, err := json.Marshal(profileExport)
+	if err != nil || strings.Contains(string(profileJSON), "foreign-private-bio") || strings.Contains(string(profileJSON), "21212121-2121-4121-8121-212121212121") {
+		t.Fatalf("own social profile export leaked avatar or foreign data: %v", err)
+	}
+	var unsafeProfileRows int
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_profile($1,$2,'wrong-session','IN')`, tenant, subject).Scan(&unsafeProfileRows); err != nil || unsafeProfileRows != 0 {
+		t.Fatalf("unbound source session exposed social profile: %d, %v", unsafeProfileRows, err)
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -283,6 +305,9 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = repository.ExportSnapshotV6(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("revoked source post export = %v", err)
+	}
+	if _, err = repository.ExportSnapshotV7(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked source profile export = %v", err)
 	}
 	requestID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	if _, err = pool.Exec(ctx, `INSERT INTO identity.account_deletion_requests(id,identity_id,status,reason,requested_at,effective_at,country)

@@ -104,6 +104,19 @@ type ExportSocialPost struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// Schema 7 adds the subject's own social profile. Avatar assets, relationship
+// edges and derived counters remain with their owners and are excluded.
+type ExportSocialProfile struct {
+	Country     string    `json:"country"`
+	Handle      string    `json:"handle"`
+	DisplayName string    `json:"display_name"`
+	Bio         string    `json:"bio"`
+	Private     bool      `json:"private"`
+	Verified    bool      `json:"verified"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 func newDataExport(account Identity, session Session, now time.Time) DataExport {
 	return DataExport{
 		SchemaVersion: 1,
@@ -193,8 +206,24 @@ func newDataExportV6(account Identity, session Session, now time.Time) DataExpor
 	return value
 }
 
+func newDataExportV7(account Identity, session Session, now time.Time) DataExport {
+	value := newDataExportV6(account, session, now)
+	value.SchemaVersion = 7
+	profiles := []ExportSocialProfile{}
+	value.SocialProfiles = &profiles
+	value.Coverage.Included = append(value.Coverage.Included, "social.own_profile")
+	for index, excluded := range value.Coverage.Excluded {
+		if excluded == "social_profiles_relationships_engagement_and_messages" {
+			value.Coverage.Excluded[index] = "social_relationships_engagement_and_messages"
+			break
+		}
+	}
+	value.Coverage.Excluded = append(value.Coverage.Excluded, "social_avatar_assets_and_derived_counts")
+	return value
+}
+
 func finishDataExport(value *DataExport) error {
-	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords || value.CustomerAddresses != nil && len(*value.CustomerAddresses) > maxExportRecords || value.SocialPosts != nil && len(*value.SocialPosts) > maxExportRecords {
+	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords || value.CustomerAddresses != nil && len(*value.CustomerAddresses) > maxExportRecords || value.SocialPosts != nil && len(*value.SocialPosts) > maxExportRecords || value.SocialProfiles != nil && len(*value.SocialProfiles) > 1 {
 		return ErrExportTooLarge
 	}
 	sort.Slice(value.Sessions, func(i, j int) bool {
@@ -256,6 +285,10 @@ func (repository *MemoryRepository) ExportSnapshotV6(ctx context.Context, truste
 	return repository.exportSnapshot(ctx, trusted, now, 6)
 }
 
+func (repository *MemoryRepository) ExportSnapshotV7(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 7)
+}
+
 func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
@@ -271,7 +304,9 @@ func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted Tr
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 6 {
+	if version == 7 {
+		value = newDataExportV7(account, session, now)
+	} else if version == 6 {
 		value = newDataExportV6(account, session, now)
 	} else if version == 5 {
 		value = newDataExportV5(account, session, now)

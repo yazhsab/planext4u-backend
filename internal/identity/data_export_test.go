@@ -181,6 +181,25 @@ func TestDataExportV6AuthoredPostsSectionAndBudget(t *testing.T) {
 	}
 }
 
+func TestDataExportV7OwnSocialProfileSectionAndBudget(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	owner := f.exchange(t, "provider-export-v7-owner", "device-export-v7-owner")
+	value, err := f.service.ExportDataVersion(context.Background(), trustedFor(owner), 7)
+	if err != nil || value.SchemaVersion != 7 || value.SocialProfiles == nil || len(*value.SocialProfiles) != 0 || value.SocialPosts == nil {
+		t.Fatalf("incomplete schema 7: %#v, %v", value, err)
+	}
+	for _, excluded := range value.Coverage.Excluded {
+		if excluded == "social_profiles_relationships_engagement_and_messages" {
+			t.Fatal("schema 7 simultaneously included and excluded all social profiles")
+		}
+	}
+	*value.SocialProfiles = make([]ExportSocialProfile, 2)
+	if err := finishDataExport(&value); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("multiple own social profiles accepted: %v", err)
+	}
+}
+
 type revokingExportRepository struct {
 	Repository
 	revoke func() error
