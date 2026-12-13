@@ -78,11 +78,14 @@ try{
  const providerToken=`synthetic-participant-${run}`;
  const auth=await call('/v1/auth/exchange','POST',{provider:'local',provider_token:providerToken,device_id:`geography-${run}`,country:'IN'},{token:null});check('normal-customer-sign-in',auth.status===201&&Boolean(auth.body.tokens?.access_token));customer=auth.body;
  privateFile=resolve(mobile,`build/geography-${run}.private.json`);writeFileSync(privateFile,JSON.stringify({base_url:'http://127.0.0.1:8082',access_token:customer.tokens.access_token,provider_token:providerToken,second_device:`geography-relogin-${run}`,path}),{mode:0o600});
- const runner=resolve(output,'run-client.ps1');writeFileSync(runner,"$ErrorActionPreference='Stop'\nSet-Location 'C:\\planext4u\\planext4u-moble'\n& 'C:\\tmp\\planext4u-review-tools\\flutter\\bin\\flutter.bat' test --no-pub build/live_geography_journey_test.dart --reporter expanded\nexit $LASTEXITCODE\n");
+ const runner=resolve(output,'run-client.ps1');writeFileSync(runner,"$ErrorActionPreference='Stop'\nSet-Location 'C:\\planext4u\\planext4u-moble'\n& 'C:\\src\\flutter\\bin\\flutter.bat' test --no-pub build/live_geography_journey_test.dart --reporter expanded\nexit $LASTEXITCODE\n");
  const fd=openSync(resolve(output,'normal-flutter-http.log'),'w',0o600);let client;
  try{client=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-File',runner],{cwd:mobile,env:{...process.env,PLANEXT_GEOGRAPHY_CONFIG:privateFile},stdio:['ignore',fd,fd],windowsHide:true,timeout:180000});}finally{closeSync(fd);}
  check('normal-flutter-hierarchy-address-save-signin-readback-without-finance',client.status===0);
  let book=await call('/v1/addresses');check('normal-own-address-readback',book.status===200&&book.body.items.length===1);let address=book.body.items[0];
+ let portable=await call('/v1/me/data-export?schema=5');
+ check('normal-populated-customer-address-export',portable.status===200&&portable.body.schema_version===5&&portable.body.customer_addresses?.some(item=>item.id===address.id&&item.label===address.label&&item.country==='IN'&&item.active===true));
+ check('older-portable-schema-excludes-addresses',!Object.hasOwn((await call('/v1/me/data-export?schema=4')).body,'customer_addresses'));
  const input={label:'Home',line1:'456 Updated Local Road',postal_code:'600001',locality:'Chennai',default:true,geography_area_id:path.at(-1).id};
  const mutate=(method,target,body,revision)=>call(target,method,body,{headers:{'Idempotency-Key':randomUUID(),...(revision===undefined?{}:{'If-Match':`"${revision}"`})}});
  check('country-query-authority-denied',(await call('/v1/geography?kind=COUNTRY&country=US')).status===422);
@@ -104,8 +107,11 @@ try{
  book=await call('/v1/addresses');address=book.body.items[0];check('default-promotion-preserves-saved-snapshot',book.body.items.length===1&&address.default&&address.revision===previous.revision+1&&address.geography.path[4].master_revision===1);
  check('normal-last-address-removal',(await mutate('DELETE',`/v1/addresses/${address.id}`,undefined,address.revision)).status===204);
  check('normal-empty-address-book',(await call('/v1/addresses')).body.items.length===0);
+ portable=await call('/v1/me/data-export?schema=5');
+ check('inactive-addresses-remain-portable',portable.status===200&&portable.body.customer_addresses?.length===2&&portable.body.customer_addresses.every(item=>item.active===false));
  check('normal-customer-logout',(await call('/v1/auth/revoke','POST',{refresh_token:customer.tokens.refresh_token},{token:null})).status===204);
  check('revoked-customer-address-read-denied',(await call('/v1/addresses')).status===401);
+ check('revoked-customer-export-denied',(await call('/v1/me/data-export?schema=5')).status===401);
  report.source_unchanged=sourceManifest()===before;check('source-unchanged',report.source_unchanged);
 }catch(error){failure=error.message;}
 finally{
