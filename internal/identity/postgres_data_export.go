@@ -41,6 +41,10 @@ func (repository *PostgresRepository) ExportSnapshotV8(ctx context.Context, trus
 	return repository.exportSnapshot(ctx, trusted, now, 8)
 }
 
+func (repository *PostgresRepository) ExportSnapshotV9(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 9)
+}
+
 func (repository *PostgresRepository) exportSnapshot(ctx context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	// Profile, sessions, consent withdrawals and their history come from one
 	// committed snapshot, with authorization checked inside that same snapshot.
@@ -70,7 +74,9 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 8 {
+	if version == 9 {
+		value = newDataExportV9(account, session, now)
+	} else if version == 8 {
 		value = newDataExportV8(account, session, now)
 	} else if version == 7 {
 		value = newDataExportV7(account, session, now)
@@ -309,6 +315,49 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 				return DataExport{}, err
 			}
 			*value.SocialComments = append(*value.SocialComments, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return DataExport{}, err
+		}
+	}
+	if value.SocialSentMessages != nil {
+		rows, err = tx.Query(ctx, `SELECT id,country,body,status,created_at
+		 FROM social.privacy_export_own_sent_messages($1,$2,$3,$4,$5)`,
+			account.TenantID, account.ID, session.ID, session.Country, maxExportRecords+1)
+		if err != nil {
+			return DataExport{}, err
+		}
+		for rows.Next() {
+			var item ExportSocialSentMessage
+			if err = rows.Scan(&item.ID, &item.Country, &item.Body, &item.Status, &item.CreatedAt); err != nil {
+				rows.Close()
+				return DataExport{}, err
+			}
+			*value.SocialSentMessages = append(*value.SocialSentMessages, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return DataExport{}, err
+		}
+	}
+	if value.SocialEphemeralCaptions != nil {
+		rows, err = tx.Query(ctx, `SELECT id,country,kind,caption,status,highlighted,expires_at,created_at
+		 FROM social.privacy_export_own_ephemeral_captions($1,$2,$3,$4,$5)`,
+			account.TenantID, account.ID, session.ID, session.Country, maxExportRecords+1)
+		if err != nil {
+			return DataExport{}, err
+		}
+		for rows.Next() {
+			var item ExportSocialEphemeralCaption
+			if err = rows.Scan(&item.ID, &item.Country, &item.Kind, &item.Caption,
+				&item.Status, &item.Highlighted, &item.ExpiresAt, &item.CreatedAt); err != nil {
+				rows.Close()
+				return DataExport{}, err
+			}
+			*value.SocialEphemeralCaptions = append(*value.SocialEphemeralCaptions, item)
 		}
 		err = rows.Err()
 		rows.Close()

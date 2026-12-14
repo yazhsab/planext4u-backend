@@ -214,6 +214,26 @@ func TestDataExportV8OwnCommentSectionAndBudget(t *testing.T) {
 	}
 }
 
+func TestDataExportV9AuthoredCommunicationsSectionsAndBudget(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	owner := f.exchange(t, "provider-export-v9-owner", "device-export-v9-owner")
+	value, err := f.service.ExportDataVersion(context.Background(), trustedFor(owner), 9)
+	if err != nil || value.SchemaVersion != 9 || value.SocialSentMessages == nil || value.SocialEphemeralCaptions == nil ||
+		len(*value.SocialSentMessages) != 0 || len(*value.SocialEphemeralCaptions) != 0 || value.SocialComments == nil {
+		t.Fatalf("incomplete schema 9: %#v, %v", value, err)
+	}
+	*value.SocialSentMessages = make([]ExportSocialSentMessage, maxExportRecords+1)
+	if err := finishDataExport(&value); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("oversized sent message export = %v", err)
+	}
+	*value.SocialSentMessages = nil
+	*value.SocialEphemeralCaptions = make([]ExportSocialEphemeralCaption, maxExportRecords+1)
+	if err := finishDataExport(&value); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("oversized story caption export = %v", err)
+	}
+}
+
 type revokingExportRepository struct {
 	Repository
 	revoke func() error

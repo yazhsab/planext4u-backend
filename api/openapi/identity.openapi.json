@@ -559,7 +559,7 @@
             "name": "schema",
             "in": "query",
             "required": false,
-            "description": "Omit for legacy identity-only schema 1; 2 adds contact snapshot metadata, 3 adds deletion history, 4 adds safe current vendor/rider onboarding metadata, 5 adds the saved customer address book, 6 adds authored social posts, 7 adds the subject's social profile, and 8 adds authored comments.",
+            "description": "Omit for legacy identity-only schema 1; 2 adds contact snapshot metadata, 3 adds deletion history, 4 adds safe current vendor/rider onboarding metadata, 5 adds the saved customer address book, 6 adds authored social posts, 7 adds the subject's social profile, 8 adds authored comments, and 9 adds sent text and authored story/reel captions.",
             "schema": {
               "type": "integer",
               "enum": [
@@ -569,7 +569,8 @@
                 5,
                 6,
                 7,
-                8
+                8,
+                9
               ]
             }
           }
@@ -592,7 +593,7 @@
             "$ref": "#/components/responses/Problem"
           }
         },
-        "description": "Default schema 1 preserves the legacy identity-only export. Schema 2 adds safe contact snapshot metadata; schema 3 adds own deletion request history; schema 4 adds current vendor and rider onboarding metadata; schema 5 adds the customer's saved address book; schema 6 adds authored social posts; schema 7 adds the subject's own social profile; schema 8 adds authored comments through owner-scoped database functions. Bank, phone, private evidence, review, submission history, checkout quotes, order address snapshots, social media, avatar assets, relationship edges, comment thread references and moderation evidence remain excluded. All schemas include profile, roles, own sessions and consent history across countries. No provider credentials, raw device identifiers, access/refresh tokens, phone HMACs, key IDs or credential digests. Current session is checked again before returning; no-store. Oversized synchronous snapshots fail without truncation. Other owner services remain outside coverage."
+        "description": "Default schema 1 preserves the legacy identity-only export. Schema 2 adds safe contact snapshot metadata; schema 3 adds own deletion request history; schema 4 adds current vendor and rider onboarding metadata; schema 5 adds the customer's saved address book; schema 6 adds authored social posts; schema 7 adds the subject's own social profile; schema 8 adds authored comments; schema 9 adds sent text messages and authored story/reel captions through owner-scoped database functions. Bank, phone, private evidence, review, submission history, checkout quotes, order address snapshots, social media assets, avatar assets, relationship edges, comment thread references, message recipients, received messages and moderation evidence remain excluded. All schemas include profile, roles, own sessions and consent history across countries. No provider credentials, raw device identifiers, access/refresh tokens, phone HMACs, key IDs or credential digests. Current session is checked again before returning; no-store. Oversized synchronous snapshots fail without truncation. Other owner services remain outside coverage."
       }
     },
     "/v1/me/deletion-requests": {
@@ -1566,7 +1567,8 @@
               5,
               6,
               7,
-              8
+              8,
+              9
             ]
           },
           "coverage": {
@@ -1582,7 +1584,7 @@
           "contact_snapshots": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Present for schemas 2 through 8. Safe metadata only; no phone numbers, hashes, key IDs or request fingerprints.",
+            "description": "Present for schemas 2 through 9. Safe metadata only; no phone numbers, hashes, key IDs or request fingerprints.",
             "items": {
               "$ref": "#/components/schemas/ExportContactSnapshot"
             }
@@ -1590,7 +1592,7 @@
           "deletion_history": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Present for schemas 3 through 8. Only the authenticated owner's identity-service deletion requests.",
+            "description": "Present for schemas 3 through 9. Only the authenticated owner's identity-service deletion requests.",
             "items": {
               "$ref": "#/components/schemas/ExportDeletionRequest"
             }
@@ -1601,43 +1603,55 @@
             "items": {
               "$ref": "#/components/schemas/OccupationSelection"
             },
-            "description": "Schemas 3 through 8: own country-scoped occupation selections, including cleared selections."
+            "description": "Schemas 3 through 9: own country-scoped occupation selections, including cleared selections."
           },
           "vendor_applications": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Schemas 4 through 8: current subject-owned vendor onboarding metadata across countries.",
+            "description": "Schemas 4 through 9: current subject-owned vendor onboarding metadata across countries.",
             "items": { "$ref": "#/components/schemas/ExportVendorApplication" }
           },
           "rider_profiles": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Schemas 4 through 8: current subject-owned rider onboarding metadata across countries.",
+            "description": "Schemas 4 through 9: current subject-owned rider onboarding metadata across countries.",
             "items": { "$ref": "#/components/schemas/ExportRiderProfile" }
           },
           "customer_addresses": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Schemas 5 through 8: own active and inactive saved customer addresses across countries; no checkout quotes or order snapshots.",
+            "description": "Schemas 5 through 9: own active and inactive saved customer addresses across countries; no checkout quotes or order snapshots.",
             "items": { "$ref": "#/components/schemas/ExportCustomerAddress" }
           },
           "social_posts": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Schemas 6 through 8: own authored post content across countries; no media, moderation evidence or other participants.",
+            "description": "Schemas 6 through 9: own authored post content across countries; no media, moderation evidence or other participants.",
             "items": { "$ref": "#/components/schemas/ExportSocialPost" }
           },
           "social_profiles": {
             "type": "array",
             "maxItems": 1,
-            "description": "Schemas 7 and 8: the authenticated subject's own social profile; no avatar asset or relationship edges.",
+            "description": "Schemas 7 through 9: the authenticated subject's own social profile; no avatar asset or relationship edges.",
             "items": { "$ref": "#/components/schemas/ExportSocialProfile" }
           },
           "social_comments": {
             "type": "array",
             "maxItems": 10000,
-            "description": "Schema 8 only: own authored comment text across countries; no thread references, mentions or other participants.",
+            "description": "Schemas 8 and 9: own authored comment text across countries; no thread references, mentions or other participants.",
             "items": { "$ref": "#/components/schemas/ExportSocialComment" }
+          },
+          "social_sent_messages": {
+            "type": "array",
+            "maxItems": 10000,
+            "description": "Schema 9 only: own sent text messages across countries; no recipients, conversation IDs, received messages or voice assets.",
+            "items": { "$ref": "#/components/schemas/ExportSocialSentMessage" }
+          },
+          "social_ephemeral_captions": {
+            "type": "array",
+            "maxItems": 10000,
+            "description": "Schema 9 only: own story/reel captions and lifecycle metadata across countries; no media assets, viewers or processing evidence.",
+            "items": { "$ref": "#/components/schemas/ExportSocialEphemeralCaption" }
           }
         }
       },
@@ -1766,6 +1780,33 @@
           "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
           "body": {"type": "string", "minLength": 1, "maxLength": 1000},
           "status": {"type": "string", "enum": ["PUBLISHED", "REMOVED"]},
+          "created_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "ExportSocialSentMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "country", "body", "status", "created_at"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+          "body": {"type": "string", "maxLength": 4000},
+          "status": {"type": "string", "enum": ["DELIVERED", "READ", "REMOVED"]},
+          "created_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "ExportSocialEphemeralCaption": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "country", "kind", "caption", "status", "highlighted", "expires_at", "created_at"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+          "kind": {"type": "string", "enum": ["STORY", "REEL"]},
+          "caption": {"type": "string", "maxLength": 1000},
+          "status": {"type": "string", "enum": ["PUBLISHED", "EXPIRED", "TOMBSTONED"]},
+          "highlighted": {"type": "boolean"},
+          "expires_at": {"type": "string", "format": "date-time"},
           "created_at": {"type": "string", "format": "date-time"}
         }
       },

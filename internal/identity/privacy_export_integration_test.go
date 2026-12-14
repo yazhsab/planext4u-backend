@@ -73,9 +73,12 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/fulfillment/000012_country_scoped_onboarding_scrub.up.sql",
 		"../../migrations/fulfillment/000013_ephemeral_rider_location_scrub.up.sql",
 		"../../migrations/social/000001_social_trust.up.sql",
+		"../../migrations/social/000002_engagement_media_messaging.up.sql",
 		"../../migrations/social/000006_portable_own_posts.up.sql",
 		"../../migrations/social/000007_portable_own_profile.up.sql",
 		"../../migrations/social/000008_portable_own_comments.up.sql",
+		"../../migrations/social/000009_portable_sent_messages.up.sql",
+		"../../migrations/social/000010_portable_ephemeral_captions.up.sql",
 		"../../migrations/identity/000001_identity.up.sql",
 		"../../migrations/identity/000002_profile_contacts.up.sql",
 		"../../migrations/identity/000004_account_lifecycle.up.sql",
@@ -169,6 +172,47 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 			row.id, row.tenant, row.country, row.postID, row.owner, row.marker, row.status, now); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, row := range []struct{ jobID, contentID, tenant, country, owner, caption, kind, status string }{
+		{"30303030-3030-4030-8030-303030303030", "34343434-3434-4343-8343-343434343434", tenant, "IN", subject, "owner-story-in", "STORY", "PUBLISHED"},
+		{"31313131-3131-4131-8131-313131313131", "37373737-3737-4373-8373-373737373737", tenant, "NG", subject, "owner-reel-ng", "REEL", "EXPIRED"},
+		{"32323232-3232-4232-8232-323232323232", "38383838-3838-4383-8383-383838383838", foreignTenant, "IN", foreign, "foreign-secret-story", "STORY", "PUBLISHED"},
+	} {
+		if _, err = pool.Exec(ctx, `INSERT INTO social.media_jobs(id,tenant_id,country,owner_identity_id,media_asset_id,kind,state,scan_status,blur_status,transcode_status,retention_until,created_at)
+		 VALUES($1,$2,$3,$4,$1,'VIDEO','READY','CLEAN','READY','READY',$5,$6)`,
+			row.jobID, row.tenant, row.country, row.owner, now.Add(24*time.Hour), now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = pool.Exec(ctx, `INSERT INTO social.ephemeral_content(id,tenant_id,country,author_identity_id,media_job_id,kind,caption,status,highlighted,expires_at,created_at)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,$9,$10)`,
+			row.contentID, row.tenant, row.country, row.owner, row.jobID, row.kind, row.caption, row.status, now.Add(24*time.Hour), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct{ conversationID, messageID, tenant, country, sender, body, status string }{
+		{"39393939-3939-4393-8393-393939393939", "40404040-4040-4404-8404-404040404040", tenant, "IN", subject, "owner-message-in", "DELIVERED"},
+		{"41414141-4141-4414-8414-414141414141", "42424242-4242-4424-8424-424242424242", tenant, "NG", subject, "owner-message-ng", "READ"},
+		{"43434343-4343-4434-8434-434343434343", "44444444-4444-4444-8444-444444444444", foreignTenant, "IN", foreign, "foreign-secret-message", "DELIVERED"},
+	} {
+		if _, err = pool.Exec(ctx, `INSERT INTO social.conversations(id,tenant_id,country,participant_ids,requested_by_identity_id,status,created_at,updated_at)
+		 VALUES($1,$2,$3,ARRAY[$4::uuid,'45454545-4545-4454-8454-454545454545'::uuid],$4,'ACCEPTED',$5,$5)`,
+			row.conversationID, row.tenant, row.country, row.sender, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = pool.Exec(ctx, `INSERT INTO social.direct_messages(id,tenant_id,country,conversation_id,sender_identity_id,body,status,created_at)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+			row.messageID, row.tenant, row.country, row.conversationID, row.sender, row.body, row.status, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO social.direct_messages(id,tenant_id,country,conversation_id,sender_identity_id,body,status,created_at)
+	 VALUES('46464646-4646-4464-8464-464646464646',$1,'IN','39393939-3939-4393-8393-393939393939','45454545-4545-4454-8454-454545454545','foreign-received-secret','DELIVERED',$2),
+	 ('47474747-4747-4474-8474-474747474747',$1,'IN','39393939-3939-4393-8393-393939393939',$3,'private-voice-caption','DELIVERED',$2)`, tenant, now, subject); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE social.direct_messages SET voice_media_job_id='30303030-3030-4030-8030-303030303030'
+	 WHERE id='47474747-4747-4474-8474-474747474747'`); err != nil {
+		t.Fatal(err)
 	}
 	for _, row := range []struct{ id, tenant, country, owner, marker string }{
 		{"66666666-6666-4666-8666-666666666666", tenant, "IN", subject, "owner-vendor-in"},
@@ -311,6 +355,39 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_comments($1,$2,$3,'IN',10002)`, tenant, subject, session).Scan(&unsafeCommentRows); err == nil {
 		t.Fatal("unbounded direct comment export was accepted")
 	}
+	communicationExport, err := repository.ExportSnapshotV9(ctx, trusted, now)
+	if err != nil || communicationExport.SchemaVersion != 9 || communicationExport.SocialSentMessages == nil || len(*communicationExport.SocialSentMessages) != 2 ||
+		(*communicationExport.SocialSentMessages)[0].Body != "owner-message-in" || (*communicationExport.SocialSentMessages)[1].Country != "NG" ||
+		communicationExport.SocialEphemeralCaptions == nil || len(*communicationExport.SocialEphemeralCaptions) != 2 ||
+		(*communicationExport.SocialEphemeralCaptions)[0].Caption != "owner-story-in" || (*communicationExport.SocialEphemeralCaptions)[1].Kind != "REEL" {
+		t.Fatalf("missing scoped authored communications: %#v, %v", communicationExport, err)
+	}
+	communicationJSON, err := json.Marshal(communicationExport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{"foreign-secret-message", "foreign-received-secret", "private-voice-caption", "foreign-secret-story", "\"conversation_id\"", "\"participant_ids\"", "\"media_job_id\"", "\"media_asset_id\""} {
+		if strings.Contains(string(communicationJSON), private) {
+			t.Fatalf("authored communication export leaked %s", private)
+		}
+	}
+	var unsafeCommunicationRows int
+	for _, query := range []string{
+		`SELECT count(*) FROM social.privacy_export_own_sent_messages($1,$2,'wrong-session','IN',10001)`,
+		`SELECT count(*) FROM social.privacy_export_own_ephemeral_captions($1,$2,'wrong-session','IN',10001)`,
+	} {
+		if err = runtime.QueryRow(ctx, query, tenant, subject).Scan(&unsafeCommunicationRows); err != nil || unsafeCommunicationRows != 0 {
+			t.Fatalf("unbound source session exposed authored communications: %d, %v", unsafeCommunicationRows, err)
+		}
+	}
+	for _, query := range []string{
+		`SELECT count(*) FROM social.privacy_export_own_sent_messages($1,$2,$3,'IN',10002)`,
+		`SELECT count(*) FROM social.privacy_export_own_ephemeral_captions($1,$2,$3,'IN',10002)`,
+	} {
+		if err = runtime.QueryRow(ctx, query, tenant, subject, session).Scan(&unsafeCommunicationRows); err == nil {
+			t.Fatal("unbounded direct authored communication export was accepted")
+		}
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -341,6 +418,9 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = repository.ExportSnapshotV8(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("revoked source comment export = %v", err)
+	}
+	if _, err = repository.ExportSnapshotV9(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked source authored communication export = %v", err)
 	}
 	requestID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	if _, err = pool.Exec(ctx, `INSERT INTO identity.account_deletion_requests(id,identity_id,status,reason,requested_at,effective_at,country)

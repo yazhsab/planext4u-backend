@@ -451,7 +451,7 @@ func (handler *Handler) handleDataExport(writer http.ResponseWriter, request *ht
 	if request.URL.RawQuery != "" || request.URL.ForceQuery {
 		query := request.URL.Query()
 		selected := query.Get("schema")
-		if len(query) != 1 || len(query["schema"]) != 1 || selected != "2" && selected != "3" && selected != "4" && selected != "5" && selected != "6" && selected != "7" && selected != "8" {
+		if len(query) != 1 || len(query["schema"]) != 1 || selected != "2" && selected != "3" && selected != "4" && selected != "5" && selected != "6" && selected != "7" && selected != "8" && selected != "9" {
 			handler.writeFailure(writer, request, ErrInvalidInput)
 			return
 		}
@@ -467,8 +467,10 @@ func (handler *Handler) handleDataExport(writer http.ResponseWriter, request *ht
 			version = 6
 		} else if selected == "7" {
 			version = 7
-		} else {
+		} else if selected == "8" {
 			version = 8
+		} else {
+			version = 9
 		}
 	}
 	value, err := handler.service.ExportDataVersion(request.Context(), trusted, version)

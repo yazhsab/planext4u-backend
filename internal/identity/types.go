@@ -182,26 +182,28 @@ type ConsentUpdate struct {
 }
 
 type DataExport struct {
-	SchemaVersion        int                        `json:"schema_version"`
-	Coverage             ExportCoverage             `json:"coverage"`
-	ConsentHistory       []ExportConsent            `json:"consent_history"`
-	ContactSnapshots     *[]ExportContactSnapshot   `json:"contact_snapshots,omitempty"`
-	DeletionHistory      *[]ExportDeletionRequest   `json:"deletion_history,omitempty"`
-	OccupationReferences *[]OccupationSelection     `json:"occupation_references,omitempty"`
-	VendorApplications   *[]ExportVendorApplication `json:"vendor_applications,omitempty"`
-	RiderProfiles        *[]ExportRiderProfile      `json:"rider_profiles,omitempty"`
-	CustomerAddresses    *[]ExportCustomerAddress   `json:"customer_addresses,omitempty"`
-	SocialPosts          *[]ExportSocialPost        `json:"social_posts,omitempty"`
-	SocialProfiles       *[]ExportSocialProfile     `json:"social_profiles,omitempty"`
-	SocialComments       *[]ExportSocialComment     `json:"social_comments,omitempty"`
-	GeneratedAt          time.Time                  `json:"generated_at"`
-	IdentityID           string                     `json:"identity_id"`
-	TenantID             string                     `json:"tenant_id"`
-	Country              string                     `json:"country"`
-	Roles                []Role                     `json:"roles"`
-	Profile              Profile                    `json:"profile"`
-	Sessions             []SessionView              `json:"sessions"`
-	Consents             []Consent                  `json:"consents"`
+	SchemaVersion           int                             `json:"schema_version"`
+	Coverage                ExportCoverage                  `json:"coverage"`
+	ConsentHistory          []ExportConsent                 `json:"consent_history"`
+	ContactSnapshots        *[]ExportContactSnapshot        `json:"contact_snapshots,omitempty"`
+	DeletionHistory         *[]ExportDeletionRequest        `json:"deletion_history,omitempty"`
+	OccupationReferences    *[]OccupationSelection          `json:"occupation_references,omitempty"`
+	VendorApplications      *[]ExportVendorApplication      `json:"vendor_applications,omitempty"`
+	RiderProfiles           *[]ExportRiderProfile           `json:"rider_profiles,omitempty"`
+	CustomerAddresses       *[]ExportCustomerAddress        `json:"customer_addresses,omitempty"`
+	SocialPosts             *[]ExportSocialPost             `json:"social_posts,omitempty"`
+	SocialProfiles          *[]ExportSocialProfile          `json:"social_profiles,omitempty"`
+	SocialComments          *[]ExportSocialComment          `json:"social_comments,omitempty"`
+	SocialSentMessages      *[]ExportSocialSentMessage      `json:"social_sent_messages,omitempty"`
+	SocialEphemeralCaptions *[]ExportSocialEphemeralCaption `json:"social_ephemeral_captions,omitempty"`
+	GeneratedAt             time.Time                       `json:"generated_at"`
+	IdentityID              string                          `json:"identity_id"`
+	TenantID                string                          `json:"tenant_id"`
+	Country                 string                          `json:"country"`
+	Roles                   []Role                          `json:"roles"`
+	Profile                 Profile                         `json:"profile"`
+	Sessions                []SessionView                   `json:"sessions"`
+	Consents                []Consent                       `json:"consents"`
 }
 
 type DeletionRequest struct {

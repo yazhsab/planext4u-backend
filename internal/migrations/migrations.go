@@ -136,6 +136,10 @@ func validateOwnership(migration Migration) error {
 		exportFunction = "social.privacy_export_own_profile"
 	case migration.Service == "social" && migration.Version == 8 && migration.Name == "portable_own_comments":
 		exportFunction = "social.privacy_export_own_comments"
+	case migration.Service == "social" && migration.Version == 9 && migration.Name == "portable_sent_messages":
+		exportFunction = "social.privacy_export_own_sent_messages"
+	case migration.Service == "social" && migration.Version == 10 && migration.Name == "portable_ephemeral_captions":
+		exportFunction = "social.privacy_export_own_ephemeral_captions"
 	}
 	if exportFunction != "" && strings.Count(up, "CREATE FUNCTION "+exportFunction+"(") == 1 && strings.Contains(up, "SECURITY DEFINER") {
 		call := regexp.MustCompile(`(?m)^[ \t]*IF NOT identity\.privacy_export_session\(t,c,s,sid\) THEN RETURN; END IF;[ \t]*\r?$`)
