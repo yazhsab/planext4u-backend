@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -38,6 +39,7 @@ func TestPersistedMessageAndEphemeralScopes(t *testing.T) {
 		"../../migrations/social/000001_social_trust.up.sql",
 		"../../migrations/social/000002_engagement_media_messaging.up.sql",
 		"../../migrations/social/000011_message_ephemeral_scope_guard.up.sql",
+		"../../migrations/social/000012_message_scope_lock_order.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -137,4 +139,49 @@ func TestPersistedMessageAndEphemeralScopes(t *testing.T) {
 	mustDeny("reassign story author", `UPDATE social.ephemeral_content SET author_identity_id=$2 WHERE id=$1`, storyID, bob)
 	mustDeny("reassign story media", `UPDATE social.ephemeral_content SET media_job_id=$2 WHERE id=$1`, storyID, voice)
 	mustPass("story expiration", `UPDATE social.ephemeral_content SET status='EXPIRED' WHERE id=$1`, storyID)
+
+	// Two participants can send into one accepted conversation at the same
+	// time. Their inserts must not retain shared row locks that deadlock when
+	// each sender advances the conversation timestamp before committing.
+	first, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(ctx) }()
+	second, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Rollback(ctx) }()
+	for _, item := range []struct {
+		tx     pgx.Tx
+		sender string
+	}{{first, alice}, {second, bob}} {
+		if _, err = item.tx.Exec(ctx, `SET LOCAL ROLE planext4u_social_runtime`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = item.tx.Exec(ctx, insertMessage, uuid.NewString(), tenant,
+			"IN", conversation, item.sender, nil, now); err != nil {
+			t.Fatalf("parallel participant insert: %v", err)
+		}
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, tx := range []pgx.Tx{first, second} {
+		go func(transaction pgx.Tx) {
+			<-start
+			_, updateErr := transaction.Exec(ctx,
+				`UPDATE social.conversations SET updated_at=clock_timestamp() WHERE id=$1`, conversation)
+			if updateErr == nil {
+				updateErr = transaction.Commit(ctx)
+			}
+			results <- updateErr
+		}(tx)
+	}
+	close(start)
+	for range 2 {
+		if err = <-results; err != nil {
+			t.Fatalf("parallel conversation timestamp update: %v", err)
+		}
+	}
 }
