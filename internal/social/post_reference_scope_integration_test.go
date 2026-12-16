@@ -232,4 +232,51 @@ func TestPersistedPostReferenceScopesAndConcurrentEngagement(t *testing.T) {
 			t.Fatalf("parallel post count update: %v", err)
 		}
 	}
+
+	// The old single-column profile FKs permit a foreign actor under a local
+	// tenant. The next upgrade must reject this existing row, then enforce the
+	// same rule for future writes after the row is repaired.
+	mustPass("historical foreign actor", engagementSQL, tenant, ownPost, carol, "SAVE", now)
+	profileGuardSQL, err := os.ReadFile("../../migrations/social/000014_profile_scope_foreign_keys.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrade, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = upgrade.Exec(ctx, string(profileGuardSQL))
+	if err == nil {
+		t.Fatal("historical foreign actor passed profile-scope upgrade")
+	}
+	_ = upgrade.Rollback(ctx)
+	if _, err = pool.Exec(ctx, `DELETE FROM social.post_engagement
+	 WHERE tenant_id=$1 AND post_id=$2 AND actor_identity_id=$3`, tenant, ownPost, carol); err != nil {
+		t.Fatal(err)
+	}
+	upgrade, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = upgrade.Exec(ctx, string(profileGuardSQL)); err != nil {
+		_ = upgrade.Rollback(ctx)
+		t.Fatalf("install profile scope keys: %v", err)
+	}
+	if err = upgrade.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mustDeny("foreign engagement actor", engagementSQL, tenant, ownPost, carol, "SAVE", now)
+	mustDeny("foreign comment author", commentSQL, uuid.NewString(), tenant, ownPost, nil, carol, 0, now)
+	mustDeny("foreign share actor", shareSQL, uuid.NewString(), tenant, ownPost, carol, now)
+	mustDeny("foreign report author", reportSQL, uuid.NewString(), tenant, ownPost, carol, now)
+	mustDeny("foreign post author", `INSERT INTO social.posts
+	 (id,tenant_id,country,author_identity_id,revision,body,status,ranking_version,created_at,updated_at)
+	 VALUES($1,$2,'IN',$3,1,'Foreign author','PUBLISHED','graph-v1',$4,$4)`,
+		uuid.NewString(), tenant, carol, now)
+	mustDeny("foreign collection owner", `INSERT INTO social.collections
+	 (id,tenant_id,country,owner_identity_id,name,created_at,updated_at)
+	 VALUES($1,$2,'IN',$3,'Foreign saved',$4,$4)`, uuid.NewString(), tenant, carol, now)
+	mustDeny("profile country reassignment", `UPDATE social.profiles SET country='NG' WHERE identity_id=$1`, alice)
+	mustPass("own profile edit", `UPDATE social.profiles SET display_name='Edited member' WHERE identity_id=$1`, alice)
+	mustPass("valid scoped engagement", engagementSQL, tenant, ownPost, bob, "SAVE", now)
 }
