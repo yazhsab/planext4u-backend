@@ -72,6 +72,7 @@ func TestPostgresSocialDurabilityPrivacyConcurrencyRewardsAndRetention(t *testin
 		"../../migrations/social/000005_ephemeral_privacy_scrub.up.sql",
 		"../../migrations/social/000011_message_ephemeral_scope_guard.up.sql",
 		"../../migrations/social/000012_message_scope_lock_order.up.sql",
+		"../../migrations/social/000013_post_reference_scope_guard.up.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {

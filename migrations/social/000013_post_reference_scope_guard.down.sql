@@ -1,0 +1,13 @@
+SET ROLE planext4u_social_owner;
+DROP TRIGGER collection_post_scope_guard ON social.collection_posts;
+DROP FUNCTION social.guard_collection_post_scope();
+DROP TRIGGER report_post_scope_guard ON social.reports;
+DROP TRIGGER share_post_scope_guard ON social.post_shares;
+DROP TRIGGER engagement_post_scope_guard ON social.post_engagement;
+DROP TRIGGER comment_post_scope_guard ON social.comments;
+DROP FUNCTION social.guard_post_reference_scope();
+DROP TRIGGER collection_owner_immutable ON social.collections;
+DROP FUNCTION social.guard_collection_owner_immutable();
+DROP TRIGGER post_owner_immutable ON social.posts;
+DROP FUNCTION social.guard_post_owner_immutable();
+RESET ROLE;
