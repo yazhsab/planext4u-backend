@@ -53,11 +53,12 @@ func TestPersistedConversationParticipantsAndCallScope(t *testing.T) {
 		}
 	}
 	tenant, otherTenant := uuid.NewString(), uuid.NewString()
-	alice, bob, carol, dave := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	alice, bob, carol, dave, erin := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	now := time.Now().UTC()
 	for _, row := range []struct{ id, tenant, handle string }{
 		{alice, tenant, "convo_alice"}, {bob, tenant, "convo_bob"},
 		{carol, otherTenant, "convo_carol"}, {dave, otherTenant, "convo_dave"},
+		{erin, tenant, "convo_erin"},
 	} {
 		if _, err = pool.Exec(ctx, `INSERT INTO social.profiles
 		 (identity_id,tenant_id,country,handle,display_name,created_at,updated_at)
@@ -161,4 +162,42 @@ func TestPersistedConversationParticipantsAndCallScope(t *testing.T) {
 	 VALUES($1,$2,$3,$4,'OFFER',repeat('a',64),$5)`
 	mustPass("own call signal", signalSQL, tenant, "IN", call, bob, now)
 	mustDeny("foreign call signal country", signalSQL, tenant, "NG", call, bob, now)
+
+	// The previous composite keys guard tenant/country, but a local profile
+	// outside this conversation can still initiate or signal a call.
+	invalidCall := uuid.NewString()
+	mustPass("historical nonparticipant call", callSQL,
+		invalidCall, tenant, conversation, erin, now.Add(time.Hour), now)
+	callGuardSQL, err := os.ReadFile("../../migrations/social/000016_call_participant_scope.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrade, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = upgrade.Exec(ctx, string(callGuardSQL)); err == nil {
+		t.Fatal("historical nonparticipant call passed upgrade")
+	}
+	_ = upgrade.Rollback(ctx)
+	if _, err = pool.Exec(ctx, `DELETE FROM social.call_sessions WHERE id=$1`, invalidCall); err != nil {
+		t.Fatal(err)
+	}
+	upgrade, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = upgrade.Exec(ctx, string(callGuardSQL)); err != nil {
+		_ = upgrade.Rollback(ctx)
+		t.Fatalf("install call participant guards: %v", err)
+	}
+	if err = upgrade.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mustDeny("nonparticipant call initiator", callSQL,
+		uuid.NewString(), tenant, conversation, erin, now.Add(time.Hour), now)
+	mustDeny("nonparticipant call signal sender", signalSQL, tenant, "IN", call, erin, now)
+	mustDeny("signal sender reassignment", `UPDATE social.call_signals
+	 SET sender_identity_id=$2 WHERE call_id=$1`, call, erin)
+	mustPass("participant call signal", signalSQL, tenant, "IN", call, alice, now)
 }
