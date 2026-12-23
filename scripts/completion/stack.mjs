@@ -2,6 +2,7 @@ import {readFileSync, writeFileSync, mkdirSync, lstatSync, existsSync} from 'nod
 import {resolve, relative, isAbsolute, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {repositoryRoot} from './check.mjs';
 import {prepareLocal, loadLocalProfile, runtimeDirectory, services} from './runtime.mjs';
 
@@ -165,8 +166,29 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       step('Initialize absent synthetic local readiness policy', ['exec','-T','postgres','psql','-v','ON_ERROR_STOP=1','-U','planext4u_local','-d','planext4u_local'],
         {input: readFileSync(resolve(repositoryRoot, 'deploy/local/phase0-reference.sql'), 'utf8')});
       console.log('Start the isolated private scanner and signature updater');
-      const scanner = spawnSync('docker', ['compose','-f',resolve(repositoryRoot, 'deploy/local/clamav.compose.yaml'),'up','--detach','--wait','--wait-timeout','240'], {cwd: repositoryRoot, stdio:'inherit', windowsHide:true, timeout:300_000});
-      if (scanner.status !== 0) throw new Error('Private scanner is not ready. Existing data is retained.');
+      const scannerCompose = ['compose','-f',resolve(repositoryRoot, 'deploy/local/clamav.compose.yaml')];
+      const scanner = spawnSync('docker', [...scannerCompose,'up','--detach'], {cwd: repositoryRoot, stdio:'inherit', windowsHide:true, timeout:300_000});
+      if (scanner.status !== 0) throw new Error('Private scanner did not start. Existing data is retained.');
+      // Compose --wait returns as soon as an already-running daemon becomes
+      // temporarily unhealthy during a signature reload. Poll the actual
+      // daemon and updater instead, retaining the same bounded fail-closed gate.
+      let scannerReady = false;
+      for (let attempt = 0; attempt < 48; attempt++) {
+        const probe = spawnSync('docker', [...scannerCompose,'ps','--all','--format','json'],
+          {cwd: repositoryRoot, encoding:'utf8', windowsHide:true, timeout:15_000});
+        if (probe.status === 0) {
+          try {
+            const rows = probe.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+            const daemon = rows.find(row => row.Service === 'clamav');
+            const updater = rows.find(row => row.Service === 'clamav-update');
+            scannerReady = daemon?.State === 'running' && daemon.Health === 'healthy' && updater?.State === 'running';
+            if (scannerReady) break;
+            if (daemon?.State === 'exited' || updater?.State === 'exited') break;
+          } catch { /* Invalid status is never accepted as ready. */ }
+        }
+        if (attempt < 47) await delay(5000);
+      }
+      if (!scannerReady) throw new Error('Private scanner is not ready. Existing data is retained.');
       step('Initialize the absent private local media bucket', ['run','--rm','--no-deps','media-init']);
       step('Start persistent APIs and administrator BFF', ['up','--detach','--no-build','--wait','--wait-timeout','180',...services]);
       console.log('Runtime startup completed. Run verify, then real role/tenant and administrator session smoke; no financial fixtures were reset.');

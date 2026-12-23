@@ -31,6 +31,10 @@ import (
 
 var version = "dev"
 
+// A full ClamAV signature reload can occupy the scanner for about 30 seconds
+// on the local stack. Leave room for the reload and one fresh readiness scan.
+const scannerStartupGracePeriod = 90 * time.Second
+
 type scannerReadiness interface{ Ready(context.Context) error }
 
 // A healthy private scanner can briefly close its socket while reloading a
@@ -131,7 +135,7 @@ func run() int {
 		return 2
 	}
 	if ready, ok := scanner.(scannerReadiness); ok {
-		scannerContext, cancelScanner := context.WithTimeout(context.Background(), 30*time.Second)
+		scannerContext, cancelScanner := context.WithTimeout(context.Background(), scannerStartupGracePeriod)
 		defer cancelScanner()
 		if waitForScanner(scannerContext, ready, time.Second) != nil {
 			logger.Error("check malware scanner", "error", "scanner is unavailable or incompatible")
