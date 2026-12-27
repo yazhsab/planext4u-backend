@@ -54,7 +54,8 @@ func TestPrivacyExportAuthorityExceptionRemainsReadOnlyAndExact(t *testing.T) {
 	}
 	checked := 0
 	for _, item := range items {
-		if !((item.Service == "supply" && item.Version == 6) || (item.Service == "fulfillment" && item.Version == 10)) {
+		if !((item.Service == "supply" && item.Version == 6) || (item.Service == "fulfillment" && item.Version == 10) ||
+			(item.Service == "social" && (item.Version == 6 || item.Version == 7 || item.Version == 8 || item.Version == 9 || item.Version == 10 || item.Version == 17))) {
 			continue
 		}
 		checked++
@@ -77,8 +78,8 @@ func TestPrivacyExportAuthorityExceptionRemainsReadOnlyAndExact(t *testing.T) {
 			t.Fatalf("modified authority line was allowed in %s/%d: %v", item.Service, item.Version, err)
 		}
 	}
-	if checked != 2 {
-		t.Fatalf("reviewed privacy migrations = %d, want 2", checked)
+	if checked != 8 {
+		t.Fatalf("reviewed privacy migrations = %d, want 8", checked)
 	}
 }
 

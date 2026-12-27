@@ -45,6 +45,10 @@ func (repository *PostgresRepository) ExportSnapshotV9(ctx context.Context, trus
 	return repository.exportSnapshot(ctx, trusted, now, 9)
 }
 
+func (repository *PostgresRepository) ExportSnapshotV10(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 10)
+}
+
 func (repository *PostgresRepository) exportSnapshot(ctx context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	// Profile, sessions, consent withdrawals and their history come from one
 	// committed snapshot, with authorization checked inside that same snapshot.
@@ -74,7 +78,9 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 9 {
+	if version == 10 {
+		value = newDataExportV10(account, session, now)
+	} else if version == 9 {
 		value = newDataExportV9(account, session, now)
 	} else if version == 8 {
 		value = newDataExportV8(account, session, now)
@@ -358,6 +364,27 @@ func (repository *PostgresRepository) exportSnapshot(ctx context.Context, truste
 				return DataExport{}, err
 			}
 			*value.SocialEphemeralCaptions = append(*value.SocialEphemeralCaptions, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return DataExport{}, err
+		}
+	}
+	if value.SocialCollections != nil {
+		rows, err = tx.Query(ctx, `SELECT id,country,name,created_at,updated_at
+		 FROM social.privacy_export_own_collections($1,$2,$3,$4,$5)`,
+			account.TenantID, account.ID, session.ID, session.Country, maxExportRecords+1)
+		if err != nil {
+			return DataExport{}, err
+		}
+		for rows.Next() {
+			var item ExportSocialCollection
+			if err = rows.Scan(&item.ID, &item.Country, &item.Name, &item.CreatedAt, &item.UpdatedAt); err != nil {
+				rows.Close()
+				return DataExport{}, err
+			}
+			*value.SocialCollections = append(*value.SocialCollections, item)
 		}
 		err = rows.Err()
 		rows.Close()

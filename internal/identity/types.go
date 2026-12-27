@@ -196,6 +196,7 @@ type DataExport struct {
 	SocialComments          *[]ExportSocialComment          `json:"social_comments,omitempty"`
 	SocialSentMessages      *[]ExportSocialSentMessage      `json:"social_sent_messages,omitempty"`
 	SocialEphemeralCaptions *[]ExportSocialEphemeralCaption `json:"social_ephemeral_captions,omitempty"`
+	SocialCollections       *[]ExportSocialCollection       `json:"social_collections,omitempty"`
 	GeneratedAt             time.Time                       `json:"generated_at"`
 	IdentityID              string                          `json:"identity_id"`
 	TenantID                string                          `json:"tenant_id"`

@@ -234,6 +234,20 @@ func TestDataExportV9AuthoredCommunicationsSectionsAndBudget(t *testing.T) {
 	}
 }
 
+func TestDataExportV10OwnCollectionsSectionAndBudget(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	owner := f.exchange(t, "provider-export-v10-owner", "device-export-v10-owner")
+	value, err := f.service.ExportDataVersion(context.Background(), trustedFor(owner), 10)
+	if err != nil || value.SchemaVersion != 10 || value.SocialCollections == nil || len(*value.SocialCollections) != 0 || value.SocialEphemeralCaptions == nil {
+		t.Fatalf("incomplete schema 10: %#v, %v", value, err)
+	}
+	*value.SocialCollections = make([]ExportSocialCollection, maxExportRecords+1)
+	if err := finishDataExport(&value); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("oversized collection export = %v", err)
+	}
+}
+
 type revokingExportRepository struct {
 	Repository
 	revoke func() error

@@ -79,6 +79,7 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 		"../../migrations/social/000008_portable_own_comments.up.sql",
 		"../../migrations/social/000009_portable_sent_messages.up.sql",
 		"../../migrations/social/000010_portable_ephemeral_captions.up.sql",
+		"../../migrations/social/000017_portable_own_collections.up.sql",
 		"../../migrations/identity/000001_identity.up.sql",
 		"../../migrations/identity/000002_profile_contacts.up.sql",
 		"../../migrations/identity/000004_account_lifecycle.up.sql",
@@ -157,6 +158,19 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = pool.Exec(ctx, `UPDATE social.profiles SET bio='owner-private-bio',private=true,verified=true,
 	 avatar_asset_id='21212121-2121-4121-8121-212121212121' WHERE identity_id=$1`, subject); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ id, tenant, country, owner, name string }{
+		{"48484848-4848-4484-8484-484848484848", tenant, "IN", subject, "My recipes"},
+		{"49494949-4949-4494-8494-494949494949", foreignTenant, "IN", foreign, "foreign-secret-collection"},
+	} {
+		if _, err = pool.Exec(ctx, `INSERT INTO social.collections(id,tenant_id,country,owner_identity_id,name,created_at,updated_at)
+		 VALUES($1,$2,$3,$4,$5,$6,$6)`, row.id, row.tenant, row.country, row.owner, row.name, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO social.collection_posts(collection_id,post_id,created_at)
+	 VALUES('48484848-4848-4484-8484-484848484848','18181818-1818-4181-8181-181818181818',$1)`, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = pool.Exec(ctx, `UPDATE social.profiles SET bio='foreign-private-bio' WHERE identity_id=$1`, foreign); err != nil {
@@ -388,6 +402,23 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 			t.Fatal("unbounded direct authored communication export was accepted")
 		}
 	}
+	collectionExport, err := repository.ExportSnapshotV10(ctx, trusted, now)
+	if err != nil || collectionExport.SchemaVersion != 10 || collectionExport.SocialCollections == nil || len(*collectionExport.SocialCollections) != 1 ||
+		(*collectionExport.SocialCollections)[0].Name != "My recipes" || collectionExport.SocialEphemeralCaptions == nil {
+		t.Fatalf("missing scoped own collections: %#v, %v", collectionExport, err)
+	}
+	collectionJSON, err := json.Marshal(collectionExport)
+	if err != nil || strings.Contains(string(collectionJSON), "foreign-secret-collection") || strings.Contains(string(collectionJSON), `"post_id"`) ||
+		strings.Contains(string(collectionJSON), `"owner_identity_id"`) {
+		t.Fatalf("collection export leaked foreign or linked content: %v", err)
+	}
+	var unsafeCollectionRows int
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_collections($1,$2,'wrong-session','IN',10001)`, tenant, subject).Scan(&unsafeCollectionRows); err != nil || unsafeCollectionRows != 0 {
+		t.Fatalf("unbound source session exposed collections: %d, %v", unsafeCollectionRows, err)
+	}
+	if err = runtime.QueryRow(ctx, `SELECT count(*) FROM social.privacy_export_own_collections($1,$2,$3,'IN',10002)`, tenant, subject, session).Scan(&unsafeCollectionRows); err == nil {
+		t.Fatal("unbounded direct collection export was accepted")
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -421,6 +452,9 @@ func TestPostgresPrivacyExportUsesRestrictedOwnerFunctions(t *testing.T) {
 	}
 	if _, err = repository.ExportSnapshotV9(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("revoked source authored communication export = %v", err)
+	}
+	if _, err = repository.ExportSnapshotV10(ctx, trusted, now); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked source collection export = %v", err)
 	}
 	requestID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	if _, err = pool.Exec(ctx, `INSERT INTO identity.account_deletion_requests(id,identity_id,status,reason,requested_at,effective_at,country)

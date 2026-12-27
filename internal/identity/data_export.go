@@ -148,6 +148,16 @@ type ExportSocialEphemeralCaption struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// Schema 10 includes only names of collections created by the subject.
+// Saved post links and other authors' content remain excluded.
+type ExportSocialCollection struct {
+	ID        string    `json:"id"`
+	Country   string    `json:"country"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 func newDataExport(account Identity, session Session, now time.Time) DataExport {
 	return DataExport{
 		SchemaVersion: 1,
@@ -284,8 +294,18 @@ func newDataExportV9(account Identity, session Session, now time.Time) DataExpor
 	return value
 }
 
+func newDataExportV10(account Identity, session Session, now time.Time) DataExport {
+	value := newDataExportV9(account, session, now)
+	value.SchemaVersion = 10
+	collections := []ExportSocialCollection{}
+	value.SocialCollections = &collections
+	value.Coverage.Included = append(value.Coverage.Included, "social.own_collection_names")
+	value.Coverage.Excluded = append(value.Coverage.Excluded, "social_collection_post_links_and_other_authors")
+	return value
+}
+
 func finishDataExport(value *DataExport) error {
-	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords || value.CustomerAddresses != nil && len(*value.CustomerAddresses) > maxExportRecords || value.SocialPosts != nil && len(*value.SocialPosts) > maxExportRecords || value.SocialProfiles != nil && len(*value.SocialProfiles) > 1 || value.SocialComments != nil && len(*value.SocialComments) > maxExportRecords || value.SocialSentMessages != nil && len(*value.SocialSentMessages) > maxExportRecords || value.SocialEphemeralCaptions != nil && len(*value.SocialEphemeralCaptions) > maxExportRecords {
+	if len(value.Sessions) > maxExportRecords || len(value.ConsentHistory) > maxExportRecords || value.ContactSnapshots != nil && len(*value.ContactSnapshots) > maxExportRecords || value.DeletionHistory != nil && len(*value.DeletionHistory) > maxExportRecords || value.OccupationReferences != nil && len(*value.OccupationReferences) > maxExportRecords || value.VendorApplications != nil && len(*value.VendorApplications) > maxExportRecords || value.RiderProfiles != nil && len(*value.RiderProfiles) > maxExportRecords || value.CustomerAddresses != nil && len(*value.CustomerAddresses) > maxExportRecords || value.SocialPosts != nil && len(*value.SocialPosts) > maxExportRecords || value.SocialProfiles != nil && len(*value.SocialProfiles) > 1 || value.SocialComments != nil && len(*value.SocialComments) > maxExportRecords || value.SocialSentMessages != nil && len(*value.SocialSentMessages) > maxExportRecords || value.SocialEphemeralCaptions != nil && len(*value.SocialEphemeralCaptions) > maxExportRecords || value.SocialCollections != nil && len(*value.SocialCollections) > maxExportRecords {
 		return ErrExportTooLarge
 	}
 	sort.Slice(value.Sessions, func(i, j int) bool {
@@ -359,6 +379,10 @@ func (repository *MemoryRepository) ExportSnapshotV9(ctx context.Context, truste
 	return repository.exportSnapshot(ctx, trusted, now, 9)
 }
 
+func (repository *MemoryRepository) ExportSnapshotV10(ctx context.Context, trusted TrustedIdentity, now time.Time) (DataExport, error) {
+	return repository.exportSnapshot(ctx, trusted, now, 10)
+}
+
 func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted TrustedIdentity, now time.Time, version int) (DataExport, error) {
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
@@ -374,7 +398,9 @@ func (repository *MemoryRepository) exportSnapshot(_ context.Context, trusted Tr
 		return DataExport{}, ErrForbidden
 	}
 	value := newDataExport(account, session, now)
-	if version == 9 {
+	if version == 10 {
+		value = newDataExportV10(account, session, now)
+	} else if version == 9 {
 		value = newDataExportV9(account, session, now)
 	} else if version == 8 {
 		value = newDataExportV8(account, session, now)
